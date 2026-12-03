@@ -5,6 +5,8 @@ export GIT_EXEC_PATH="$root/runtime/git/usr/libexec/git-core"
 export PATH="$root/runtime/git/usr/bin:$root/runtime/node/bin:$root/runtime/python/bin:/usr/bin:/bin"
 export PUPPETEER_SKIP_DOWNLOAD=true
 export npm_config_cache="$root/downloads/npm-cache"
+export npm_config_build_from_source=true npm_config_nodedir="$root/runtime/node"
+export CC="$root/runtime/compiler/cc" CXX="$root/runtime/compiler/c++"
 cd "$root/app"
 test "$(git symbolic-ref --short HEAD)" = main
 git pull --ff-only origin main
