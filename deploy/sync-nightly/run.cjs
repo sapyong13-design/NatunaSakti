@@ -41,7 +41,7 @@ function execute(command, args, cwd, env, output, limit) {
     });
 }
 
-async function observe(run, log, update) {
+async function observe(start, log, update) {
     const tail = logTail(log);
     let error;
     const timer = setInterval(() => {
@@ -49,7 +49,7 @@ async function observe(run, log, update) {
         try { update(tail()); } catch (failure) { error = failure; }
     }, 1000);
     try {
-        return await run();
+        return await start();
     } finally {
         clearInterval(timer);
         if (error) throw error;
@@ -104,7 +104,7 @@ async function main() {
         for (const [key, folder] of syncJobs) {
             const log = path.join(privateDir, `${key}-startup.log`);
             // No XML argument: exercise Wine and SJA without connecting to either database.
-            await execute(wine, ['SJA.exe'], path.join(root, 'jobs', folder), wineEnv, log, '30s');
+            await execute('/usr/bin/xvfb-run', ['-a', wine, 'SJA.exe'], path.join(root, 'jobs', folder), wineEnv, log, '30s');
             if (!fs.readFileSync(log, 'utf8').includes('SQLyog Job Agent Version')) throw new Error(`SJA ${key} tidak dapat dijalankan; cek log privat ${id}.`);
         }
         const { code, text } = await executeMis();
@@ -133,7 +133,7 @@ async function main() {
             const windowsPath = file => `Z:${file.replaceAll('/', '\\')}`;
             let hadError = false;
             let tableCount = 0;
-            const code = await observe(() => execute(wine, ['SJA.exe', `${part}.xml`, `-l${windowsPath(log)}`, `-s${windowsPath(session)}`], cwd, wineEnv, `${log}.console`, '30m'), log, text => {
+            const code = await observe(() => execute('/usr/bin/xvfb-run', ['-a', wine, 'SJA.exe', `${part}.xml`, `-l${windowsPath(log)}`, `-s${windowsPath(session)}`], cwd, wineEnv, `${log}.console`, '30m'), log, text => {
                 const result = sjaReport(text, part);
                 tableCount += result.tables.length;
                 if (result.hadError) row.warning = 'sja';

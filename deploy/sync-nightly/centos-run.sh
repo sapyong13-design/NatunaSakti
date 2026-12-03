@@ -8,7 +8,7 @@ fi
 [[ $(id -u) = 0 ]] || { echo 'Jalankan dari PuTTY dengan sudo.' >&2; exit 1; }
 uid=$(id -u sipp-sync)
 gid=$(id -g sipp-sync)
-exec /usr/bin/flock -n "$root/run.lock" /usr/bin/unshare --mount --pid --fork /bin/bash -s -- "$uid" "$gid" "$@" <<'ISOLATED'
+exec /usr/bin/flock -n "$root/run.lock" /usr/bin/unshare --mount /bin/bash -s -- "$uid" "$gid" "$@" <<'ISOLATED'
 set -euo pipefail
 uid=$1 gid=$2
 shift 2
@@ -20,7 +20,7 @@ fi
 if ! grep -q "^sipp-sync:" "$jail/etc/passwd"; then
     printf 'sipp-sync:x:%s:%s::%s:/bin/sh\n' "$uid" "$gid" "$root" >> "$jail/etc/passwd"
 fi
-mount --make-rprivate /
+mount --make-rslave /
 mount -t proc -o nosuid,nodev,noexec proc "$jail/proc"
 for device in null urandom random zero; do
     touch "$jail/dev/$device"
@@ -39,5 +39,5 @@ done
 exec /usr/sbin/chroot --userspec="$uid:$gid" "$jail" /usr/bin/env -i \
     HOME="$root/wine-prefix" PATH=/usr/bin:/bin TZ=Asia/Jakarta \
     SIPP_SYNC_HOME="$root" WINEARCH=win32 WINEDLLOVERRIDES='mscoree,mshtml=' \
-    /usr/bin/xvfb-run -a /opt/natunasakti/runtime/node/bin/node "$app/run.cjs" "$@"
+    /opt/natunasakti/runtime/node/bin/node "$app/run.cjs" "$@"
 ISOLATED
