@@ -50,6 +50,7 @@ const {
 const app = express();
 const PORT = Number(process.env.NATUNASAKTI_PORT || 3000);
 const frontendDir = process.env.NATUNASAKTI_SERVE_UI === '1' ? path.resolve(__dirname, '../frontend/dist') : null;
+const basePath = frontendDir ? (process.env.NATUNASAKTI_BASE_PATH || '') : '';
 const backgroundEnabled = process.env.NATUNASAKTI_BACKGROUND !== '0';
 
 // Only the local Vite app and local CLI clients may access this API.
@@ -57,6 +58,7 @@ const allowedOrigins = new Set(['http://127.0.0.1:5173', 'http://localhost:5173'
 const allowedHosts = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`]);
 if (frontendDir) {
     for (const host of allowedHosts) allowedOrigins.add(`http://${host}`);
+    if (process.env.NATUNASAKTI_PUBLIC_ORIGIN) allowedOrigins.add(process.env.NATUNASAKTI_PUBLIC_ORIGIN);
 }
 app.use((req, res, next) => {
     if (!allowedHosts.has((req.get('host') || '').toLowerCase())) {
@@ -73,6 +75,13 @@ app.use((req, res, next) => {
     }
     next();
 });
+if (basePath) {
+    app.use((req, res, next) => {
+        if (req.path === '/' || req.path === basePath) return res.redirect(`${basePath}/`);
+        if (req.url.startsWith(`${basePath}/`)) req.url = req.url.slice(basePath.length);
+        return next();
+    });
+}
 app.use(cors({
     origin: (origin, callback) => callback(null, !origin || allowedOrigins.has(origin)),
     exposedHeaders: ['Content-Disposition']

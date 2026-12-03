@@ -13,6 +13,6 @@ git pull --ff-only origin main
 npm --prefix backend ci --omit=dev --no-audit --no-fund
 npm --prefix frontend ci --include=dev --no-audit --no-fund
 python -m pip install --disable-pip-version-check -r backend/requirements.txt
-npm --prefix frontend run build
+npm --prefix frontend run build -- --base=/natunasakti/
 node -e 'const db=new (require("./backend/node_modules/better-sqlite3"))(":memory:"); db.close()'
 systemctl restart natunasakti.service

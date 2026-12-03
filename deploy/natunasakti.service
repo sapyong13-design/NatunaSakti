@@ -1,5 +1,5 @@
 [Unit]
-Description=NatunaSakti (SSH loopback only)
+Description=NatunaSakti (loopback backend)
 After=network.target mariadb.service
 
 [Service]
@@ -11,6 +11,8 @@ Environment=PATH=/opt/natunasakti/runtime/node/bin:/opt/natunasakti/runtime/pyth
 Environment=TZ=Asia/Jakarta
 Environment=NATUNASAKTI_PORT=3017
 Environment=NATUNASAKTI_SERVE_UI=1
+Environment=NATUNASAKTI_BASE_PATH=/natunasakti
+Environment=NATUNASAKTI_PUBLIC_ORIGIN=https://192.168.1.2
 Environment=NATUNASAKTI_BACKGROUND=0
 Environment=NATUNASAKTI_DATA_DIR=/opt/natunasakti/state
 Environment=NATUNASAKTI_DB_CONFIG=/opt/natunasakti/state/sipp-db.json

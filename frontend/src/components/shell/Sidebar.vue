@@ -19,7 +19,7 @@ const theme = useTheme()
 
 const brandLogoSrc = computed(() => {
     const variant = theme.mode.value === 'dark' ? 'dark' : 'light'
-    return `/brand-logo-horizontal-${variant}.svg?v=brand-2026`
+    return `${import.meta.env.BASE_URL}brand-logo-horizontal-${variant}.svg?v=brand-2026`
 })
 
 function toggleGroup(id) {
