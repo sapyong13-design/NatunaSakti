@@ -156,11 +156,9 @@ Di Windows, backend membutuhkan Python 3 dan kredensial SSH/DB khusus yang sudah
 
 ### CentOS SIPP: LAN kantor dan PuTTY
 
-Buka **https://192.168.1.2/natunasakti/** dari jaringan kantor. PC harus mempercayai sertifikat internal yang dibagikan administrator, lalu login dengan akun NatunaSakti. Akses LAN hanya melalui Apache HTTPS; port backend `3017` tetap terikat ke loopback. Jangan memasang file password atau kunci sertifikat di repo atau di document root.
+Buka **https://192.168.1.2/natunasakti/** dari jaringan kantor. PC harus mempercayai sertifikat internal yang dibagikan administrator. Tidak ada login: setiap perangkat di subnet `192.168.1.0/24` atau `192.168.3.0/24` dapat membaca data perkara dan memakai fungsi aplikasi yang tersedia. Port backend `3017` tetap terikat ke loopback. Jangan memperluas subnet ke jaringan tamu atau membuka akses ke internet.
 
 Untuk akses admin melalui PuTTY, tambahkan tunnel **Local** dengan source `3017` dan destination `127.0.0.1:3017`. Biarkan **Local ports accept connections from other hosts** tidak dicentang, lalu buka `http://127.0.0.1:3017/natunasakti/`.
-
-Akun LAN dikelola di server dengan `sudo htpasswd -B /etc/httpd/natunasakti/users.htpasswd <nama-pengguna>`. Beri akun hanya kepada pegawai yang berwenang mengakses data perkara. Jangan menggunakan ulang password akun SIPP.
 
 Pembaruan dari GitHub, lewat PuTTY:
 
