@@ -66,6 +66,8 @@ Tiga tujuan utama menjalankan `job.bat` asli di folder masing-masing dalam `D:\S
 
 Backend membaca direktori yang ditunjuk `SIPP_SYNC_REPORTS`. Untuk deployment LAN, sajikan daftar dan detail `GET /api/sync-monitor` melalui origin NatunaSakti, dengan pembatasan akses yang sama seperti menu internal. Jangan membuka port backend atau direktori runner ke LAN. Petunjuk instalasi runner dan verifikasi sebelum mengaktifkan cron ada di [deploy/sync-nightly](deploy/sync-nightly/README.md).
 
+Di CentOS, folder sinkron operasional dan salinan XML berada di `/opt/sipp-auto-sinkron/jobs/`, di luar Git. Gunakan PuTTY untuk menjalankan job dan WinSCP/SFTP untuk memperbarui XML. Monitor kantor menampilkan progres tanpa memberi akses menjalankan sinkron ke seluruh LAN.
+
 ### Laporan Bulanan
 
 Laporan bulanan dibuat berdasarkan bulan dan tahun yang dipilih. Pengguna juga dapat menentukan tanggal akhir laporan, misalnya jika akhir bulan jatuh pada hari libur atau cuti bersama.

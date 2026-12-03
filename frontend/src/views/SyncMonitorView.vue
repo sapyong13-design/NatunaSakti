@@ -80,9 +80,10 @@ async function load({ id, background = false } = {}) {
         const previous = manual.value?.activeId
         const [data, state] = await Promise.all([get(), get('/manual')])
         if (version !== loadVersion) return
-        const preferred = id || (state.activeId !== previous && state.activeId) || selectedId.value
+        const followingLatest = !state.enabled && selectedId.value === history.value[0]?.id
+        const preferred = id || (state.activeId !== previous ? state.activeId : null) || (followingLatest ? data.runs[0]?.id : selectedId.value)
         const target = data.runs.some(item => item.id === preferred) ? preferred : data.runs[0]?.id
-        if (!background || target === state.activeId || target === previous || target !== selectedId.value) {
+        if (!background || target === state.activeId || target === previous || target !== selectedId.value || (run.value && !run.value.finishedAt)) {
             const detail = target ? await get(`/${target}`) : null
             if (version !== loadVersion) return
             run.value = detail
@@ -133,7 +134,7 @@ async function start() {
 
 async function refresh() {
     await load({ background: true })
-    if (mounted) timer = setTimeout(refresh, manual.value?.activeId ? 1500 : 3000)
+    if (mounted) timer = setTimeout(refresh, manual.value?.activeId || (run.value && !run.value.finishedAt) ? 1500 : 3000)
 }
 onMounted(() => { mounted = true; void refresh() })
 onBeforeUnmount(() => { mounted = false; clearTimeout(timer) })
@@ -160,7 +161,7 @@ onBeforeUnmount(() => { mounted = false; clearTimeout(timer) })
             </div>
         </section>
         <p v-if="manualError" role="alert" class="sync-notice">{{ manualError }}</p>
-        <p v-if="manual?.activeId" role="status" class="sync-notice">Sinkron manual sedang berjalan. Status diperbarui otomatis.</p>
+        <p v-if="manual?.activeId || run?.stages.some(stage => stage.status === 'running')" role="status" class="sync-notice">Sinkron sedang berjalan. Status diperbarui otomatis.</p>
         <p v-else-if="manual?.blocked" role="status" class="sync-notice">Runner masih terkunci. Periksa apakah job sebelumnya masih berjalan sebelum melepas kunci.</p>
 
         <p v-if="error" role="alert" class="sync-notice">{{ error }}</p>

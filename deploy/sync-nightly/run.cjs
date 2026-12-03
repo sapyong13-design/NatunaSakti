@@ -1,13 +1,15 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
-const { sjaReport, misReport } = require('./report.cjs');
+const { sjaReport, misReport, misEvents } = require('./report.cjs');
+const logTail = require('./logTail.cjs');
 const startMisLoopback = require('./mis-loopback.cjs');
 const sequence = require('./sequence.cjs');
 
 process.umask(0o077);
-const root = __dirname;
+const root = process.env.SIPP_SYNC_HOME || __dirname;
 const check = process.argv[2] === '--check';
+const noReset = process.argv[2] === '--no-reset';
 const syncJobs = [
     ['ma', 'Sinkron to MA', ['before', 'delegasi', 'job', 'after']],
     ['pt', 'Sinkron to PT-Kepri', ['before', 'delegasi', 'job', 'after']],
@@ -16,7 +18,7 @@ const syncJobs = [
 const now = () => new Date().toISOString();
 
 function readPrivateJson(filename) {
-    const fd = fs.openSync(path.join(root, filename), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    const fd = fs.openSync(path.join(root, 'config', filename), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
     try {
         const stat = fs.fstatSync(fd);
         if (!stat.isFile() || stat.uid !== process.getuid() || (stat.mode & 0o077)) throw new Error(`${filename} harus milik akun runner dengan izin 0600.`);
@@ -39,6 +41,22 @@ function execute(command, args, cwd, env, output, limit) {
     });
 }
 
+async function observe(run, log, update) {
+    const tail = logTail(log);
+    let error;
+    const timer = setInterval(() => {
+        if (error) return;
+        try { update(tail()); } catch (failure) { error = failure; }
+    }, 1000);
+    try {
+        return await run();
+    } finally {
+        clearInterval(timer);
+        if (error) throw error;
+        update(tail(true));
+    }
+}
+
 async function main() {
     const settings = readPrivateJson('settings.json');
     const wine = settings.wine;
@@ -56,7 +74,7 @@ async function main() {
     delete env.SIPP_PASS;
     const wineEnv = { ...env, WINEPREFIX: path.join(root, 'wine-prefix'), WINEDEBUG: '-all' };
     const misEnv = { ...env, NODE_EXTRA_CA_CERTS: settings.misCert };
-    if (!check) {
+    if (!check && !noReset) {
         const auth = readPrivateJson('mis-admin.json');
         if (typeof auth.username !== 'string' || !auth.username || typeof auth.password !== 'string' || !auth.password) throw new Error('Isi akun Administrator SIPP di mis-admin.json.');
         misEnv.SIPP_USER = auth.username;
@@ -67,12 +85,13 @@ async function main() {
     const privateDir = path.join(root, 'private', id);
     fs.mkdirSync(privateDir, { recursive: true, mode: 0o700 });
     const misLog = path.join(privateDir, 'mis.log');
-    async function executeMis() {
+    async function executeMis(update = () => {}) {
         const { server, url } = await startMisLoopback({ key: settings.misKey, cert: settings.misCert, readOnly: check });
         try {
-            const args = ['--import', path.join(root, 'mis-launch.mjs'), 'auto-sinkron.mjs'];
+            const args = ['--import', path.join(__dirname, 'mis-launch.mjs'), 'auto-sinkron.mjs'];
             if (check) args.push('--dry-run');
-            const code = await execute(process.execPath, args, misDir, { ...misEnv, SIPP_MIS_URL: url }, misLog, check ? '15m' : '45m');
+            if (noReset) args.push('--no-reset');
+            const code = await observe(() => execute(process.execPath, args, misDir, { ...misEnv, SIPP_MIS_URL: url }, misLog, check ? '15m' : '45m'), misLog, update);
             return { code, text: fs.readFileSync(misLog, 'utf8') };
         } finally {
             await new Promise(resolve => {
@@ -112,20 +131,32 @@ async function main() {
             const log = path.join(privateDir, `${basename}.log`);
             const session = path.join(privateDir, `${basename}.xml`);
             const windowsPath = file => `Z:${file.replaceAll('/', '\\')}`;
-            const code = await execute(wine, ['SJA.exe', `${part}.xml`, `-l${windowsPath(log)}`, `-s${windowsPath(session)}`], cwd, wineEnv, `${log}.console`, '30m');
-            const text = fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '';
-            const result = sjaReport(text, part);
+            let hadError = false;
+            let tableCount = 0;
+            const code = await observe(() => execute(wine, ['SJA.exe', `${part}.xml`, `-l${windowsPath(log)}`, `-s${windowsPath(session)}`], cwd, wineEnv, `${log}.console`, '30m'), log, text => {
+                const result = sjaReport(text, part);
+                tableCount += result.tables.length;
+                if (result.hadError) row.warning = 'sja';
+                row.tables.push(...result.tables);
+                if (result.tables.length || (result.hadError && !hadError)) publish();
+                hadError ||= result.hadError;
+            });
             const sessionText = fs.existsSync(session) ? fs.readFileSync(session, 'utf8') : '';
             const needsTables = part === 'job' || part === 'delegasi';
-            const failed = code !== 0 || !text || result.hadError || /<error(?:\s|>)/i.test(sessionText) || (needsTables && !result.tables.length);
+            const failed = code !== 0 || !fs.existsSync(log) || hadError || /<error(?:\s|>)/i.test(sessionText) || (needsTables && !tableCount);
             row.steps.push({ part, status: failed ? 'failed' : 'ok' });
-            row.tables.push(...result.tables);
             publish();
         }
         return row.steps.some(step => step.status === 'failed') ? 'failed' : 'ok';
     });
     process.exitCode = await sequence(run, [...actions, async row => {
-        const { code, text } = await executeMis();
+        row.events = [];
+        const { code, text } = await executeMis(chunk => {
+            const events = misEvents(chunk);
+            if (!events.length) return;
+            row.events.push(...events);
+            publish();
+        });
         row.tables = misReport(text);
         if (code !== 0) return 'failed';
         if (!row.tables.length && !text.includes('Semua tabel target sudah sinkron.')) return 'failed';
@@ -134,7 +165,7 @@ async function main() {
     }], publish, (key, error) => console.error(`${key}: ${error.message}`));
 }
 
-if ((process.argv.length > 2 && !check) || process.argv.length > 3) throw new Error('Gunakan tanpa argumen atau --check.');
+if ((process.argv.length > 2 && !check && !noReset) || process.argv.length > 3) throw new Error('Gunakan tanpa argumen, --check, atau --no-reset.');
 main().catch(error => {
     console.error(error.message);
     process.exitCode = 1;
