@@ -12,6 +12,12 @@ exec /usr/bin/flock -n "$root/run.lock" /usr/bin/unshare --mount --pid --fork /b
 set -euo pipefail
 uid=$1 gid=$2
 shift 2
+if ! grep -q "^sipp-sync:" "$root/runtime/debian/etc/group"; then
+    printf 'sipp-sync:x:%s:\n' "$gid" >> "$root/runtime/debian/etc/group"
+fi
+if ! grep -q "^sipp-sync:" "$root/runtime/debian/etc/passwd"; then
+    printf 'sipp-sync:x:%s:%s::%s:/bin/sh\n' "$uid" "$gid" "$root" >> "$root/runtime/debian/etc/passwd"
+fi
 root=/opt/sipp-auto-sinkron
 jail=$root/runtime/debian
 mount --make-rprivate /
@@ -30,7 +36,7 @@ for src in "$app" /opt/natunasakti/runtime/node; do
     mount --bind "$src" "$jail$src"
     mount -o remount,bind,ro "$jail$src"
 done
-exec /usr/sbin/chroot --userspec="$uid:$gid" --groups="$gid" "$jail" /usr/bin/env -i \
+exec /usr/sbin/chroot --userspec="$uid:$gid" "$jail" /usr/bin/env -i \
     HOME="$root/wine-prefix" PATH=/usr/bin:/bin TZ=Asia/Jakarta \
     SIPP_SYNC_HOME="$root" WINEARCH=win32 WINEDLLOVERRIDES='mscoree,mshtml=' \
     /usr/bin/xvfb-run -a /opt/natunasakti/runtime/node/bin/node "$app/run.cjs" "$@"
