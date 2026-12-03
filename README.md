@@ -66,9 +66,9 @@ Di PC Windows yang menjalankan NatunaSakti lewat `Jalankan-NatunaSakti.cmd`, **J
 
 Tiga tujuan utama menjalankan `job.bat` asli di folder masing-masing dalam `D:\Sinkron`. Untuk pembaruan, ganti `job.xml` atau `delegasi.xml` dengan nama yang sama saat sinkron tidak berjalan. Tidak perlu restart atau ubah konfigurasi NatunaSakti. Console mengikuti baris tabel baru dari `job.log` dan hasil pengiriman MIS; gulir ke atas untuk berhenti mengikuti, atau pilih **Ke baris terakhir** untuk lanjut. Jika SJA belum menulis baris pertama, console menunggu tanpa menebak kemajuan.
 
-Backend membaca direktori yang ditunjuk `SIPP_SYNC_REPORTS`. Untuk deployment LAN, sajikan daftar dan detail `GET /api/sync-monitor` melalui origin NatunaSakti, dengan pembatasan akses yang sama seperti menu internal. Jangan membuka port backend atau direktori runner ke LAN. Petunjuk instalasi runner dan verifikasi sebelum mengaktifkan cron ada di [deploy/sync-nightly](deploy/sync-nightly/README.md).
+Di halaman **Monitor Sinkron**, ringkasan **Terakhir disinkronkan** menampilkan waktu selesai terakhir (WIB), pemicu (**Jadwal otomatis** atau **Manual**), serta filter console (**Semua**, **Bermasalah**, **Berubah**) dengan pewarnaan baris untuk memisahkan error/selisih, perubahan baris, dan tabel yang sama.
 
-Di CentOS, folder sinkron operasional dan salinan XML berada di `/opt/sipp-auto-sinkron/jobs/`, di luar Git. Gunakan PuTTY untuk menjalankan job dan WinSCP/SFTP untuk memperbarui XML. Monitor kantor menampilkan progres tanpa memberi akses menjalankan sinkron ke seluruh LAN.
+Di CentOS, folder sinkron operasional dan salinan XML berada di `/opt/sipp-auto-sinkron/jobs/` (fisik di `/home/opt/sipp-auto-sinkron/jobs/`), di luar Git. Jadwal otomatis berjalan pukul **12.00 dan 22.00 WIB** tanpa reset MIS (`--no-reset`), dan tombol **Jalankan sinkron** memicu runner melalui socket privat `natunasakti-sync-runner.service` dengan kunci anti-ganda. Gunakan WinSCP/SFTP untuk memperbarui `job.xml` / `delegasi.xml`.
 
 ### Laporan Bulanan
 
@@ -167,7 +167,7 @@ Di Windows, backend membutuhkan Python 3 dan kredensial SSH/DB khusus yang sudah
    sudo sh /opt/natunasakti/app/deploy/update-centos.sh
    ```
    Perintah itu menarik branch `main` (`git pull --ff-only`), menginstal dependensi, mem-build frontend `--base=/natunasakti/`, menguji `better-sqlite3`, lalu me-restart `natunasakti.service`. Jika `deploy/natunasakti.service` atau `deploy/natunasakti-lan.conf` berubah, salin ulang unit/config tersebut sesuai [HANDOFF.md](HANDOFF.md).
-4. **Lokasi penyimpanan di server:** data fisik `/opt/natunasakti`, `/opt/sipp-auto-sinkron`, dan `/opt/cctvntx` berada di partisi `/home` (`/home/opt/*`) dan di-bind-mount ke `/opt/*` via `/etc/fstab` (`x-systemd.requires-mounts-for=/home`). Cache SQLite dan kredensial DB ada di `/opt/natunasakti/state` di luar checkout Git. Produksi memakai akun baca `natunasakti_ro`, sinkron otomatis per jam dimatikan (`NATUNASAKTI_BACKGROUND=0`), jadwal malam 22.00 WIB belum diaktifkan, dan ekspor PDF di Linux memakai LibreOffice.
+4. **Lokasi penyimpanan di server:** data fisik `/opt/natunasakti`, `/opt/sipp-auto-sinkron`, dan `/opt/cctvntx` berada di partisi `/home` (`/home/opt/*`) dan di-bind-mount ke `/opt/*` via `/etc/fstab` (`x-systemd.requires-mounts-for=/home`). Cache SQLite dan kredensial DB ada di `/opt/natunasakti/state` di luar checkout Git. Produksi memakai akun baca `natunasakti_ro`, sinkron cache SIPP otomatis per jam dimatikan (`NATUNASAKTI_BACKGROUND=0`), jadwal sinkron keluar MA/PT-Kepri/Web/MIS berjalan pukul **12.00 & 22.00 WIB** (`--no-reset`), dan ekspor PDF di Linux memakai LibreOffice.
 5. **Deploy dari nol di server baru:** ikuti langkah lengkap di [HANDOFF.md](HANDOFF.md#7-deploy-dari-nol-di-server-centos-7-baru).
 
 ## Data yang Disimpan

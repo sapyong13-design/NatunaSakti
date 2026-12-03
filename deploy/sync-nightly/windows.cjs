@@ -49,7 +49,7 @@ function createWindowsSync({ directory, jobsDir, misDir, runStep = execute }) {
             const work = path.join(privateDir, id);
             fs.mkdirSync(work);
             const report = path.join(directory, `${id}.json`);
-            const run = { id, startedAt, finishedAt: null, stages: [...jobs.map(([key]) => key), 'mis'].map(key => ({ key, status: 'pending', tables: [] })) };
+            const run = { id, trigger: 'manual', startedAt, finishedAt: null, stages: [...jobs.map(([key]) => key), 'mis'].map(key => ({ key, status: 'pending', errors: [], tables: [] })) };
             function publish() {
                 fs.writeFileSync(`${report}.tmp`, JSON.stringify(run));
                 fs.renameSync(`${report}.tmp`, report);
@@ -72,16 +72,18 @@ function createWindowsSync({ directory, jobsDir, misDir, runStep = execute }) {
                 return code;
             }
             const actions = jobs.map(([key, folder]) => async row => {
+                row.errors = [];
                 const cwd = path.join(jobsDir, folder);
                 const log = path.join(cwd, 'job.log');
                 const offset = fs.existsSync(log) ? fs.statSync(log).size : 0;
                 let failed = false;
                 const code = await observe(process.env.ComSpec || 'cmd.exe', ['/d', '/c', 'job.bat'], cwd, env,
                     path.join(work, `${key}.console`), logTail(log, offset), text => {
-                        const { tables, hadError } = sjaReport(text);
+                        const { tables, errors, hadError } = sjaReport(text);
                         if (tables.length) row.tables.push(...tables);
+                        for (const err of errors) if (row.errors.length < 50) row.errors.push(err);
                         if (hadError && !failed) row.warning = 'sja';
-                        if (tables.length || (hadError && !failed)) publish();
+                        if (tables.length || errors.length || (hadError && !failed)) publish();
                         failed ||= hadError;
                     });
                 return code !== 0 || failed || !row.tables.length ? 'failed' : 'ok';
@@ -89,6 +91,7 @@ function createWindowsSync({ directory, jobsDir, misDir, runStep = execute }) {
             actions.push(async row => {
                 const log = path.join(work, 'mis.log');
                 row.events = [];
+                row.errors = [];
                 const code = await observe(process.execPath, ['auto-sinkron.mjs', '--no-reset'], misDir, env, log, logTail(log), chunk => {
                     const events = misEvents(chunk);
                     if (events.length) {
@@ -98,7 +101,11 @@ function createWindowsSync({ directory, jobsDir, misDir, runStep = execute }) {
                 });
                 const text = fs.readFileSync(log, 'utf8');
                 row.tables = misReport(text);
-                if (code !== 0) return 'failed';
+                if (code !== 0) {
+                    const fatal = text.split(/\r?\n/).find(line => /\[FATAL\]|Error:|HTTP \d{3}/i.test(line));
+                    if (fatal) row.errors.push({ table: null, message: fatal.replace(/https?:\/\/\S+/gi, '[URL]').replace(/\s+/g, ' ').trim().slice(0, 200) });
+                    return 'failed';
+                }
                 if (!row.tables.length && !text.includes('Semua tabel target sudah sinkron.')) return 'failed';
                 return row.tables.some(table => table.outcome !== 'accepted' || (table.comparable && table.local !== table.after)) ? 'partial' : 'ok';
             });

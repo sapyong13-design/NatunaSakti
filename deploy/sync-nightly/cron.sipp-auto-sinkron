@@ -1,4 +1,4 @@
 SHELL=/bin/sh
 PATH=/usr/bin:/bin
 CRON_TZ=Asia/Jakarta
-0 22 * * * root /bin/bash /opt/natunasakti/app/deploy/sync-nightly/centos-run.sh >>/opt/sipp-auto-sinkron/private/cron.log 2>&1
+0 12,22 * * * root /bin/bash /opt/natunasakti/app/deploy/sync-nightly/centos-run.sh --no-reset >>/opt/sipp-auto-sinkron/private/cron.log 2>&1

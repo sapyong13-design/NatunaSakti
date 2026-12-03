@@ -13,6 +13,9 @@ const startMisLoopback = require('./mis-loopback.cjs');
 const createSyncMonitor = require('../../backend/routes/syncMonitor');
 const sequence = require('./sequence.cjs');
 const createWindowsSync = require('./windows.cjs');
+const { EventEmitter } = require('node:events');
+const { createTriggerServer } = require('./centos-trigger.cjs');
+const createCentosClient = require('./centosClient.cjs');
 
 async function temp(t) {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sync-nightly-'));
@@ -26,11 +29,24 @@ async function listen(t, server) {
     return server.address().port;
 }
 
-test('report distinguishes a count mismatch, a confirmed reset, and a partial SJA failure', () => {
-    const sja = sjaReport('`perkaraprosesweb` 38072 38070 2 3 0\n - Could not get FIELD information', 'job');
+test('report distinguishes a count mismatch, SJA Error No. rows, sanitized errors, and a confirmed reset', () => {
+    const sja = sjaReport(
+        '`perkaraprosesweb` 38072 38070 2 3 0\n' +
+        "perkara_proses               38081    38081  Error No. 10\n" +
+        " - Could not get FIELD information for '`hasilpemungutansuaraweb`' at http://secret.example/tunnel.php\n" +
+        "Field count not equal for 'perkara_pk' table",
+        'job'
+    );
     assert.equal(sja.hadError, true);
-    assert.deepEqual(sja.tables[0], { table: 'perkaraprosesweb', part: 'job', source: 38072, target: 38070, inserted: 2, updated: 3, deleted: 0 });
-    const mis = misReport('   [a] Reset: DITERIMA MIS (0.1s)\n   [c] Reset: BELUM TERKONFIRMASI (1s)\nRINGKASAN HASIL AKHIR\n a 7.016 7.017 7.016 JUMLAH SAMA / DITERIMA MIS\n b 431 429 429 SELISIH +2 / DITERIMA MIS');
+    assert.deepEqual(sja.tables, [
+        { table: 'perkaraprosesweb', part: 'job', source: 38072, target: 38070, inserted: 2, updated: 3, deleted: 0 },
+        { table: 'perkara_proses', part: 'job', source: 38081, target: 38081, inserted: null, updated: null, deleted: null, error: 'Error No. 10' }
+    ]);
+    assert.equal(sja.errors.length, 3);
+    assert.equal(sja.errors[1].table, 'hasilpemungutansuaraweb');
+    assert.ok(!JSON.stringify(sja.errors).includes('secret.example'));
+    assert.equal(sja.errors[2].table, 'perkara_pk');
+    const mis = misReport('   [a] Reset: DITERIMA MIS (0.1s)\n   [c] Reset: BELUM TERKONFIRMASI (1s)\n   [d] 2026-12..2026-12: MIS MELAPORKAN GAGAL (1s) — Timeout ke server\nRINGKASAN HASIL AKHIR\n a 7.016 7.017 7.016 JUMLAH SAMA / DITERIMA MIS\n b 431 429 429 SELISIH +2 / DITERIMA MIS');
     assert.deepEqual(mis, [
         { table: 'a', local: 7016, before: 7017, after: 7016, comparable: true, outcome: 'accepted', reset: 'accepted' },
         { table: 'b', local: 431, before: 429, after: 429, comparable: true, outcome: 'accepted', reset: null },
@@ -41,16 +57,35 @@ test('report distinguishes a count mismatch, a confirmed reset, and a partial SJ
 test('read-only monitor serves the newest report without raw response or credentials', async t => {
     const dir = await temp(t);
     const app = express();
-    app.use('/api/sync-monitor', createSyncMonitor(dir));
+    app.use('/api/sync-monitor', createSyncMonitor(dir, null, { schedule: { enabled: true, times: ['12:00', '22:00'], timeZone: 'Asia/Jakarta', resetMode: 'no-reset' } }));
     const origin = `http://127.0.0.1:${await listen(t, http.createServer(app))}/api/sync-monitor`;
-    assert.deepEqual(await (await fetch(origin)).json(), { configured: true, runs: [] });
+    assert.deepEqual(await (await fetch(origin)).json(), {
+        configured: true,
+        schedule: { enabled: true, times: ['12:00', '22:00'], timeZone: 'Asia/Jakarta', resetMode: 'no-reset' },
+        lastSync: null,
+        runs: []
+    });
     const startedAt = '2026-12-03T15:00:00.000Z';
+    const finishedAt = '2026-12-03T15:08:00.000Z';
     const id = '2026-12-03T15-00-00-000Z';
-    await fs.writeFile(path.join(dir, `${id}.json`), JSON.stringify({ startedAt, password: 'private', stages: [{ key: 'mis', status: 'partial', tables: [{ table: 'perkara_biaya', before: 7014, after: 7016, raw: 'private' }] }] }));
-    assert.deepEqual(await (await fetch(origin)).json(), { configured: true, runs: [{ id, startedAt }] });
+    await fs.writeFile(path.join(dir, `${id}.json`), JSON.stringify({
+        trigger: 'cron',
+        startedAt,
+        finishedAt,
+        password: 'private',
+        stages: [{ key: 'mis', status: 'partial', errors: [{ table: 'perkara_biaya', message: 'Check http://internal.local/secret' }], tables: [{ table: 'perkara_biaya', before: 7014, after: 7016, raw: 'private' }] }]
+    }));
+    const indexPayload = await (await fetch(origin)).json();
+    assert.deepEqual(indexPayload.runs, [{ id, startedAt }]);
+    assert.equal(indexPayload.lastSync.id, id);
+    assert.equal(indexPayload.lastSync.trigger, 'cron');
+    assert.equal(indexPayload.lastSync.overallStatus, 'partial');
     const detail = await (await fetch(`${origin}/${id}`)).json();
+    assert.equal(detail.trigger, 'cron');
     assert.equal(detail.stages[3].tables[0].after, 7016);
     assert.equal(detail.stages[3].tables[0].before, 7014);
+    assert.equal(detail.stages[3].errors[0].table, 'perkara_biaya');
+    assert.ok(!detail.stages[3].errors[0].message.includes('internal.local'));
     assert.ok(!JSON.stringify(detail).includes('private'));
     assert.equal((await fetch(`${origin}/missing`)).status, 404);
     assert.equal((await fetch(`${origin}/${id}`, { method: 'POST' })).status, 404);
@@ -183,4 +218,79 @@ test('manual Windows route validates the origin, blocks duplicates and reports c
     } finally {
         gate.resolve();
     }
+});
+
+test('CentOS trigger server and client enforce lock exclusivity, report cron activity, and accept allowed office origin', async t => {
+    const dir = await temp(t);
+    const reportsDir = path.join(dir, 'reports');
+    const privateDir = path.join(dir, 'private');
+    await fs.mkdir(reportsDir);
+    const socketPath = process.platform === 'win32'
+        ? `\\\\.\\pipe\\natunasakti-test-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`
+        : path.join(dir, 'trigger.sock');
+
+    let locked = false;
+    let fakeChild = null;
+    const trigger = createTriggerServer({
+        socketPath,
+        reportsDir,
+        privateDir,
+        isLocked: async () => locked,
+        spawnRunner() {
+            locked = true;
+            fakeChild = new EventEmitter();
+            const id = '2026-12-03T12-00-00-000Z';
+            setTimeout(() => {
+                void fs.writeFile(path.join(reportsDir, `${id}.json`), JSON.stringify({
+                    trigger: 'manual',
+                    startedAt: '2026-12-03T12:00:00.000Z',
+                    finishedAt: null,
+                    stages: [{ key: 'ma', status: 'running', tables: [] }]
+                }));
+            }, 30);
+            return fakeChild;
+        }
+    });
+    await trigger.listen();
+    t.after(() => new Promise(resolve => trigger.server.close(resolve)));
+
+    const client = createCentosClient(socketPath);
+    const app = express();
+    const allowedOrigins = new Set(['https://192.168.1.2']);
+    app.use('/api/sync-monitor', createSyncMonitor(reportsDir, client, { allowedOrigins }));
+    const url = `http://127.0.0.1:${await listen(t, http.createServer(app))}/api/sync-monitor`;
+
+    assert.deepEqual(await (await fetch(`${url}/manual`)).json(), { enabled: true, activeId: null, blocked: false });
+
+    // Reject unexpected origin; allow configured office origin with same-origin fetch metadata.
+    assert.equal((await fetch(`${url}/manual`, { method: 'POST', headers: { Origin: 'https://evil.example', 'Sec-Fetch-Site': 'same-origin' } })).status, 403);
+    const okHeaders = { Origin: 'https://192.168.1.2', 'Sec-Fetch-Site': 'same-origin' };
+    const started = await fetch(`${url}/manual`, { method: 'POST', headers: okHeaders });
+    assert.equal(started.status, 202);
+    assert.deepEqual(await started.json(), { id: '2026-12-03T12-00-00-000Z' });
+
+    // Duplicate start returns 409 while runner is active.
+    assert.equal((await fetch(`${url}/manual`, { method: 'POST', headers: okHeaders })).status, 409);
+    assert.deepEqual(await (await fetch(`${url}/manual`)).json(), { enabled: true, activeId: '2026-12-03T12-00-00-000Z', blocked: false });
+
+    // Simulate run finishing and lock released, then simulate external cron lock with active report.
+    locked = false;
+    await fs.writeFile(path.join(reportsDir, '2026-12-03T12-00-00-000Z.json'), JSON.stringify({
+        trigger: 'manual',
+        startedAt: '2026-12-03T12:00:00.000Z',
+        finishedAt: '2026-12-03T12:08:00.000Z',
+        stages: [{ key: 'ma', status: 'ok', tables: [] }]
+    }));
+    fakeChild.emit('close', 0);
+    await new Promise(resolve => setImmediate(resolve));
+
+    locked = true;
+    await fs.writeFile(path.join(reportsDir, '2026-12-03T15-00-00-000Z.json'), JSON.stringify({
+        trigger: 'cron',
+        startedAt: '2026-12-03T15:00:00.000Z',
+        finishedAt: null,
+        stages: [{ key: 'ma', status: 'running', tables: [] }]
+    }));
+    assert.deepEqual(await (await fetch(`${url}/manual`)).json(), { enabled: true, activeId: '2026-12-03T15-00-00-000Z', blocked: false });
+    assert.equal((await fetch(`${url}/manual`, { method: 'POST', headers: okHeaders })).status, 409);
 });

@@ -116,8 +116,9 @@ async function main() {
     const reportDir = path.join(root, 'reports');
     fs.accessSync(reportDir, fs.constants.W_OK);
     const reportPath = path.join(reportDir, `${id}.json`);
-    const stages = [...syncJobs.map(([key]) => key), 'mis'].map(key => ({ key, status: 'pending', tables: [] }));
-    const run = { id, startedAt, finishedAt: null, stages };
+    const trigger = process.env.SIPP_SYNC_TRIGGER === 'manual' ? 'manual' : 'cron';
+    const stages = [...syncJobs.map(([key]) => key), 'mis'].map(key => ({ key, status: 'pending', errors: [], tables: [] }));
+    const run = { id, trigger, startedAt, finishedAt: null, stages };
     function publish() {
         fs.writeFileSync(`${reportPath}.tmp`, JSON.stringify(run), { mode: 0o600 });
         fs.chmodSync(`${reportPath}.tmp`, 0o640);
@@ -126,6 +127,7 @@ async function main() {
     const actions = syncJobs.map(([key, folder, parts]) => async row => {
         const cwd = path.join(root, 'jobs', folder);
         row.steps = [];
+        row.errors = [];
         for (const part of parts) {
             const basename = `${key}-${part}`;
             const log = path.join(privateDir, `${basename}.log`);
@@ -138,10 +140,17 @@ async function main() {
                 tableCount += result.tables.length;
                 if (result.hadError) row.warning = 'sja';
                 row.tables.push(...result.tables);
-                if (result.tables.length || (result.hadError && !hadError)) publish();
+                for (const err of result.errors) if (row.errors.length < 50) row.errors.push(err);
+                if (result.tables.length || result.errors.length || (result.hadError && !hadError)) publish();
                 hadError ||= result.hadError;
             });
             const sessionText = fs.existsSync(session) ? fs.readFileSync(session, 'utf8') : '';
+            for (const match of sessionText.matchAll(/<error(?:\s+table="([^"]*)")?[^>]*>([^<]+)<\/error>/gi)) {
+                if (row.errors.length >= 50) break;
+                const table = match[1] ? match[1].replace(/[^\w]/g, '') || null : null;
+                const message = match[2].replace(/https?:\/\/\S+/gi, '[URL]').replace(/\s+/g, ' ').trim().slice(0, 200);
+                if (message && !row.errors.some(item => item.message === message && item.table === table)) row.errors.push({ table, part, message });
+            }
             const needsTables = part === 'job' || part === 'delegasi';
             const failed = code !== 0 || !fs.existsSync(log) || hadError || /<error(?:\s|>)/i.test(sessionText) || (needsTables && !tableCount);
             row.steps.push({ part, status: failed ? 'failed' : 'ok' });
@@ -151,6 +160,7 @@ async function main() {
     });
     process.exitCode = await sequence(run, [...actions, async row => {
         row.events = [];
+        row.errors = [];
         const { code, text } = await executeMis(chunk => {
             const events = misEvents(chunk);
             if (!events.length) return;
@@ -158,7 +168,11 @@ async function main() {
             publish();
         });
         row.tables = misReport(text);
-        if (code !== 0) return 'failed';
+        if (code !== 0) {
+            const fatal = text.split(/\r?\n/).find(line => /\[FATAL\]|Error:|HTTP \d{3}/i.test(line));
+            if (fatal) row.errors.push({ table: null, message: fatal.replace(/https?:\/\/\S+/gi, '[URL]').replace(/\s+/g, ' ').trim().slice(0, 200) });
+            return 'failed';
+        }
         if (!row.tables.length && !text.includes('Semua tabel target sudah sinkron.')) return 'failed';
         if (row.tables.some(table => table.outcome !== 'accepted' || (table.comparable && table.local !== table.after))) return 'partial';
         return 'ok';

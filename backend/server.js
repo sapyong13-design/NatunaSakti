@@ -208,8 +208,10 @@ app.use('/api/eis', require('./routes/eis')(db, eisOfficial));
 const syncReports = process.env.SIPP_SYNC_REPORTS;
 const manualSync = process.platform === 'win32' && syncReports && process.env.SIPP_SYNC_WINDOWS_JOBS && process.env.SIPP_SYNC_WINDOWS_MIS
     ? require('../deploy/sync-nightly/windows.cjs')({ directory: syncReports, jobsDir: process.env.SIPP_SYNC_WINDOWS_JOBS, misDir: process.env.SIPP_SYNC_WINDOWS_MIS })
-    : null;
-app.use('/api/sync-monitor', require('./routes/syncMonitor')(syncReports, manualSync));
+    : (process.platform !== 'win32' && syncReports && process.env.SIPP_SYNC_TRIGGER_SOCKET
+        ? require('../deploy/sync-nightly/centosClient.cjs')(process.env.SIPP_SYNC_TRIGGER_SOCKET)
+        : null);
+app.use('/api/sync-monitor', require('./routes/syncMonitor')(syncReports, manualSync, { allowedOrigins }));
 console.log('[SIPP] Service initialized');
 
 // Make db and sippService available to routes

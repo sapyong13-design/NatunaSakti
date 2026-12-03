@@ -1,0 +1,24 @@
+[Unit]
+Description=NatunaSakti Outgoing Sync Runner Socket
+After=local-fs.target
+RequiresMountsFor=/home /opt/natunasakti /opt/sipp-auto-sinkron
+
+[Service]
+Type=simple
+User=root
+Group=root
+RuntimeDirectory=natunasakti-sync
+RuntimeDirectoryMode=0750
+Environment=TZ=Asia/Jakarta
+Environment=NATUNASAKTI_GROUP=natunasakti
+Environment=SIPP_SYNC_TRIGGER_SOCKET=/run/natunasakti-sync/trigger.sock
+Environment=SIPP_SYNC_REPORTS=/opt/sipp-auto-sinkron/reports
+Environment=SIPP_SYNC_PRIVATE=/opt/sipp-auto-sinkron/private
+Environment=SIPP_SYNC_LOCK=/opt/sipp-auto-sinkron/run.lock
+Environment=SIPP_SYNC_RUNNER=/opt/natunasakti/app/deploy/sync-nightly/centos-run.sh
+ExecStart=/opt/natunasakti/runtime/node/bin/node /opt/natunasakti/app/deploy/sync-nightly/centos-trigger.cjs
+Restart=on-failure
+KillMode=process
+
+[Install]
+WantedBy=multi-user.target

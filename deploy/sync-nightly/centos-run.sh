@@ -38,6 +38,6 @@ for src in "$app" /opt/natunasakti/runtime/node; do
 done
 exec /usr/sbin/chroot --userspec="$uid:$gid" "$jail" /usr/bin/env -i \
     HOME="$root/wine-prefix" PATH=/usr/bin:/bin TZ=Asia/Jakarta \
-    SIPP_SYNC_HOME="$root" WINEARCH=win32 WINEDLLOVERRIDES='mscoree,mshtml=' \
+    SIPP_SYNC_HOME="$root" SIPP_SYNC_TRIGGER="${SIPP_SYNC_TRIGGER:-cron}" WINEARCH=win32 WINEDLLOVERRIDES='mscoree,mshtml=' \
     /opt/natunasakti/runtime/node/bin/node "$app/run.cjs" "$@"
 ISOLATED
