@@ -12,14 +12,14 @@ exec /usr/bin/flock -n "$root/run.lock" /usr/bin/unshare --mount --pid --fork /b
 set -euo pipefail
 uid=$1 gid=$2
 shift 2
-if ! grep -q "^sipp-sync:" "$root/runtime/debian/etc/group"; then
-    printf 'sipp-sync:x:%s:\n' "$gid" >> "$root/runtime/debian/etc/group"
-fi
-if ! grep -q "^sipp-sync:" "$root/runtime/debian/etc/passwd"; then
-    printf 'sipp-sync:x:%s:%s::%s:/bin/sh\n' "$uid" "$gid" "$root" >> "$root/runtime/debian/etc/passwd"
-fi
 root=/opt/sipp-auto-sinkron
 jail=$root/runtime/debian
+if ! grep -q "^sipp-sync:" "$jail/etc/group"; then
+    printf 'sipp-sync:x:%s:\n' "$gid" >> "$jail/etc/group"
+fi
+if ! grep -q "^sipp-sync:" "$jail/etc/passwd"; then
+    printf 'sipp-sync:x:%s:%s::%s:/bin/sh\n' "$uid" "$gid" "$root" >> "$jail/etc/passwd"
+fi
 mount --make-rprivate /
 mount -t proc -o nosuid,nodev,noexec proc "$jail/proc"
 for device in null urandom random zero; do
