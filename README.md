@@ -4,6 +4,8 @@ NatunaSakti adalah aplikasi kerja internal untuk membantu Pengadilan Negeri Natu
 
 Aplikasi ini dibuat agar pekerjaan yang sebelumnya perlu dicek satu per satu dapat dikumpulkan dalam satu tempat. Pengguna dapat melihat data perkara, memperbarui data dari SIPP, membuka detail jadwal sidang dan putusan, lalu membuat laporan bulanan atau mingguan dari template yang sudah disiapkan.
 
+> **Panduan deploy, akses server CentOS, bind mount `/home/opt`, sertifikat HTTPS, dan operasional lengkap ada di [HANDOFF.md](HANDOFF.md).**
+
 ## Untuk Apa Aplikasi Ini?
 
 NatunaSakti membantu petugas kepaniteraan dan administrasi untuk:
@@ -156,19 +158,17 @@ http://127.0.0.1:5173
 
 Di Windows, backend membutuhkan Python 3 dan kredensial SSH/DB khusus yang sudah disiapkan di `%LOCALAPPDATA%\NatunaSakti\access`. Kredensial dilindungi DPAPI dan tidak disimpan di repo. Aplikasi tidak memakai login, sehingga frontend/API dibatasi ke loopback; jangan mengekspos port ke LAN/internet. File DB sensitif tidak boleh di-commit ke Git.
 
-### CentOS SIPP: LAN kantor dan PuTTY
+### CentOS SIPP (`192.168.1.2`): LAN kantor, PuTTY, dan Update
 
-Buka **https://192.168.1.2/natunasakti/** dari jaringan kantor. PC harus mempercayai sertifikat internal yang dibagikan administrator. Tidak ada login: setiap perangkat di subnet `192.168.1.0/24` atau `192.168.3.0/24` dapat membaca data perkara dan memakai fungsi aplikasi yang tersedia. Port backend `3017` tetap terikat ke loopback. Jangan memperluas subnet ke jaringan tamu atau membuka akses ke internet.
-
-Untuk akses admin melalui PuTTY, tambahkan tunnel **Local** dengan source `3017` dan destination `127.0.0.1:3017`. Biarkan **Local ports accept connections from other hosts** tidak dicentang, lalu buka `http://127.0.0.1:3017/natunasakti/`.
-
-Pembaruan dari GitHub, lewat PuTTY:
-
-```sh
-sudo sh /opt/natunasakti/app/deploy/update-centos.sh
-```
-
-Perintah itu mengambil branch `main` dengan `git pull --ff-only`, memasang dependensi dari lockfile, membuat ulang frontend, lalu me-restart layanan NatunaSakti saja. Cache dan kredensial berada di `/opt/natunasakti/state`, di luar checkout. Produksi hanya memakai akun baca `natunasakti_ro` melalui loopback; servis berjalan tanpa sinkron otomatis, dan penjadwalan MA/PT-Kepri/Web/MIS tidak dipasang. Laporan PDF di Linux dirender dengan LibreOffice, bukan Microsoft Word.
+1. **Akses kantor (tanpa PuTTY, tanpa login):** buka **`https://192.168.1.2/natunasakti/`** dari subnet `192.168.1.0/24` atau `192.168.3.0/24`. PC kantor perlu memasang sertifikat internal sekali memakai paket `NatunaSakti-HTTPS.zip` (`Pasang-NatunaSakti-HTTPS.cmd`). Port backend `3017` tetap terikat ke loopback; jangan perluas subnet ke jaringan tamu atau internet.
+2. **Akses admin via PuTTY:** pasang tunnel **Local** source `3017` → `127.0.0.1:3017` (tanpa membuka ke host lain), lalu buka `http://127.0.0.1:3017/natunasakti/`.
+3. **Update kode dari GitHub `main`:** setelah `git push origin main` dari PC dev, jalankan di PuTTY:
+   ```sh
+   sudo sh /opt/natunasakti/app/deploy/update-centos.sh
+   ```
+   Perintah itu menarik branch `main` (`git pull --ff-only`), menginstal dependensi, mem-build frontend `--base=/natunasakti/`, menguji `better-sqlite3`, lalu me-restart `natunasakti.service`. Jika `deploy/natunasakti.service` atau `deploy/natunasakti-lan.conf` berubah, salin ulang unit/config tersebut sesuai [HANDOFF.md](HANDOFF.md).
+4. **Lokasi penyimpanan di server:** data fisik `/opt/natunasakti`, `/opt/sipp-auto-sinkron`, dan `/opt/cctvntx` berada di partisi `/home` (`/home/opt/*`) dan di-bind-mount ke `/opt/*` via `/etc/fstab` (`x-systemd.requires-mounts-for=/home`). Cache SQLite dan kredensial DB ada di `/opt/natunasakti/state` di luar checkout Git. Produksi memakai akun baca `natunasakti_ro`, sinkron otomatis per jam dimatikan (`NATUNASAKTI_BACKGROUND=0`), jadwal malam 22.00 WIB belum diaktifkan, dan ekspor PDF di Linux memakai LibreOffice.
+5. **Deploy dari nol di server baru:** ikuti langkah lengkap di [HANDOFF.md](HANDOFF.md#7-deploy-dari-nol-di-server-centos-7-baru).
 
 ## Data yang Disimpan
 

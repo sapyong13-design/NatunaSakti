@@ -4,7 +4,7 @@ Runner ini menjalankan MA → PT-Kepri → Web SIPP → MIS Badilum. Jika satu t
 
 ## CentOS Natuna
 
-Kode runner ikut GitHub `main` di `/opt/natunasakti/app/deploy/sync-nightly/`. Berkas operasional berada di luar Git:
+Kode runner ikut GitHub `main` di `/opt/natunasakti/app/deploy/sync-nightly/`. Berkas operasional berada di luar Git (fisik di `/home/opt/`, di-bind-mount ke `/opt/` lewat `/etc/fstab`):
 
 | Tujuan | Folder |
 | --- | --- |
