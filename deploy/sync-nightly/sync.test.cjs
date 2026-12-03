@@ -29,23 +29,35 @@ async function listen(t, server) {
     return server.address().port;
 }
 
-test('report distinguishes a count mismatch, SJA Error No. rows, sanitized errors, and a confirmed reset', () => {
+test('report distinguishes a count mismatch, SJA Error No. rows, varchar/column errors, sanitized errors, and a confirmed reset', () => {
     const sja = sjaReport(
         '`perkaraprosesweb` 38072 38070 2 3 0\n' +
         "perkara_proses               38081    38081  Error No. 10\n" +
         " - Could not get FIELD information for '`hasilpemungutansuaraweb`' at http://secret.example/tunnel.php\n" +
-        "Field count not equal for 'perkara_pk' table",
+        "Definition mismatch for 'varchar(1000)' column in 'perkara_banding' table\n" +
+        "Column NAME mismatch for 'saldo_awal' table\n" +
+        "UNIQUE KEY mismatch for 'negara' table\n" +
+        "Field count not equal for 'perkara_pk' table\n" +
+        "jenis_biaya                Error No. 1\n" +
+        "Error in tunneling. The HTTP response may be invalid. You may send the HTTP response to support@webyog.com.",
         'job'
     );
     assert.equal(sja.hadError, true);
     assert.deepEqual(sja.tables, [
         { table: 'perkaraprosesweb', part: 'job', source: 38072, target: 38070, inserted: 2, updated: 3, deleted: 0 },
-        { table: 'perkara_proses', part: 'job', source: 38081, target: 38081, inserted: null, updated: null, deleted: null, error: 'Error No. 10' }
+        { table: 'perkara_proses', part: 'job', source: 38081, target: 38081, inserted: null, updated: null, deleted: null, error: 'Error No. 10' },
+        { table: 'hasilpemungutansuaraweb', part: 'job', source: null, target: null, inserted: null, updated: null, deleted: null, error: "Could not get FIELD information for '`hasilpemungutansuaraweb`' at [URL]" },
+        { table: 'perkara_banding', part: 'job', source: null, target: null, inserted: null, updated: null, deleted: null, error: "Definition mismatch for 'varchar(1000)' column in 'perkara_banding' table" },
+        { table: 'saldo_awal', part: 'job', source: null, target: null, inserted: null, updated: null, deleted: null, error: "Column NAME mismatch for 'saldo_awal' table" },
+        { table: 'negara', part: 'job', source: null, target: null, inserted: null, updated: null, deleted: null, error: "UNIQUE KEY mismatch for 'negara' table" },
+        { table: 'perkara_pk', part: 'job', source: null, target: null, inserted: null, updated: null, deleted: null, error: "Field count not equal for 'perkara_pk' table" },
+        { table: 'jenis_biaya', part: 'job', source: null, target: null, inserted: null, updated: null, deleted: null, error: 'Error No. 1 — Error in tunneling. The HTTP response may be invalid.' }
     ]);
-    assert.equal(sja.errors.length, 3);
+    assert.equal(sja.errors.length, 7);
     assert.equal(sja.errors[1].table, 'hasilpemungutansuaraweb');
+    assert.equal(sja.errors[2].table, 'perkara_banding');
     assert.ok(!JSON.stringify(sja.errors).includes('secret.example'));
-    assert.equal(sja.errors[2].table, 'perkara_pk');
+    assert.equal(sja.errors[5].table, 'perkara_pk');
     const mis = misReport('   [a] Reset: DITERIMA MIS (0.1s)\n   [c] Reset: BELUM TERKONFIRMASI (1s)\n   [d] 2026-12..2026-12: MIS MELAPORKAN GAGAL (1s) — Timeout ke server\nRINGKASAN HASIL AKHIR\n a 7.016 7.017 7.016 JUMLAH SAMA / DITERIMA MIS\n b 431 429 429 SELISIH +2 / DITERIMA MIS');
     assert.deepEqual(mis, [
         { table: 'a', local: 7016, before: 7017, after: 7016, comparable: true, outcome: 'accepted', reset: 'accepted' },
@@ -62,7 +74,8 @@ test('read-only monitor serves the newest report without raw response or credent
     assert.deepEqual(await (await fetch(origin)).json(), {
         configured: true,
         schedule: { enabled: true, times: ['12:00', '22:00'], timeZone: 'Asia/Jakarta', resetMode: 'no-reset' },
-        lastSync: null,
+        lastRun: null,
+        lastSuccess: {},
         runs: []
     });
     const startedAt = '2026-12-03T15:00:00.000Z';
@@ -73,22 +86,47 @@ test('read-only monitor serves the newest report without raw response or credent
         startedAt,
         finishedAt,
         password: 'private',
-        stages: [{ key: 'mis', status: 'partial', errors: [{ table: 'perkara_biaya', message: 'Check http://internal.local/secret' }], tables: [{ table: 'perkara_biaya', before: 7014, after: 7016, raw: 'private' }] }]
+        stages: [{ key: 'mis', status: 'partial', errors: [{ table: 'perkara_biaya', message: 'Check http://internal.local/secret password="do not show"' }], tables: [{ table: 'perkara_biaya', before: 7014, after: 7016, raw: 'private' }] }]
+    }));
+    const olderId = '2026-12-03T12-00-00-000Z';
+    const ptDone = '2026-12-03T12:05:00.000Z';
+    await fs.writeFile(path.join(dir, `${olderId}.json`), JSON.stringify({
+        finishedAt: ptDone,
+        stages: [{ key: 'pt', status: 'ok', finishedAt: ptDone }]
     }));
     const indexPayload = await (await fetch(origin)).json();
-    assert.deepEqual(indexPayload.runs, [{ id, startedAt }]);
-    assert.equal(indexPayload.lastSync.id, id);
-    assert.equal(indexPayload.lastSync.trigger, 'cron');
-    assert.equal(indexPayload.lastSync.overallStatus, 'partial');
+    assert.equal(indexPayload.runs[0].id, id);
+    assert.equal(indexPayload.lastRun.id, id);
+    assert.equal(indexPayload.lastRun.trigger, 'cron');
+    assert.equal(indexPayload.lastRun.overallStatus, 'partial');
+    assert.deepEqual(indexPayload.lastSuccess, { pt: ptDone });
     const detail = await (await fetch(`${origin}/${id}`)).json();
     assert.equal(detail.trigger, 'cron');
     assert.equal(detail.stages[3].tables[0].after, 7016);
     assert.equal(detail.stages[3].tables[0].before, 7014);
     assert.equal(detail.stages[3].errors[0].table, 'perkara_biaya');
-    assert.ok(!detail.stages[3].errors[0].message.includes('internal.local'));
+    assert.equal(detail.stages[3].errors[0].message, 'Check [URL] [KREDENSIAL]');
     assert.ok(!JSON.stringify(detail).includes('private'));
     assert.equal((await fetch(`${origin}/missing`)).status, 404);
     assert.equal((await fetch(`${origin}/${id}`, { method: 'POST' })).status, 404);
+});
+
+test('an unfinished run does not erase earlier per-target success', async t => {
+    const dir = await temp(t);
+    const app = express();
+    app.use(createSyncMonitor(dir));
+    const origin = `http://127.0.0.1:${await listen(t, http.createServer(app))}`;
+    const finishedAt = '2026-12-03T10:03:00.000Z';
+    await fs.writeFile(path.join(dir, '2026-12-03T10-00-00-000Z.json'), JSON.stringify({
+        finishedAt, stages: [{ key: 'ma', status: 'ok', finishedAt }]
+    }));
+    const id = '2026-12-03T12-00-00-000Z';
+    await fs.writeFile(path.join(dir, `${id}.json`), JSON.stringify({
+        startedAt: '2026-12-03T12:00:00.000Z', stages: [{ key: 'ma', status: 'failed' }, { key: 'web', status: 'ok', finishedAt: '2026-12-03T12:03:00.000Z' }, { key: 'mis', status: 'running' }]
+    }));
+    const result = await (await fetch(origin)).json();
+    assert.equal(result.lastRun.id, id);
+    assert.deepEqual(result.lastSuccess, { ma: finishedAt, web: '2026-12-03T12:03:00.000Z' });
 });
 
 test('MIS HTTPS adapter gates dry-run writes and forwards a live reset only to loopback', async t => {
@@ -267,7 +305,7 @@ test('CentOS trigger server and client enforce lock exclusivity, report cron act
     const okHeaders = { Origin: 'https://192.168.1.2', 'Sec-Fetch-Site': 'same-origin' };
     const started = await fetch(`${url}/manual`, { method: 'POST', headers: okHeaders });
     assert.equal(started.status, 202);
-    assert.deepEqual(await started.json(), { id: '2026-12-03T12-00-00-000Z' });
+    assert.deepEqual(await started.json(), { id: '2026-12-03T12-00-00-000Z', stage: 'all' });
 
     // Duplicate start returns 409 while runner is active.
     assert.equal((await fetch(`${url}/manual`, { method: 'POST', headers: okHeaders })).status, 409);
@@ -293,4 +331,108 @@ test('CentOS trigger server and client enforce lock exclusivity, report cron act
     }));
     assert.deepEqual(await (await fetch(`${url}/manual`)).json(), { enabled: true, activeId: '2026-12-03T15-00-00-000Z', blocked: false });
     assert.equal((await fetch(`${url}/manual`, { method: 'POST', headers: okHeaders })).status, 409);
+});
+
+test('a selected Windows job streams table rows and enriches split error lines before exit', async t => {
+    const root = await temp(t);
+    const directory = path.join(root, 'reports');
+    await fs.mkdir(directory, { recursive: true });
+    const cwd = path.join(root, 'Sinkron Web');
+    await fs.mkdir(cwd);
+    await fs.writeFile(path.join(cwd, 'SJA.exe'), '');
+    await fs.writeFile(path.join(cwd, 'job.bat'), '@"SJA.exe" "before.xml" -l"job.log" -s"session.xml\r\n@"SJA.exe" "job.xml" -l"job.log" -s"session.xml\r\n');
+    const addDetail = Promise.withResolvers();
+    const complete = Promise.withResolvers();
+
+    const manual = createWindowsSync({
+        directory,
+        jobsDir: root,
+        async runStep(command, args) {
+            const logArg = args.find(a => a.startsWith('-l'));
+            const sesArg = args.find(a => a.startsWith('-s'));
+            const stepLog = logArg.slice(2);
+            const stepSes = sesArg.slice(2);
+            if (args[0] === 'before.xml') {
+                await fs.writeFile(stepLog, 'Job started at Thu Dec 03 15:00:00 2026\r\n');
+                await fs.writeFile(stepSes, '<sjasession><errors></errors></sjasession>');
+                return 0;
+            }
+            await fs.writeFile(stepLog, "agama 7 7 0 0 0\r\nDefinition mismatch for 'varchar(500)' column in 'perkara_banding' table\r\njenis_biaya Error No. 1406\r\n");
+            await addDetail.promise;
+            await fs.appendFile(stepLog, "Data too long for column 'uraian' at row 1\r\n");
+            await complete.promise;
+            await fs.writeFile(stepSes, '<sjasession><errors><error table="perkara_pk">Field count not equal for \'perkara_pk\' table</error></errors></sjasession>');
+            return 1;
+        }
+    });
+
+    const app = express();
+    app.use('/api/sync-monitor', createSyncMonitor(directory, manual));
+    const baseUrl = `http://127.0.0.1:${await listen(t, http.createServer(app))}/api/sync-monitor`;
+    const headers = { Origin: 'http://127.0.0.1:5173', 'Sec-Fetch-Site': 'same-origin' };
+    assert.equal((await fetch(`${baseUrl}/manual?stage=invalid`, { method: 'POST', headers })).status, 400);
+    assert.equal((await fetch(`${baseUrl}/manual?stage=web&stage=pt`, { method: 'POST', headers })).status, 400);
+
+    const controller = new AbortController();
+    t.after(() => controller.abort());
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]);
+    const sseRes = await fetch(`${baseUrl}/stream`, { signal });
+    assert.equal(sseRes.status, 200);
+    const reader = sseRes.body.getReader();
+    const decoder = new TextDecoder();
+    let sseBuffer = '';
+    async function readNextFrame(predicate) {
+        while (!signal.aborted) {
+            while (sseBuffer.includes('\n\n')) {
+                const idx = sseBuffer.indexOf('\n\n');
+                const chunk = sseBuffer.slice(0, idx);
+                sseBuffer = sseBuffer.slice(idx + 2);
+                for (const line of chunk.split('\n')) {
+                    if (line.startsWith('data: ')) {
+                        const parsed = JSON.parse(line.slice(6));
+                        if (!predicate || predicate(parsed)) return parsed;
+                    }
+                }
+            }
+            const { value, done } = await reader.read();
+            if (done) break;
+            sseBuffer += decoder.decode(value, { stream: true });
+        }
+        throw new Error('SSE frame timeout');
+    }
+
+    const initial = await readNextFrame();
+    assert.equal(initial.manual.enabled, true);
+
+    try {
+        const started = await fetch(`${baseUrl}/manual?stage=web`, { method: 'POST', headers });
+        assert.equal(started.status, 202);
+        const { id, stage } = await started.json();
+        assert.equal(stage, 'web');
+        const live = await readNextFrame(f => f.run?.id === id && f.run.stages[2].tables.length === 3);
+        assert.equal(live.run.finishedAt, null);
+        assert.deepEqual(live.run.stages.map(stage => stage.status), ['skipped', 'skipped', 'running', 'skipped']);
+        assert.equal(live.manual.activeId, id);
+        assert.equal(live.lastRun.id, id);
+        assert.ok(live.run.stages[2].lastOutputAt >= live.run.stages[2].startedAt);
+        const [before, job] = live.run.stages[2].steps;
+        assert.ok(before.startedAt <= before.finishedAt && before.finishedAt <= job.startedAt);
+        assert.equal(job.finishedAt, null);
+        assert.match(live.run.stages[2].tables[1].error, /varchar\(500\)/);
+        addDetail.resolve();
+        const detailed = await readNextFrame(f => f.run?.stages[2].tables[2]?.error?.includes('uraian'));
+        assert.equal(detailed.run.finishedAt, null);
+        assert.match(detailed.run.stages[2].tables[2].error, /Error No\. 1406.*'uraian'/);
+        complete.resolve();
+        const done = await readNextFrame(f => f.run?.id === id && f.run.finishedAt && !f.manual.activeId);
+        assert.deepEqual(done.run.stages.map(s => s.status), ['skipped', 'skipped', 'failed', 'skipped']);
+        const finalJob = done.run.stages[2].steps[1];
+        assert.equal(finalJob.startedAt, job.startedAt);
+        assert.ok(finalJob.finishedAt >= finalJob.startedAt && finalJob.finishedAt <= done.run.finishedAt);
+        assert.equal(done.run.stages[2].tables.find(row => row.table === 'perkara_pk').error, "Field count not equal for 'perkara_pk' table");
+    } finally {
+        addDetail.resolve();
+        complete.resolve();
+        while (manual.status().activeId) await new Promise(resolve => setTimeout(resolve, 10));
+    }
 });

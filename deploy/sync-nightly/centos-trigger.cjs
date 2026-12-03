@@ -21,11 +21,11 @@ function defaultCheckLock(lockFile) {
     });
 }
 
-function defaultSpawnRunner(runnerScript, logFile) {
+function defaultSpawnRunner(runnerScript, logFile, stage = 'all') {
     const fd = fs.openSync(logFile, 'a', 0o600);
     try {
         return spawn('/bin/bash', [runnerScript, '--no-reset'], {
-            env: { ...process.env, TZ: 'Asia/Jakarta', SIPP_SYNC_TRIGGER: 'manual' },
+            env: { ...process.env, TZ: 'Asia/Jakarta', SIPP_SYNC_TRIGGER: 'manual', SIPP_SYNC_STAGE: stage },
             stdio: ['ignore', fd, fd]
         });
     } finally {
@@ -40,7 +40,7 @@ function createTriggerServer({
     privateDir = process.env.SIPP_SYNC_PRIVATE || '/opt/sipp-auto-sinkron/private',
     runnerScript = process.env.SIPP_SYNC_RUNNER || '/opt/natunasakti/app/deploy/sync-nightly/centos-run.sh',
     isLocked = () => defaultCheckLock(lockFile),
-    spawnRunner = () => defaultSpawnRunner(runnerScript, path.join(privateDir, 'manual-trigger.log'))
+    spawnRunner = (stage = 'all') => defaultSpawnRunner(runnerScript, path.join(privateDir, 'manual-trigger.log'), stage)
 } = {}) {
     let activeChild = null;
     let activeId = null;
@@ -91,18 +91,24 @@ function createTriggerServer({
             res.end(JSON.stringify(body));
         };
         try {
-            if (req.method === 'GET' && req.url === '/status') {
+            const reqUrl = new URL(req.url || '/', 'http://localhost');
+            if (req.method === 'GET' && reqUrl.pathname === '/status') {
                 return send(200, await getStatus());
             }
-            if (req.method === 'POST' && req.url === '/start') {
-                if (starting || activeChild || await isLocked()) {
+            if (req.method === 'POST' && reqUrl.pathname === '/start') {
+                const rawStage = reqUrl.searchParams.get('stage') || 'all';
+                if (!['all', 'ma', 'pt', 'web', 'mis'].includes(rawStage)) {
+                    return send(400, { error: 'Tahap sinkron tidak dikenal.' });
+                }
+                if (starting || activeChild) {
                     return send(409, { error: 'Sinkron sedang berjalan atau kuncinya perlu diperiksa.' });
                 }
                 starting = true;
                 try {
+                    if (await isLocked()) return send(409, { error: 'Sinkron sedang berjalan atau kuncinya perlu diperiksa.' });
                     await fsp.mkdir(privateDir, { recursive: true, mode: 0o700 });
                     const beforeIds = new Set(await listReportIds());
-                    const child = spawnRunner();
+                    const child = spawnRunner(rawStage);
                     let exited = false;
                     let exitCode = null;
                     activeChild = child;

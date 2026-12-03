@@ -34,8 +34,9 @@ function createCentosClient(socketPath) {
             }
             return { enabled: false, activeId: null, blocked: false };
         },
-        async start() {
-            const { statusCode, data } = await requestSocket(socketPath, 'POST', '/start', 6000);
+        async start(stage = 'all') {
+            const query = stage && stage !== 'all' ? `?stage=${encodeURIComponent(stage)}` : '';
+            const { statusCode, data } = await requestSocket(socketPath, 'POST', `/start${query}`, 6000);
             if (statusCode === 409) return null;
             if (statusCode !== 202) {
                 const err = new Error(data?.error || `Runner HTTP ${statusCode}`);

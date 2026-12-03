@@ -5,6 +5,7 @@ const { sjaReport, misReport, misEvents } = require('./report.cjs');
 const logTail = require('./logTail.cjs');
 const startMisLoopback = require('./mis-loopback.cjs');
 const sequence = require('./sequence.cjs');
+const observeStep = require('./step.cjs');
 
 process.umask(0o077);
 const root = process.env.SIPP_SYNC_HOME || __dirname;
@@ -47,7 +48,7 @@ async function observe(start, log, update) {
     const timer = setInterval(() => {
         if (error) return;
         try { update(tail()); } catch (failure) { error = failure; }
-    }, 1000);
+    }, 250);
     try {
         return await start();
     } finally {
@@ -117,6 +118,7 @@ async function main() {
     fs.accessSync(reportDir, fs.constants.W_OK);
     const reportPath = path.join(reportDir, `${id}.json`);
     const trigger = process.env.SIPP_SYNC_TRIGGER === 'manual' ? 'manual' : 'cron';
+    const targetStage = ['ma', 'pt', 'web', 'mis'].includes(process.env.SIPP_SYNC_STAGE) ? process.env.SIPP_SYNC_STAGE : 'all';
     const stages = [...syncJobs.map(([key]) => key), 'mis'].map(key => ({ key, status: 'pending', errors: [], tables: [] }));
     const run = { id, trigger, startedAt, finishedAt: null, stages };
     function publish() {
@@ -126,45 +128,53 @@ async function main() {
     }
     const actions = syncJobs.map(([key, folder, parts]) => async row => {
         const cwd = path.join(root, 'jobs', folder);
-        row.steps = [];
+        row.steps = parts.map(part => ({ part, status: 'pending' }));
         row.errors = [];
-        for (const part of parts) {
+        for (const step of row.steps) await observeStep(step, publish, () => syncPart(step.part));
+        return row.steps.some(step => step.status === 'failed') ? 'failed' : 'ok';
+
+        async function syncPart(part) {
             const basename = `${key}-${part}`;
             const log = path.join(privateDir, `${basename}.log`);
             const session = path.join(privateDir, `${basename}.xml`);
             const windowsPath = file => `Z:${file.replaceAll('/', '\\')}`;
             let hadError = false;
             let tableCount = 0;
+            const progress = {};
             const code = await observe(() => execute('/usr/bin/xvfb-run', ['-a', wine, 'SJA.exe', `${part}.xml`, `-l${windowsPath(log)}`, `-s${windowsPath(session)}`], cwd, wineEnv, `${log}.console`, '30m'), log, text => {
-                const result = sjaReport(text, part);
+                if (!text) return;
+                row.lastOutputAt = now();
+                const result = sjaReport(text, part, progress);
                 tableCount += result.tables.length;
                 if (result.hadError) row.warning = 'sja';
                 row.tables.push(...result.tables);
                 for (const err of result.errors) if (row.errors.length < 50) row.errors.push(err);
-                if (result.tables.length || result.errors.length || (result.hadError && !hadError)) publish();
                 hadError ||= result.hadError;
+                publish();
             });
             const sessionText = fs.existsSync(session) ? fs.readFileSync(session, 'utf8') : '';
             for (const match of sessionText.matchAll(/<error(?:\s+table="([^"]*)")?[^>]*>([^<]+)<\/error>/gi)) {
-                if (row.errors.length >= 50) break;
                 const table = match[1] ? match[1].replace(/[^\w]/g, '') || null : null;
-                const message = match[2].replace(/https?:\/\/\S+/gi, '[URL]').replace(/\s+/g, ' ').trim().slice(0, 200);
-                if (message && !row.errors.some(item => item.message === message && item.table === table)) row.errors.push({ table, part, message });
+                const message = match[2].replace(/https?:\/\/\S+/gi, '[URL]').replace(/\s+/g, ' ').trim().slice(0, 300);
+                if (!message) continue;
+                if (row.errors.length < 50 && !row.errors.some(item => item.message === message && item.table === table)) row.errors.push({ table, part, message });
+                if (table) {
+                    const existing = row.tables.find(item => item.table === table && item.part === part);
+                    if (existing) existing.error ||= message;
+                    else row.tables.push({ table, part, source: null, target: null, inserted: null, updated: null, deleted: null, error: message });
+                }
             }
             const needsTables = part === 'job' || part === 'delegasi';
-            const failed = code !== 0 || !fs.existsSync(log) || hadError || /<error(?:\s|>)/i.test(sessionText) || (needsTables && !tableCount);
-            row.steps.push({ part, status: failed ? 'failed' : 'ok' });
-            publish();
+            return code !== 0 || !fs.existsSync(log) || hadError || /<error(?:\s|>)/i.test(sessionText) || (needsTables && !tableCount) ? 'failed' : 'ok';
         }
-        return row.steps.some(step => step.status === 'failed') ? 'failed' : 'ok';
     });
-    process.exitCode = await sequence(run, [...actions, async row => {
+    const misAction = async row => {
         row.events = [];
         row.errors = [];
         const { code, text } = await executeMis(chunk => {
-            const events = misEvents(chunk);
-            if (!events.length) return;
-            row.events.push(...events);
+            if (!chunk) return;
+            row.lastOutputAt = now();
+            row.events.push(...misEvents(chunk));
             publish();
         });
         row.tables = misReport(text);
@@ -176,7 +186,12 @@ async function main() {
         if (!row.tables.length && !text.includes('Semua tabel target sudah sinkron.')) return 'failed';
         if (row.tables.some(table => table.outcome !== 'accepted' || (table.comparable && table.local !== table.after))) return 'partial';
         return 'ok';
-    }], publish, (key, error) => console.error(`${key}: ${error.message}`));
+    };
+    const planned = [
+        ...syncJobs.map(([key], index) => (targetStage === 'all' || targetStage === key) ? actions[index] : null),
+        (targetStage === 'all' || targetStage === 'mis') ? misAction : null
+    ];
+    process.exitCode = await sequence(run, planned, publish, (key, error) => console.error(`${key}: ${error.message}`));
 }
 
 if ((process.argv.length > 2 && !check && !noReset) || process.argv.length > 3) throw new Error('Gunakan tanpa argumen, --check, atau --no-reset.');

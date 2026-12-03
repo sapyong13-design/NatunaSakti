@@ -1,19 +1,23 @@
+const { watch } = require('node:fs');
 const { readdir, readFile } = require('node:fs/promises');
 const path = require('node:path');
 const express = require('express');
 
-const reportId = /^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z$/;
-const statuses = new Set(['pending', 'running', 'ok', 'partial', 'failed']);
+const reportId = /^\d{4}-\d{2}-\d{2}T\d\d-\d\d-\d\d-\d{3}Z$/;
+const statuses = new Set(['pending', 'running', 'ok', 'partial', 'failed', 'skipped']);
 const parts = new Set(['before', 'delegasi', 'job', 'after']);
 const outcomes = new Set(['accepted', 'rejected', 'uncertain', 'skipped', 'failed']);
 const stageKeys = ['ma', 'pt', 'web', 'mis'];
-const timestamp = value => typeof value === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(value) ? value : null;
+const validManualStages = new Set(['all', ...stageKeys]);
+const timestamp = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T\d\d:\d\d:\d\d\.\d{3}Z$/.test(value) ? value : null;
 const status = value => statuses.has(value) ? value : null;
 const number = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
 const validTable = row => typeof row.table === 'string' && /^[\w]{1,128}$/.test(row.table);
 
 const cleanMsg = value => typeof value === 'string'
-    ? value.replace(/https?:\/\/\S+/gi, '[URL]').replace(/\s+/g, ' ').trim().slice(0, 200)
+    ? value.replace(/https?:\/\/\S+/gi, '[URL]')
+        .replace(/\b(?:password|passwd|pwd|token|secret)\s*[:=]\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s&,;]+)/gi, '[KREDENSIAL]')
+        .replace(/\s+/g, ' ').trim().slice(0, 300)
     : '';
 
 function safeErrors(list) {
@@ -31,7 +35,10 @@ function safeReport(report) {
         const summary = { key, status: status(stage?.status), startedAt: timestamp(stage?.startedAt), finishedAt: timestamp(stage?.finishedAt) };
         return {
             ...summary,
-            steps: (stage?.steps ?? []).filter(step => parts.has(step.part)).map(step => ({ part: step.part, status: status(step.status) })),
+            lastOutputAt: timestamp(stage?.lastOutputAt),
+            steps: (stage?.steps ?? []).filter(step => parts.has(step.part)).map(step => ({
+                part: step.part, status: status(step.status), startedAt: timestamp(step.startedAt), finishedAt: timestamp(step.finishedAt)
+            })),
             warning: stage?.warning === 'sja' ? 'sja' : null,
             errors: safeErrors(stage?.errors),
             events: key === 'mis' ? (stage?.events ?? []).filter(row => validTable(row) && (row.state === 'running' || outcomes.has(row.state)))
@@ -55,8 +62,10 @@ function safeReport(report) {
 }
 
 function summarizeRun(id, report) {
-    const stages = stageKeys.map(key => ({ key, status: status(report.stages?.find(stage => stage.key === key)?.status) }));
-    const anyRunning = stages.some(stage => stage.status === 'running');
+    const stages = stageKeys.map(key => {
+        const stage = report.stages?.find(item => item.key === key);
+        return { key, status: status(stage?.status), finishedAt: timestamp(stage?.finishedAt) };
+    });
     const anyFailed = stages.some(stage => stage.status === 'failed');
     const anyPartial = stages.some(stage => stage.status === 'partial');
     const trigger = report.trigger === 'manual' || report.trigger === 'cron' ? report.trigger : null;
@@ -65,7 +74,7 @@ function summarizeRun(id, report) {
         trigger,
         startedAt: timestamp(report.startedAt),
         finishedAt: timestamp(report.finishedAt),
-        overallStatus: anyRunning ? 'running' : anyFailed ? 'failed' : anyPartial ? 'partial' : 'ok',
+        overallStatus: !report.finishedAt ? 'running' : anyFailed ? 'failed' : anyPartial ? 'partial' : 'ok',
         stages
     };
 }
@@ -82,11 +91,50 @@ module.exports = function createSyncMonitorRouter(directory, manual, { allowedOr
     const manualOrigins = allowedOrigins instanceof Set ? allowedOrigins : new Set(['http://127.0.0.1:5173', 'http://localhost:5173']);
     const scheduleConfig = schedule ?? parseSchedule(process.env.SIPP_SYNC_SCHEDULE);
     const filename = id => path.join(directory, `${id}.json`);
-    const load = async id => {
-        const report = JSON.parse(await readFile(filename(id), 'utf8'));
-        return { id, ...safeReport(report) };
-    };
+    const readReport = async id => JSON.parse(await readFile(filename(id), 'utf8'));
+    const load = async id => ({ id, ...safeReport(await readReport(id)) });
+    const completedSummaries = new Map();
     const manualStatus = async () => manual ? await manual.status() : { enabled: false, activeId: null, blocked: false };
+    async function buildList() {
+        const lastSuccess = {};
+        if (!directory) return { configured: false, schedule: scheduleConfig, lastRun: null, lastSuccess, runs: [] };
+        try {
+            const dir = await readdir(directory, { withFileTypes: true });
+            const ids = dir.filter(entry => entry.isFile() && entry.name.endsWith('.json') && reportId.test(entry.name.slice(0, -5)))
+                .map(entry => entry.name.slice(0, -5)).sort().reverse().slice(0, 30);
+            const runs = ids.map(id => ({ id, startedAt: id.replace(/T(\d\d)-(\d\d)-(\d\d)-(\d{3})Z$/, 'T$1:$2:$3.$4Z') }));
+            const retained = new Set(ids);
+            for (const id of completedSummaries.keys()) if (!retained.has(id)) completedSummaries.delete(id);
+            let lastRun = null;
+            for (const id of ids) {
+                let summary = completedSummaries.get(id);
+                if (!summary) {
+                    try {
+                        summary = summarizeRun(id, await readReport(id));
+                    } catch (error) {
+                        if (error.code === 'ENOENT' || error instanceof SyntaxError) continue;
+                        throw error;
+                    }
+                    if (summary.finishedAt) completedSummaries.set(id, summary);
+                }
+                lastRun ??= summary;
+                for (const stage of summary.stages) {
+                    if (stage.status !== 'ok' || !stage.finishedAt) continue;
+                    if (!lastSuccess[stage.key] || stage.finishedAt > lastSuccess[stage.key]) lastSuccess[stage.key] = stage.finishedAt;
+                }
+            }
+            return { configured: true, schedule: scheduleConfig, lastRun, lastSuccess, runs };
+        } catch (error) {
+            if (error.code === 'ENOENT') return { configured: true, schedule: scheduleConfig, lastRun: null, lastSuccess, runs: [] };
+            throw error;
+        }
+    }
+    async function buildFrame(requestedId) {
+        const [manualState, list] = await Promise.all([manualStatus(), buildList()]);
+        const preferred = requestedId || manualState.activeId;
+        const target = list.runs.some(item => item.id === preferred) ? preferred : list.lastRun?.id;
+        return { manual: manualState, ...list, selectedId: target ?? '', run: target ? await load(target) : null };
+    }
 
     router.use((req, res, next) => {
         res.set('Cache-Control', 'no-store');
@@ -105,40 +153,111 @@ module.exports = function createSyncMonitorRouter(directory, manual, { allowedOr
             return res.status(403).json({ error: 'Jalankan sinkron dari halaman NatunaSakti.' });
         }
         if (!manual) return res.status(503).json({ error: 'Runner manual belum dikonfigurasi.' });
+        const rawStage = req.query.stage ?? 'all';
+        if (!validManualStages.has(rawStage)) {
+            return res.status(400).json({ error: 'Tahap sinkron tidak dikenal.' });
+        }
         try {
-            const started = await manual.start();
+            const started = await manual.start(rawStage);
             if (!started) return res.status(409).json({ error: 'Sinkron sedang berjalan atau kuncinya perlu diperiksa.' });
             const id = typeof started === 'object' ? started.id : started;
-            return res.status(202).json({ id });
+            return res.status(202).json({ id, stage: rawStage });
         } catch (error) {
             console.error('[SINKRON MANUAL] Gagal mulai:', error.code ?? error.name);
             return res.status(503).json({ error: 'Sinkron tidak dapat dimulai. Periksa layanan runner sinkron di server.' });
         }
     });
-    router.get('/', async (req, res, next) => {
-        if (!directory) return res.json({ configured: false, schedule: scheduleConfig, lastSync: null, runs: [] });
-        try {
-            const dir = await readdir(directory, { withFileTypes: true });
-            const ids = dir.filter(entry => entry.isFile() && entry.name.endsWith('.json') && reportId.test(entry.name.slice(0, -5)))
-                .map(entry => entry.name.slice(0, -5)).sort().reverse().slice(0, 30);
-            const runs = ids.map(id => ({ id, startedAt: id.replace(/T(\d\d)-(\d\d)-(\d\d)-(\d{3})Z$/, 'T$1:$2:$3.$4Z') }));
-            let lastSync = null;
-            for (const id of ids.slice(0, 3)) {
-                try {
-                    const parsed = JSON.parse(await readFile(filename(id), 'utf8'));
-                    const summary = summarizeRun(id, parsed);
-                    if (!lastSync) lastSync = summary;
-                    if (summary.finishedAt) {
-                        lastSync = summary;
-                        break;
-                    }
-                } catch {
-                    // Skip transient/invalid file while reading newest summary.
+    router.get('/stream', async (req, res) => {
+        res.writeHead(200, {
+            'Content-Type': 'text/event-stream; charset=utf-8',
+            'Cache-Control': 'no-store',
+            'Connection': 'keep-alive',
+            'X-Accel-Buffering': 'no'
+        });
+        res.flushHeaders?.();
+        const requestedId = typeof req.query.id === 'string' && reportId.test(req.query.id) ? req.query.id : null;
+        let closed = false;
+        let lastPayload = '';
+        let lastActive = false;
+        let inFlight = false;
+        let queued = false;
+        let debounceTimer = null;
+        let pollTimer = null;
+        let watcher = null;
+        let lastSignalAt = 0;
+        let unavailable = false;
+
+        const scheduleNextPoll = () => {
+            if (closed) return;
+            clearTimeout(pollTimer);
+            pollTimer = setTimeout(pushFrame, lastActive ? 250 : 2000);
+        };
+        async function pushFrame() {
+            if (closed) return;
+            if (inFlight) {
+                queued = true;
+                return;
+            }
+            inFlight = true;
+            if (res.writableNeedDrain) {
+                inFlight = false;
+                scheduleNextPoll();
+                return;
+            }
+            try {
+                const frame = await buildFrame(requestedId);
+                if (closed) return;
+                lastActive = Boolean(frame.manual.activeId);
+                const raw = JSON.stringify(frame);
+                const now = Date.now();
+                if (unavailable || raw !== lastPayload) {
+                    lastPayload = raw;
+                    lastSignalAt = now;
+                    unavailable = false;
+                    res.write(`data: ${raw}\n\n`);
+                } else if (now - lastSignalAt >= 5000) {
+                    lastSignalAt = now;
+                    res.write('event: heartbeat\ndata: {}\n\n');
+                }
+            } catch {
+                if (!closed && !unavailable) {
+                    unavailable = true;
+                    res.write('event: unavailable\ndata: {}\n\n');
+                }
+            } finally {
+                inFlight = false;
+                if (queued) {
+                    queued = false;
+                    void pushFrame();
+                } else {
+                    scheduleNextPoll();
                 }
             }
-            return res.json({ configured: true, schedule: scheduleConfig, lastSync, runs });
+        }
+        if (directory) {
+            try {
+                watcher = watch(directory, () => {
+                    if (closed || debounceTimer) return;
+                    debounceTimer = setTimeout(() => {
+                        debounceTimer = null;
+                        void pushFrame();
+                    }, 40);
+                });
+                watcher.on('error', () => {});
+            } catch {}
+        }
+        res.once('close', () => {
+            closed = true;
+            clearTimeout(debounceTimer);
+            clearTimeout(pollTimer);
+            if (watcher) watcher.close();
+        });
+        void pushFrame();
+    });
+    router.get('/', async (req, res, next) => {
+        try {
+            return res.json(await buildList());
         } catch (error) {
-            if (error.code === 'ENOENT') return res.json({ configured: true, schedule: scheduleConfig, lastSync: null, runs: [] });
             return next(error);
         }
     });

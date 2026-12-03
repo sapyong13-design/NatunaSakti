@@ -1,30 +1,41 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import SyncLogDetail from '../components/SyncLogDetail.vue'
 
 const history = shallowRef([])
 const run = shallowRef(null)
-const lastSync = shallowRef(null)
+const lastRun = shallowRef(null)
+const lastSuccess = shallowRef({})
 const schedule = shallowRef(null)
 const selectedId = ref('')
 const selectedStage = ref('ma')
 const filterMode = ref('all')
+const search = ref('')
 const configured = ref(null)
 const error = ref('')
 const busy = ref(false)
 const manual = shallowRef(null)
-const confirming = ref(false)
+const confirmTarget = ref(null)
 const starting = ref(false)
 const manualError = ref('')
-const startButton = ref(null)
+let confirmOpener
 const cancelButton = ref(null)
 const consoleBox = ref(null)
 const follow = ref(true)
-let timer
+const newRows = ref(0)
+const pinnedId = ref('')
+const stagePinnedByUser = ref(false)
+const connection = ref('connecting')
+const now = ref(Date.now())
+let lastStreamSignal = 0
+let refreshTimer
+let clockTimer
+let stream = null
 let mounted = false
 let loadVersion = 0
 
 const jobs = { ma: 'MA', pt: 'PT-Kepri', web: 'Web SIPP', mis: 'MIS Badilum' }
-const statusLabels = { pending: 'Menunggu', running: 'Berjalan', ok: 'Selesai', partial: 'Sebagian', failed: 'Gagal' }
+const statusLabels = { pending: 'Menunggu', running: 'Berjalan', ok: 'Selesai', partial: 'Sebagian', failed: 'Gagal', skipped: 'Dilewati', unconfirmed: 'Belum terkonfirmasi' }
 const outcomes = { accepted: 'Diterima', rejected: 'Ditolak', uncertain: 'Belum terkonfirmasi', skipped: 'Dilewati', failed: 'Gagal' }
 const parts = { before: 'Persiapan', delegasi: 'Delegasi', job: 'Sinkron data', after: 'Penutup' }
 const triggerLabels = { cron: 'Jadwal otomatis', manual: 'Manual' }
@@ -36,63 +47,69 @@ const fmt = value => value == null ? '—' : counts.format(value)
 const stamp = value => value ? `${timeFmt.format(new Date(value))} WIB` : '—'
 const shortTime = value => value ? `${dateFmt.format(new Date(value))} · ${stamp(value).split(', ').at(-1)}` : '—'
 const duration = (start, end) => {
-    if (!start || !end) return '—'
-    const seconds = Math.max(0, Math.round((Date.parse(end) - Date.parse(start)) / 1000))
+    if (start == null || end == null) return '—'
+    const seconds = Math.max(0, Math.floor((new Date(end).getTime() - new Date(start).getTime()) / 1000))
     return `${Math.floor(seconds / 60)} mnt ${seconds % 60} dtk`
 }
+const timeSince = value => duration(value, now.value)
+const tones = { ok: 'success', failed: 'danger', partial: 'warn', running: 'accent', unconfirmed: 'warn' }
+const toneFor = status => tones[status] ?? 'muted'
+const displayedStatus = (value, interrupted) => interrupted && (value === 'running' || value === 'pending') ? 'unconfirmed' : value
 
 const stage = computed(() => run.value?.stages.find(item => item.key === selectedStage.value))
+const runningStage = computed(() => run.value?.id === manual.value?.activeId && run.value?.stages.find(item => item.status === 'running'))
+const runningStep = computed(() => runningStage.value?.steps.find(step => step.status === 'running'))
+const unconfirmedRun = computed(() => run.value && !run.value.finishedAt && run.value.id !== manual.value?.activeId)
+const lastRunStatus = computed(() => displayedStatus(lastRun.value?.overallStatus, lastRun.value?.id !== manual.value?.activeId))
+const monitorFresh = computed(() => connection.value === 'live' || connection.value === 'polling')
+const canStart = computed(() => monitorFresh.value && manual.value?.enabled && !busy.value && !starting.value && !manual.value.activeId && !manual.value.blocked)
+const connectionText = computed(() => ({
+    live: 'Monitor terhubung', polling: 'Monitor memperbarui berkala', connecting: 'Monitor menyambung…', reconnecting: 'Monitor menyambung ulang…'
+})[connection.value])
+const noNewOutput = computed(() => {
+    const active = runningStage.value
+    if (!active) return false
+    return now.value - Date.parse(active.lastOutputAt || active.startedAt) >= 30000
+})
 const stageId = computed(() => `${run.value?.id}:${selectedStage.value}`)
 
-function overallRunStatus(targetRun) {
-    if (!targetRun?.stages?.length) return null
-    if (targetRun.stages.some(s => s.status === 'running')) return 'running'
-    if (targetRun.stages.some(s => s.status === 'failed')) return 'failed'
-    if (targetRun.stages.some(s => s.status === 'partial')) return 'partial'
-    if (targetRun.stages.every(s => s.status === 'ok')) return 'ok'
-    return targetRun.finishedAt ? 'partial' : 'running'
-}
-
-const displayedLastSync = computed(() => {
-    if (lastSync.value) return lastSync.value
-    if (!run.value) return null
-    return {
-        id: run.value.id,
-        trigger: run.value.trigger,
-        startedAt: run.value.startedAt,
-        finishedAt: run.value.finishedAt,
-        overallStatus: overallRunStatus(run.value)
-    }
-})
 
 function stageEntries(item) {
     if (!item) return []
     const entries = []
-    if (item.errors?.length) {
-        for (const err of item.errors) {
+    const tableErrors = new Set(
+        (item.tables ?? [])
+            .filter(row => row.error)
+            .map(row => `${row.table}:${row.part || ''}:${row.error}`)
+    )
+    const unattachedErrors = (item.errors ?? []).filter(
+        err => !err.table || !tableErrors.has(`${err.table}:${err.part || ''}:${err.message}`)
+    )
+    if (unattachedErrors.length) {
+        for (const err of unattachedErrors) {
             entries.push({
                 kind: 'error',
                 tone: 'danger',
                 badge: 'ERROR',
                 table: err.table || (err.part ? parts[err.part] : jobs[item.key]),
+                tableScoped: Boolean(err.table),
+                fromLog: true,
                 part: err.part,
                 message: err.message,
-                issue: true,
                 changed: false
             })
         }
-    } else if (item.warning === 'sja') {
+    } else if (item.warning === 'sja' && !(item.tables ?? []).some(row => row.error)) {
         entries.push({
             kind: 'error',
             tone: 'danger',
             badge: 'ERROR',
             table: jobs[item.key],
             part: null,
-            message: 'SJA melaporkan kesalahan. Periksa log privat di server untuk rincian.',
-            issue: true,
+            message: 'SJA melaporkan kesalahan. Periksa log privat untuk rincian.',
             changed: false
         })
-    } else {
+    } else if (!(item.errors ?? []).length && !(item.tables ?? []).some(row => row.error)) {
         for (const step of item.steps ?? []) {
             if (step.status !== 'failed') continue
             entries.push({
@@ -102,9 +119,11 @@ function stageEntries(item) {
                 table: parts[step.part] || step.part,
                 part: null,
                 message: 'Tahap berakhir dengan status gagal. Periksa log job untuk detail baris.',
-                issue: true,
                 changed: false
             })
+        }
+        if (!entries.length && item.status === 'failed') {
+            entries.push({ kind: 'error', tone: 'danger', badge: 'GAGAL', table: jobs[item.key], message: 'Tujuan gagal tanpa rincian tercatat. Periksa log privat.' })
         }
     }
 
@@ -129,7 +148,8 @@ function stageEntries(item) {
                 updated: row.updated,
                 deleted: row.deleted,
                 error: row.error || null,
-                issue: hasError || mismatch,
+                failed: hasError,
+                mismatch,
                 diff,
                 changed
             })
@@ -157,7 +177,8 @@ function stageEntries(item) {
                 outcome: row.outcome,
                 reset: row.reset,
                 detail: row.detail || null,
-                issue: failed || mismatch,
+                failed,
+                mismatch,
                 changed: changed || !!row.reset
             })
         }
@@ -178,49 +199,88 @@ function stageEntries(item) {
             before: ev.before,
             state: ev.state,
             detail: ev.detail || null,
-            issue: failed,
+            failed,
             changed: !running && !failed && ev.state !== 'skipped'
         })
     }
     return entries
 }
 
-function stageMetrics(item) {
-    const entries = stageEntries(item)
-    const tableCount = item?.tables?.length || item?.events?.length || 0
-    const issueCount = entries.filter(entry => entry.issue).length
-    const changeCount = entries.filter(entry => entry.changed).length
-    return { total: entries.length, tableCount, issueCount, changeCount }
-}
-
-const stageStats = computed(() => stageMetrics(stage.value))
-const allConsoleRows = computed(() => stageEntries(stage.value))
-const visibleConsoleRows = computed(() => {
-    if (filterMode.value === 'issues') return allConsoleRows.value.filter(entry => entry.issue)
-    if (filterMode.value === 'changes') return allConsoleRows.value.filter(entry => entry.changed)
-    return allConsoleRows.value
+const stageViews = computed(() => {
+    const views = {}
+    for (const item of run.value?.stages ?? []) {
+        const entries = stageEntries(item)
+        const tableCount = item.tables.length || new Set(item.events.map(event => event.table)).size
+        const failures = new Set()
+        const filters = { all: entries.length, failed: 0, mismatch: 0, changed: 0 }
+        const occurrences = new Map()
+        for (const entry of entries) {
+            const key = `${entry.kind}:${entry.part ?? ''}:${entry.table}`
+            const ordinal = occurrences.get(key) ?? 0
+            entry.id = `${key}:${ordinal}`
+            occurrences.set(key, ordinal + 1)
+            if (entry.kind === 'error' || entry.failed) {
+                entry.failed = true
+                filters.failed++
+                if (entry.kind !== 'error' || entry.tableScoped) failures.add(entry.table)
+            }
+            if (entry.mismatch) filters.mismatch++
+            if (entry.changed) filters.changed++
+        }
+        views[item.key] = { entries, tableCount, filters, failedTables: failures.size }
+    }
+    return views
 })
-
-const consoleFingerprint = computed(() => `${stageId.value}:${filterMode.value}:${allConsoleRows.value.length}:${stage.value?.status}`)
+const failures = computed(() => (run.value?.stages ?? []).filter(item => {
+    return item.status === 'failed' || stageViews.value[item.key].filters.failed
+}))
+const stageView = computed(() => stageViews.value[selectedStage.value])
+const filters = { all: 'Semua', failed: 'Gagal', mismatch: 'Selisih jumlah', changed: 'Berubah' }
+const visibleConsoleRows = computed(() => {
+    const rows = stageView.value?.entries ?? []
+    const query = search.value.trim().toLowerCase()
+    if (!query && filterMode.value === 'all') return rows
+    return rows.filter(entry => (filterMode.value === 'all' || entry[filterMode.value]) && (!query || entry.table.toLowerCase().includes(query)))
+})
 
 function followOutput() {
     follow.value = true
+    newRows.value = 0
     if (consoleBox.value) consoleBox.value.scrollTop = consoleBox.value.scrollHeight
 }
 function onConsoleScroll(event) {
     const el = event.currentTarget
     follow.value = el.scrollHeight - el.scrollTop - el.clientHeight < 12
+    if (follow.value) newRows.value = 0
 }
-watch([stageId, filterMode, consoleFingerprint], ([id, filter], [previous, prevFilter]) => {
-    if (stage.value?.status === 'running') {
-        if (id !== previous || follow.value) followOutput()
-        return
-    }
-    if (id !== previous || filter !== prevFilter) {
-        follow.value = false
-        if (consoleBox.value) consoleBox.value.scrollTop = 0
+watch([stageId, filterMode, search, visibleConsoleRows], ([id, filter, query, rows], [previous, oldFilter, oldQuery, oldRows]) => {
+    if (id !== previous || filter !== oldFilter || query !== oldQuery) {
+        newRows.value = 0
+        if (runningStage.value?.key === selectedStage.value && filter === 'all' && !query) followOutput()
+        else {
+            follow.value = false
+            if (consoleBox.value) consoleBox.value.scrollTop = 0
+        }
+    } else if (rows !== oldRows) {
+        if (follow.value) followOutput()
+        else {
+            const seen = new Set(oldRows.map(entry => entry.id))
+            for (const entry of rows) if (!seen.has(entry.id)) newRows.value++
+        }
     }
 }, { flush: 'post' })
+
+async function showFailures(key) {
+    selectStageTab(key)
+    search.value = ''
+    filterMode.value = 'failed'
+    await nextTick()
+    follow.value = false
+    if (consoleBox.value) {
+        consoleBox.value.scrollTop = 0
+        consoleBox.value.focus()
+    }
+}
 
 async function get(suffix = '', method = 'GET') {
     const response = await fetch(`${import.meta.env.BASE_URL}api/sync-monitor${suffix}`, { method, signal: AbortSignal.timeout(10000) })
@@ -231,75 +291,175 @@ async function get(suffix = '', method = 'GET') {
     return response.json()
 }
 
+function selectStageTab(key) {
+    selectedStage.value = key
+    stagePinnedByUser.value = runningStage.value ? runningStage.value.key !== key : false
+}
+
+function followActiveStage() {
+    stagePinnedByUser.value = false
+    if (runningStage.value) selectedStage.value = runningStage.value.key
+}
+
+function applyFrame(frame) {
+    const previousRunId = run.value?.id
+    configured.value = frame.configured
+    schedule.value = frame.schedule ?? null
+    lastRun.value = frame.lastRun ?? null
+    lastSuccess.value = frame.lastSuccess ?? {}
+    history.value = frame.runs ?? []
+    manual.value = frame.manual ?? null
+    if (frame.run !== undefined) run.value = frame.run
+    selectedId.value = frame.selectedId ?? frame.run?.id ?? ''
+    error.value = ''
+    const active = frame.run?.id === frame.manual?.activeId && frame.run?.stages.find(s => s.status === 'running')
+    if (frame.run?.id !== previousRunId) {
+        stagePinnedByUser.value = false
+    }
+    if (active && !stagePinnedByUser.value && selectedStage.value !== active.key) {
+        selectedStage.value = active.key
+    } else if (!active && frame.run?.id !== previousRunId && frame.run?.stages?.length) {
+        const firstNonSkipped = frame.run.stages.find(s => s.status !== 'skipped')
+        if (firstNonSkipped) selectedStage.value = firstNonSkipped.key
+    }
+}
+
 async function load({ id, background = false } = {}) {
     if (busy.value || (background && starting.value)) return
     const version = ++loadVersion
     if (!background) busy.value = true
     try {
-        const previous = manual.value?.activeId
         const [data, state] = await Promise.all([get(), get('/manual')])
         if (version !== loadVersion) return
-        const followingLatest = selectedId.value === history.value[0]?.id
-        const preferred = id || (state.activeId && state.activeId !== previous ? state.activeId : null) || (followingLatest ? data.runs[0]?.id : selectedId.value)
-        const target = data.runs.some(item => item.id === preferred) ? preferred : data.runs[0]?.id
-        if (!background || target === state.activeId || target === previous || target !== selectedId.value || (run.value && !run.value.finishedAt)) {
-            const detail = target ? await get(`/${target}`) : null
+        const preferred = id || pinnedId.value || state.activeId
+        const target = data.runs.some(item => item.id === preferred) ? preferred : data.lastRun?.id
+        let detail = run.value
+        if (!background || target === state.activeId || target !== selectedId.value || (run.value && !run.value.finishedAt)) {
+            detail = target ? await get(`/${target}`) : null
             if (version !== loadVersion) return
-            run.value = detail
         }
-        configured.value = data.configured
-        schedule.value = data.schedule ?? null
-        lastSync.value = data.lastSync ?? null
-        history.value = data.runs
-        selectedId.value = target ?? ''
-        manual.value = state
-        error.value = ''
+        applyFrame({
+            configured: data.configured,
+            schedule: data.schedule ?? null,
+            lastRun: data.lastRun,
+            lastSuccess: data.lastSuccess,
+            runs: data.runs,
+            manual: state,
+            selectedId: target ?? '',
+            run: detail
+        })
+        if (connection.value !== 'live') connection.value = 'polling'
     } catch {
-        if (version === loadVersion) error.value = 'Riwayat tidak dapat dimuat. Coba muat ulang.'
+        if (version === loadVersion) {
+            connection.value = 'reconnecting'
+            error.value = 'Pembaruan belum diterima. Laporan yang sudah dimuat tetap ditampilkan.'
+        }
     } finally {
         if (!background) busy.value = false
     }
 }
 
-async function confirmStart() {
-    confirming.value = true
+function connectStream() {
+    stream?.close()
+    connection.value = run.value ? 'reconnecting' : 'connecting'
+    lastStreamSignal = 0
+    if (typeof EventSource === 'undefined') return
+    const query = pinnedId.value ? `?id=${encodeURIComponent(pinnedId.value)}` : ''
+    const source = new EventSource(`${import.meta.env.BASE_URL}api/sync-monitor/stream${query}`)
+    stream = source
+    source.onmessage = event => {
+        if (stream !== source || starting.value) return
+        const frame = JSON.parse(event.data)
+        loadVersion++
+        lastStreamSignal = Date.now()
+        connection.value = 'live'
+        applyFrame(frame)
+    }
+    source.addEventListener('heartbeat', () => {
+        if (stream !== source || starting.value) return
+        lastStreamSignal = Date.now()
+        connection.value = 'live'
+        error.value = ''
+    })
+    function streamUnavailable() {
+        if (stream !== source) return
+        lastStreamSignal = 0
+        connection.value = 'reconnecting'
+    }
+    source.addEventListener('unavailable', streamUnavailable)
+    source.onerror = streamUnavailable
+}
+
+function onRunSelected(id, resume = false) {
+    pinnedId.value = resume || id === history.value[0]?.id ? '' : id
+    stagePinnedByUser.value = false
+    void load({ id })
+    connectStream()
+}
+
+async function confirmStart(target, event) {
+    confirmOpener = event.currentTarget
+    confirmTarget.value = target
     await nextTick()
     cancelButton.value?.focus()
 }
 
 async function cancelStart() {
-    confirming.value = false
+    confirmTarget.value = null
     await nextTick()
-    startButton.value?.focus()
+    confirmOpener?.focus()
 }
 
 async function start() {
-    if (starting.value || busy.value || manual.value?.activeId || manual.value?.blocked) return
+    const target = confirmTarget.value || 'all'
+    if (!canStart.value) return
     loadVersion++
     starting.value = true
     manualError.value = ''
     try {
-        const { id } = await get('/manual', 'POST')
-        confirming.value = false
-        selectedStage.value = 'ma'
+        const suffix = target !== 'all' ? `/manual?stage=${encodeURIComponent(target)}` : '/manual'
+        const { id } = await get(suffix, 'POST')
+        confirmTarget.value = null
+        pinnedId.value = ''
+        stagePinnedByUser.value = false
+        selectedStage.value = target === 'all' ? 'ma' : target
+        search.value = ''
         filterMode.value = 'all'
+        follow.value = true
         await load({ id: id || undefined })
     } catch (failure) {
         manualError.value = failure.name === 'TimeoutError' || failure instanceof TypeError
             ? 'Respons mulai tidak diterima. Periksa status sebelum mencoba lagi.' : failure.message
-        confirming.value = false
+        confirmTarget.value = null
         await load()
     } finally {
         starting.value = false
+        if (mounted) connectStream()
     }
 }
 
-async function refresh() {
-    await load({ background: true })
-    if (mounted) timer = setTimeout(refresh, manual.value?.activeId || (run.value && !run.value.finishedAt) ? 1500 : 3000)
+async function refreshFallback() {
+    if (lastStreamSignal && Date.now() - lastStreamSignal > 12000) {
+        lastStreamSignal = 0
+        connection.value = 'reconnecting'
+    }
+    if (connection.value !== 'live') await load({ background: true })
+    if (mounted) refreshTimer = setTimeout(refreshFallback, manual.value?.activeId ? 1000 : 3000)
 }
-onMounted(() => { mounted = true; void refresh() })
-onBeforeUnmount(() => { mounted = false; clearTimeout(timer) })
+onMounted(() => {
+    mounted = true
+    void load()
+    connectStream()
+    refreshTimer = setTimeout(refreshFallback, 1500)
+    clockTimer = setInterval(() => { now.value = Date.now() }, 1000)
+})
+onBeforeUnmount(() => {
+    mounted = false
+    clearTimeout(refreshTimer)
+    clearInterval(clockTimer)
+    loadVersion++
+    if (stream) stream.close()
+})
 </script>
 
 <template>
@@ -313,25 +473,48 @@ onBeforeUnmount(() => { mounted = false; clearTimeout(timer) })
                         Jadwal otomatis {{ schedule.times.join(' & ') }} WIB (tanpa reset MIS).
                     </template>
                 </p>
+                <p class="sync-connection" role="status" :data-stale="!monitorFresh">{{ connectionText }}</p>
             </div>
             <div class="sync-actions">
                 <button type="button" class="ns-btn ns-btn-ghost" :disabled="busy" @click="load()">Muat ulang</button>
-                <button v-if="manual?.enabled" ref="startButton" type="button" class="ns-btn ns-btn-primary" :disabled="busy || starting || confirming || !!manual.activeId || manual.blocked" @click="confirmStart">Jalankan sinkron</button>
+                <button v-if="manual?.enabled" type="button" class="ns-btn ns-btn-primary" :disabled="!canStart || !!confirmTarget" @click="confirmStart('all', $event)">Jalankan semua</button>
             </div>
         </header>
 
-        <section v-if="confirming" class="sync-notice sync-confirm" aria-labelledby="sync-confirm-heading" @keydown.esc="!starting && cancelStart()">
-            <h2 id="sync-confirm-heading">Kirim data sinkron sekarang?</h2>
-            <p>Urutan: MA → PT-Kepri → Web SIPP → MIS Badilum. Pengiriman berjalan ke tujuan asli dengan mode tanpa reset tabel MIS.</p>
+        <section v-if="confirmTarget" class="sync-notice sync-confirm" aria-labelledby="sync-confirm-heading" @keydown.esc="!starting && cancelStart()">
+            <h2 id="sync-confirm-heading">{{ confirmTarget === 'all' ? 'Kirim semua data sinkron sekarang?' : `Jalankan sinkron tahap ${jobs[confirmTarget]} sekarang?` }}</h2>
+            <p>
+                <template v-if="confirmTarget === 'all'">Urutan: MA → PT-Kepri → Web SIPP → MIS Badilum.</template>
+                <template v-else>Hanya menjalankan tahap <strong>{{ jobs[confirmTarget] }}</strong>; tahap lain dilewati.</template>
+                Pengiriman berjalan ke tujuan asli dengan mode tanpa reset tabel MIS.
+            </p>
             <div class="sync-actions">
                 <button ref="cancelButton" type="button" class="ns-btn ns-btn-ghost" :disabled="starting" @click="cancelStart">Batal</button>
-                <button type="button" class="ns-btn ns-btn-primary" :disabled="busy || starting || !!manual?.activeId || manual?.blocked" @click="start">{{ starting ? 'Memulai…' : 'Ya, kirim sekarang' }}</button>
+                <button type="button" class="ns-btn ns-btn-primary" :disabled="!canStart" @click="start">{{ starting ? 'Memulai…' : 'Ya, kirim sekarang' }}</button>
             </div>
         </section>
 
         <p v-if="manualError" role="alert" class="sync-notice sync-notice-danger">{{ manualError }}</p>
-        <p v-if="manual?.activeId || run?.stages.some(stage => stage.status === 'running')" role="status" class="sync-notice sync-notice-active">Sinkron sedang berjalan. Status dan console diperbarui otomatis setiap 1,5 detik.</p>
-        <p v-else-if="manual?.blocked" role="status" class="sync-notice">Runner masih terkunci. Periksa apakah job sebelumnya masih berjalan sebelum melepas kunci.</p>
+        <div v-if="manual?.activeId" class="sync-notice sync-notice-active sync-live-banner">
+            <div>
+                <strong>{{ monitorFresh ? 'Runner aktif' : 'Runner terakhir terlihat aktif' }}</strong>
+                <template v-if="runningStage">
+                    — {{ jobs[runningStage.key] }}<template v-if="runningStep"> · {{ parts[runningStep.part] }}</template>
+                    <div class="sync-live-metrics">
+                        <span>{{ stageViews[runningStage.key].tableCount }} tabel tercatat</span>
+                        <span v-if="monitorFresh">Berjalan {{ timeSince(runningStage.startedAt) }}</span>
+                        <span v-if="runningStage.lastOutputAt && monitorFresh">Output terakhir {{ timeSince(runningStage.lastOutputAt) }} lalu</span>
+                        <span v-else-if="runningStage.lastOutputAt">Output terakhir {{ stamp(runningStage.lastOutputAt) }}</span>
+                        <span v-if="monitorFresh && !runningStage.lastOutputAt">Menunggu output log</span>
+                        <span v-else-if="monitorFresh && noNewOutput">Belum ada output baru</span>
+                    </div>
+                </template>
+                <p v-else class="sync-stage-times">{{ selectedId === manual.activeId ? 'Menunggu tahap tercatat.' : 'Anda sedang melihat pelaksanaan lain.' }}</p>
+            </div>
+            <button v-if="selectedId !== manual.activeId || stagePinnedByUser" type="button" class="ns-btn ns-btn-ghost" @click="selectedId !== manual.activeId ? onRunSelected(manual.activeId, true) : followActiveStage()">Lihat proses aktif</button>
+        </div>
+        <p v-if="unconfirmedRun && monitorFresh" role="status" class="sync-notice sync-notice-danger">Laporan ini belum selesai dan prosesnya tidak terkonfirmasi aktif. Periksa log sebelum menjalankan ulang.</p>
+        <p v-if="manual?.blocked && monitorFresh" role="status" class="sync-notice">Runner masih terkunci. Periksa proses sebelumnya sebelum melepas kunci.</p>
 
         <p v-if="error" role="alert" class="sync-notice sync-notice-danger">{{ error }}</p>
         <p v-if="busy" role="status" class="sync-notice">Memuat riwayat…</p>
@@ -339,24 +522,35 @@ onBeforeUnmount(() => { mounted = false; clearTimeout(timer) })
         <p v-else-if="!error && !run" class="sync-notice">Belum ada laporan sinkron. Riwayat muncul setelah jadwal atau sinkron manual pertama berjalan.</p>
 
         <template v-if="run">
-            <div v-if="displayedLastSync" class="sync-last-bar" role="region" aria-label="Ringkasan sinkronisasi terakhir">
+            <section v-if="lastRun" class="sync-last-bar" aria-label="Riwayat terbaru dan sukses per tujuan">
                 <div class="sync-last-main">
-                    <span class="sync-meta-label">Terakhir disinkronkan</span>
-                    <strong class="sync-last-time">{{ stamp(displayedLastSync.finishedAt || displayedLastSync.startedAt) }}</strong>
-                    <span class="sync-badge" :data-tone="displayedLastSync.overallStatus === 'ok' ? 'success' : displayedLastSync.overallStatus === 'failed' ? 'danger' : displayedLastSync.overallStatus === 'running' ? 'accent' : 'warn'">
-                        {{ statusLabels[displayedLastSync.overallStatus] ?? 'Tercatat' }}
-                    </span>
-                    <span v-if="displayedLastSync.trigger" class="sync-chip">{{ triggerLabels[displayedLastSync.trigger] }}</span>
+                    <div class="sync-last-label">
+                        <span class="sync-meta-label">Terakhir dijalankan</span>
+                        <strong class="sync-last-time">{{ stamp(lastRun.startedAt) }}</strong>
+                    </div>
+                    <span class="sync-badge" :data-tone="toneFor(lastRunStatus)">{{ statusLabels[lastRunStatus] }}</span>
+                    <span v-if="lastRun.trigger" class="sync-chip">{{ triggerLabels[lastRun.trigger] }}</span>
                 </div>
-                <div v-if="schedule?.enabled" class="sync-last-schedule">
-                    <span class="sync-meta-label">Jadwal otomatis</span>
-                    <span>Setiap hari {{ schedule.times.join(' & ') }} WIB</span>
+                <dl class="sync-success-times" aria-label="Terakhir sukses per tujuan">
+                    <div v-for="(label, key) in jobs" :key="key">
+                        <dt>{{ label }} · terakhir sukses</dt>
+                        <dd>{{ lastSuccess[key] ? stamp(lastSuccess[key]) : 'Belum tercatat di riwayat' }}</dd>
+                    </div>
+                </dl>
+            </section>
+
+            <section v-if="failures.length" class="sync-failures" aria-labelledby="sync-failures-heading">
+                <h2 id="sync-failures-heading">Perlu diperiksa</h2>
+                <div class="sync-actions">
+                    <button v-for="item in failures" :key="item.key" type="button" class="ns-btn ns-btn-ghost" @click="showFailures(item.key)">
+                        {{ jobs[item.key] }} · {{ stageViews[item.key].failedTables ? `${stageViews[item.key].failedTables} tabel perlu diperiksa` : 'Lihat error tahap' }}
+                    </button>
                 </div>
-            </div>
+            </section>
 
             <div class="sync-summary">
                 <label for="sync-run">Pilih pelaksanaan
-                    <select id="sync-run" :value="selectedId" :disabled="busy" @change="load({ id: $event.target.value })">
+                    <select id="sync-run" :value="selectedId" :disabled="busy" @change="onRunSelected($event.target.value)">
                         <option v-for="item in history" :key="item.id" :value="item.id">{{ shortTime(item.startedAt) }}</option>
                     </select>
                 </label>
@@ -369,17 +563,17 @@ onBeforeUnmount(() => { mounted = false; clearTimeout(timer) })
             </div>
 
             <div class="sync-stages" role="group" aria-label="Tahap sinkron">
-                <button v-for="item in run.stages" :key="item.key" type="button" :aria-pressed="selectedStage === item.key" @click="selectedStage = item.key">
+                <button v-for="item in run.stages" :key="item.key" type="button" :aria-pressed="selectedStage === item.key" @click="selectStageTab(item.key)">
                     <span class="sync-stage-top">
                         <strong>{{ jobs[item.key] }}</strong>
-                        <span class="sync-badge" :data-tone="item.status === 'ok' ? 'success' : item.status === 'failed' ? 'danger' : item.status === 'running' ? 'accent' : item.status === 'partial' ? 'warn' : 'muted'">
-                            {{ statusLabels[item.status] ?? 'Tidak tercatat' }}
+                        <span class="sync-badge" :data-tone="toneFor(displayedStatus(item.status, unconfirmedRun))">
+                            {{ statusLabels[displayedStatus(item.status, unconfirmedRun)] ?? 'Tidak tercatat' }}
                         </span>
                     </span>
                     <span class="sync-stage-meta">
-                        <span>{{ stageMetrics(item).tableCount }} tabel</span>
-                        <span v-if="stageMetrics(item).issueCount" class="sync-stage-issue">{{ stageMetrics(item).issueCount }} bermasalah</span>
-                        <span v-else-if="stageMetrics(item).changeCount" class="sync-stage-change">{{ stageMetrics(item).changeCount }} berubah</span>
+                        <span>{{ stageViews[item.key].tableCount }} tabel</span>
+                        <span v-if="stageViews[item.key].filters.failed" class="sync-stage-issue">{{ stageViews[item.key].filters.failed }} error</span>
+                        <span v-if="stageViews[item.key].filters.mismatch" class="sync-stage-change">{{ stageViews[item.key].filters.mismatch }} selisih</span>
                     </span>
                 </button>
             </div>
@@ -390,44 +584,59 @@ onBeforeUnmount(() => { mounted = false; clearTimeout(timer) })
                         <h2 id="sync-stage-heading">{{ jobs[stage.key] }}</h2>
                         <p class="sync-stage-times">Mulai: {{ stamp(stage.startedAt) }} · Selesai: {{ stamp(stage.finishedAt) }}</p>
                     </div>
-                    <span class="sync-duration-pill">{{ duration(stage.startedAt, stage.finishedAt) }}</span>
+                    <div class="sync-stage-actions">
+                        <button v-if="manual?.enabled" type="button" class="ns-btn ns-btn-ghost sync-stage-run-btn" :disabled="!canStart || !!confirmTarget" @click="confirmStart(stage.key, $event)">
+                            Jalankan {{ jobs[stage.key] }}
+                        </button>
+                        <span class="sync-duration-pill">{{ duration(stage.startedAt, stage.finishedAt) }}</span>
+                    </div>
                 </header>
 
-                <p v-if="stage.steps.length" class="sync-steps">
-                    <span v-for="step in stage.steps" :key="step.part" class="sync-step-chip" :data-tone="step.status === 'ok' ? 'success' : step.status === 'failed' ? 'danger' : 'muted'">
-                        {{ parts[step.part] }}: {{ statusLabels[step.status] }}
-                    </span>
-                </p>
+                <ul v-if="stage.steps.length" class="sync-steps" aria-label="Durasi langkah sinkron">
+                    <li v-for="step in stage.steps" :key="step.part">
+                        <span>{{ parts[step.part] }}</span>
+                        <span class="sync-step-chip" :data-tone="toneFor(displayedStatus(step.status, unconfirmedRun))">{{ statusLabels[displayedStatus(step.status, unconfirmedRun)] }}</span>
+                        <span class="sync-duration-pill">{{ step.finishedAt ? duration(step.startedAt, step.finishedAt) : step.status === 'running' && !unconfirmedRun && monitorFresh && step.startedAt ? timeSince(step.startedAt) : '—' }}</span>
+                    </li>
+                </ul>
+                <p v-else-if="stage.startedAt" class="sync-stage-times">Durasi langkah terpisah tidak tercatat; lihat durasi tahap.</p>
 
                 <div class="sync-console-heading">
-                    <div class="sync-console-title">
-                        <h3 :id="`sync-console-${stage.key}`">Console tabel</h3>
-                        <div class="sync-filter-group" role="group" aria-label="Filter baris console">
-                            <button type="button" class="sync-filter-btn" :aria-pressed="filterMode === 'all'" @click="filterMode = 'all'">
-                                Semua ({{ stageStats.total }})
-                            </button>
-                            <button type="button" class="sync-filter-btn" :class="{ 'has-issues': stageStats.issueCount > 0 }" :aria-pressed="filterMode === 'issues'" @click="filterMode = 'issues'">
-                                Bermasalah ({{ stageStats.issueCount }})
-                            </button>
-                            <button type="button" class="sync-filter-btn" :aria-pressed="filterMode === 'changes'" @click="filterMode = 'changes'">
-                                Berubah ({{ stageStats.changeCount }})
-                            </button>
-                        </div>
+                    <h3 :id="`sync-console-${stage.key}`">Console tabel</h3>
+                    <button v-if="!follow && visibleConsoleRows.length" type="button" class="ns-btn ns-btn-ghost sync-jump" @click="followOutput">
+                        {{ newRows ? `${fmt(newRows)} baris baru · Lihat` : 'Ke baris terakhir' }}
+                    </button>
+                </div>
+                <div class="sync-console-tools">
+                    <label class="sync-search" for="sync-table-search">Cari tabel
+                        <input id="sync-table-search" v-model="search" type="search" placeholder="Contoh: perkara_pk" />
+                    </label>
+                    <div class="sync-filter-group" role="group" aria-label="Filter baris console">
+                        <button v-for="(label, key) in filters" :key="key" type="button" class="sync-filter-btn" :class="{ 'has-issues': key === 'failed' && stageView.filters.failed }" :aria-pressed="filterMode === key" @click="filterMode = key">
+                            {{ label }} ({{ stageView.filters[key] }})
+                        </button>
                     </div>
-                    <button v-if="!follow" type="button" class="ns-btn ns-btn-ghost" @click="followOutput">Ke baris terakhir</button>
+                    <small v-if="search.trim()" class="sync-stage-times">{{ fmt(visibleConsoleRows.length) }} hasil</small>
                 </div>
 
-                <div ref="consoleBox" class="sync-console" tabindex="0" role="log" aria-live="polite" :aria-labelledby="`sync-console-${stage.key}`" @scroll="onConsoleScroll">
+                <div ref="consoleBox" class="sync-console" tabindex="0" role="region" :aria-labelledby="`sync-console-${stage.key}`" @scroll="onConsoleScroll">
                     <template v-if="visibleConsoleRows.length">
-                        <div v-for="(entry, index) in visibleConsoleRows" :key="index" class="sync-row" :data-tone="entry.tone">
+                        <div v-for="entry in visibleConsoleRows" :key="entry.id" class="sync-row" :data-tone="entry.tone">
                             <span class="sync-row-badge" :data-tone="entry.tone">{{ entry.badge }}</span>
                             <div class="sync-row-name">
                                 <strong>{{ entry.table }}</strong>
                                 <span v-if="entry.part && entry.part !== 'job'" class="sync-chip">{{ parts[entry.part] }}</span>
                             </div>
-                            <div v-if="entry.kind === 'error'" class="sync-row-msg">{{ entry.message }}</div>
+                            <div v-if="entry.kind === 'error'" class="sync-row-msg">
+                                <SyncLogDetail v-if="entry.fromLog" :message="entry.message" />
+                                <span v-else>{{ entry.message }}</span>
+                            </div>
                             <div v-else-if="entry.kind === 'sja'" class="sync-row-metrics">
-                                <span v-if="entry.error" class="sync-row-err">{{ entry.error }}</span>
+                                <template v-if="entry.error">
+                                    <span v-if="entry.source != null" class="sync-metric">Sumber <b>{{ fmt(entry.source) }}</b></span>
+                                    <span v-if="entry.target != null" class="sync-metric" :data-alert="entry.diff">Target <b>{{ fmt(entry.target) }}</b></span>
+                                    <SyncLogDetail :message="entry.error" />
+                                </template>
                                 <template v-else>
                                     <span class="sync-metric">Sumber <b>{{ fmt(entry.source) }}</b></span>
                                     <span class="sync-metric" :data-alert="entry.diff">Target <b>{{ fmt(entry.target) }}</b></span>
@@ -441,31 +650,34 @@ onBeforeUnmount(() => { mounted = false; clearTimeout(timer) })
                             <div v-else-if="entry.kind === 'mis'" class="sync-row-metrics">
                                 <span class="sync-metric">Lokal <b>{{ fmt(entry.local) }}</b></span>
                                 <span class="sync-metric">Badilum <b>{{ fmt(entry.before) }} → {{ fmt(entry.after) }}</b></span>
-                                <span class="sync-outcome-text">{{ outcomes[entry.outcome] ?? '—' }}<template v-if="entry.reset"> · Reset: {{ outcomes[entry.reset] ?? entry.reset }}</template><template v-if="entry.detail"> · {{ entry.detail }}</template></span>
+                                <span class="sync-outcome-text">{{ outcomes[entry.outcome] ?? '—' }}<template v-if="entry.reset"> · Reset: {{ outcomes[entry.reset] ?? entry.reset }}</template></span>
+                                <span v-if="entry.outcome === 'accepted' && !entry.comparable" class="sync-stage-times">Jumlah tidak sebanding</span>
+                                <SyncLogDetail v-if="entry.detail" :message="entry.detail" />
                             </div>
                             <div v-else class="sync-row-metrics">
                                 <span class="sync-metric">Lokal <b>{{ fmt(entry.local) }}</b></span>
                                 <span class="sync-metric">Badilum <b>{{ fmt(entry.before) }}</b></span>
-                                <span class="sync-outcome-text">{{ entry.state === 'running' ? 'Sedang dikirim…' : (outcomes[entry.state] ?? entry.state) }}<template v-if="entry.detail"> · {{ entry.detail }}</template></span>
+                                <span class="sync-outcome-text">{{ entry.state === 'running' ? 'Sedang dikirim…' : (outcomes[entry.state] ?? entry.state) }}</span>
+                                <SyncLogDetail v-if="entry.detail" :message="entry.detail" />
                             </div>
                         </div>
                     </template>
                     <p v-else class="sync-console-empty">
-                        <template v-if="filterMode === 'issues' && stageStats.total > 0">Tidak ada tabel atau log bermasalah pada tahap ini.</template>
-                        <template v-else-if="filterMode === 'changes' && stageStats.total > 0">Tidak ada baris yang berubah pada tahap ini.</template>
-                        <template v-else>{{ stage.status === 'running' ? 'Menunggu baris tabel pertama dari job…' : 'Belum ada baris tabel yang tercatat.' }}</template>
+                        <template v-if="search.trim()">Tidak ada tabel yang cocok dengan pencarian dan filter ini.</template>
+                        <template v-else-if="filterMode !== 'all'">Tidak ada baris dengan status {{ filters[filterMode].toLowerCase() }} pada tahap ini.</template>
+                        <template v-else>{{ runningStage?.key === stage.key ? 'Menunggu baris tabel pertama dari log…' : 'Belum ada baris tabel yang tercatat.' }}</template>
                     </p>
                 </div>
 
-                <details v-if="stage.tables.length && stage.status !== 'running'" :key="stageId" class="sync-report-details">
+                <details v-if="stage.tables.length" :key="stageId" class="sync-report-details">
                     <summary>Tabel lengkap ({{ stage.tables.length }})</summary>
                     <p class="sync-hint">{{ stage.key === 'mis' ? 'Jumlah Badilum tidak selalu mewakili periode pengiriman yang sama. Jumlah sama bukan verifikasi isi baris.' : 'Jumlah sumber dan target sesuai log SJA; jumlah target akhir tidak disimpulkan dari operasi tulis.' }}</p>
                     <div class="sync-table" tabindex="0" role="region" :aria-label="`Rincian tabel ${jobs[stage.key]}`">
                         <table>
                             <thead v-if="stage.key === 'mis'"><tr><th scope="col">Tabel</th><th scope="col">Lokal</th><th scope="col">Badilum sebelum</th><th scope="col">Badilum sesudah</th><th scope="col">Pengiriman</th><th scope="col">Reset</th></tr></thead>
-                            <thead v-else><tr><th scope="col">Tabel</th><th scope="col">Sumber</th><th scope="col">Target tercatat</th><th scope="col">Tambah</th><th scope="col">Ubah</th><th scope="col">Hapus</th></tr></thead>
+                            <thead v-else><tr><th scope="col">Tabel</th><th scope="col">Sumber</th><th scope="col">Target tercatat</th><th scope="col">Tambah</th><th scope="col">Ubah</th><th scope="col">Hapus</th><th scope="col">Keterangan / Error</th></tr></thead>
                             <tbody>
-                                <tr v-for="(row, index) in stage.tables" :key="index">
+                                <tr v-for="(row, index) in stage.tables" :key="index" :class="{ 'sync-table-row-err': !!row.error }">
                                     <th scope="row">{{ row.table }}<small v-if="row.part === 'delegasi'">Delegasi</small></th>
                                     <template v-if="stage.key === 'mis'">
                                         <td>{{ fmt(row.local) }}</td><td>{{ fmt(row.before) }}</td><td>{{ fmt(row.after) }}</td>
@@ -474,8 +686,22 @@ onBeforeUnmount(() => { mounted = false; clearTimeout(timer) })
                                     </template>
                                     <template v-else>
                                         <td>{{ fmt(row.source) }}</td><td>{{ fmt(row.target) }}</td>
-                                        <template v-if="row.error"><td colspan="3" class="sync-text sync-row-err">{{ row.error }}</td></template>
-                                        <template v-else><td>{{ fmt(row.inserted) }}</td><td>{{ fmt(row.updated) }}</td><td>{{ fmt(row.deleted) }}</td></template>
+                                        <template v-if="row.error">
+                                            <td>—</td><td>—</td><td>—</td>
+                                            <td class="sync-text sync-table-err"><SyncLogDetail :message="row.error" /></td>
+                                        </template>
+                                        <template v-else>
+                                            <td>{{ fmt(row.inserted) }}</td><td>{{ fmt(row.updated) }}</td><td>{{ fmt(row.deleted) }}</td>
+                                            <td class="sync-text">
+                                                <template v-if="row.source != null && row.target != null && row.source !== row.target">
+                                                    <span :class="row.part === 'delegasi' && row.source < row.target ? 'sync-table-muted' : 'sync-table-err'">
+                                                        {{ row.part === 'delegasi' && row.source < row.target ? 'Target lebih (Delegasi)' : 'Selisih jumlah baris' }}
+                                                    </span>
+                                                </template>
+                                                <template v-else-if="(row.inserted || 0) + (row.updated || 0) + (row.deleted || 0) > 0">Berubah</template>
+                                                <template v-else>Sama</template>
+                                            </td>
+                                        </template>
                                     </template>
                                 </tr>
                             </tbody>
@@ -510,9 +736,21 @@ onBeforeUnmount(() => { mounted = false; clearTimeout(timer) })
 .sync-notice { padding: 14px 16px; border: 1px solid var(--border); border-radius: 12px; margin: 16px 0; background: var(--surface); }
 .sync-notice-danger { border-color: var(--sync-err-fg); background: var(--sync-err-bg); color: var(--sync-err-fg); }
 .sync-notice-active { border-color: var(--accent); background: var(--accent-soft); }
+.sync-live-banner { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; }
+.sync-live-metrics { display: flex; flex-wrap: wrap; gap: 3px 14px; margin-top: 4px; color: var(--text-2); font-size: .875rem; font-variant-numeric: tabular-nums; }
+.sync-heading .sync-connection[data-stale='true'] { color: var(--sync-warn-fg); }
+.sync-stage-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.sync-stage-run-btn { font-size: .8rem; padding: 5px 10px; }
 
 .sync-last-bar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px 24px; margin-top: 16px; padding: 12px 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); }
-.sync-last-main, .sync-last-schedule { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
+.sync-last-main { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.sync-last-label { display: grid; gap: 2px; }
+.sync-success-times { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); width: 100%; margin: 0; gap: 10px 16px; padding-top: 10px; border-top: 1px solid var(--border); }
+.sync-success-times dt { font-size: .8125rem; color: var(--text-2); }
+.sync-success-times dd { margin: 2px 0 0; font-size: .875rem; font-variant-numeric: tabular-nums; }
+.sync-failures { margin-top: 16px; }
+.sync-failures h2 { font-size: 1rem; margin: 0 0 6px; }
+.sync-failures button { color: var(--sync-err-fg); }
 .sync-meta-label { font-size: .8125rem; color: var(--text-2); }
 .sync-last-time { font-variant-numeric: tabular-nums; font-size: .95rem; }
 
@@ -523,7 +761,7 @@ onBeforeUnmount(() => { mounted = false; clearTimeout(timer) })
 .sync-summary dl { display: flex; gap: 12px 24px; flex-wrap: wrap; margin: 0; }
 .sync-summary dd { font-variant-numeric: tabular-nums; margin: 0; }
 
-.sync-stages { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 18px 0 16px; }
+.sync-stages { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 18px 0 16px; }
 .sync-stages button { text-align: left; font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px; cursor: pointer; display: grid; gap: 6px; transition: border-color 150ms, background 150ms; }
 .sync-stages button:hover, .sync-stages button[aria-pressed='true'] { background: var(--accent-soft); border-color: var(--accent); }
 .sync-stage-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
@@ -539,14 +777,18 @@ onBeforeUnmount(() => { mounted = false; clearTimeout(timer) })
 :is(.sync-badge, .sync-step-chip, .sync-row-badge)[data-tone='accent'] { background: var(--sync-info-bg); color: var(--sync-info-fg); }
 :is(.sync-badge, .sync-step-chip, .sync-row-badge)[data-tone='muted'] { background: var(--surface-2); color: var(--text-2); }
 
-.sync-monitor :is(button, select, [tabindex]):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.sync-monitor :is(button, select, input, [tabindex]):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .sync-detail { padding: 16px; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; min-width: 0; }
 .sync-detail h2 { font-size: 1.25rem; margin: 0; }
 .sync-duration-pill { font-size: .85rem; font-variant-numeric: tabular-nums; color: var(--text-2); }
-.sync-steps { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 0; }
+.sync-steps { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); gap: 8px 14px; margin: 12px 0 0; }
+.sync-steps li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding-block: 6px; border-bottom: 1px solid var(--border); font-size: .875rem; }
 
 .sync-console-heading { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 18px; }
-.sync-console-title { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 14px; }
+.sync-console-tools { display: flex; flex-wrap: wrap; align-items: end; gap: 8px 12px; margin-top: 8px; }
+.sync-search { display: grid; gap: 3px; font-size: .8125rem; min-width: 0; }
+.sync-search input { min-width: 0; max-width: 100%; border: 1px solid var(--border); border-radius: 8px; padding: 7px 9px; background: var(--bg-2); color: var(--text); font: inherit; font-size: 1rem; }
+.sync-jump { max-width: 100%; }
 .sync-console-heading h3 { margin: 0; font-size: .95rem; }
 .sync-filter-group { display: flex; flex-wrap: wrap; gap: 6px; }
 .sync-filter-btn { font: inherit; font-size: .8rem; font-weight: 550; color: var(--text-2); background: var(--bg-2); border: 1px solid var(--border); border-radius: 8px; padding: 4px 10px; cursor: pointer; font-variant-numeric: tabular-nums; }
@@ -588,7 +830,6 @@ onBeforeUnmount(() => { mounted = false; clearTimeout(timer) })
 .sync-row-name { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
 .sync-row-name strong { font-family: ui-monospace, Consolas, monospace; font-size: .8125rem; word-break: break-word; }
 .sync-row-msg { color: var(--sync-err-fg); font-weight: 550; }
-.sync-row-err { color: var(--sync-err-fg); font-weight: 600; }
 .sync-row-metrics { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px 16px; }
 .sync-metric { color: var(--text-2); white-space: nowrap; }
 .sync-metric b { color: var(--text); font-weight: 600; }
@@ -608,10 +849,20 @@ onBeforeUnmount(() => { mounted = false; clearTimeout(timer) })
 .sync-table th:first-child, .sync-table .sync-text { text-align: left; }
 .sync-table tbody th { font-weight: 550; }
 .sync-table small { display: block; margin-top: 2px; color: var(--text-2); font-weight: 400; }
+.sync-table-row-err { background: var(--sync-err-bg); }
+.sync-table td.sync-table-err { color: var(--sync-err-fg); font-weight: 600; white-space: normal; min-width: 16rem; overflow-wrap: anywhere; }
+.sync-table span.sync-table-err { color: var(--sync-err-fg); }
+.sync-table-muted { color: var(--text-2); }
 
 @media (max-width: 820px) {
     .sync-row { grid-template-columns: auto 1fr; }
     .sync-row-metrics, .sync-row-msg { grid-column: 1 / -1; justify-content: flex-start; }
+    .sync-console { height: auto; min-height: 7rem; max-height: 46vh; }
 }
-@media (max-width: 580px) { .sync-stages { grid-template-columns: repeat(2, 1fr); } }
+@media (max-width: 580px) {
+    .sync-stages { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .sync-stage-top { flex-wrap: wrap; }
+    .sync-search { width: 100%; }
+    .sync-filter-btn { min-height: 36px; }
+}
 </style>
