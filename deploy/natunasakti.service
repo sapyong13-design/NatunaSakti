@@ -1,0 +1,24 @@
+[Unit]
+Description=NatunaSakti (SSH loopback only)
+After=network.target mariadb.service
+
+[Service]
+Type=simple
+User=natunasakti
+Group=natunasakti
+WorkingDirectory=/opt/natunasakti/app/backend
+Environment=PATH=/opt/natunasakti/runtime/node/bin:/opt/natunasakti/runtime/python/bin:/usr/bin:/bin
+Environment=TZ=Asia/Jakarta
+Environment=NATUNASAKTI_PORT=3017
+Environment=NATUNASAKTI_SERVE_UI=1
+Environment=NATUNASAKTI_BACKGROUND=0
+Environment=NATUNASAKTI_DATA_DIR=/opt/natunasakti/state
+Environment=NATUNASAKTI_DB_CONFIG=/opt/natunasakti/state/sipp-db.json
+ExecStart=/opt/natunasakti/runtime/node/bin/node server.js
+Restart=on-failure
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

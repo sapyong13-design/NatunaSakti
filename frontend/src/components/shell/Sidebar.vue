@@ -1,8 +1,9 @@
 <script setup>
 import { computed } from 'vue'
-import { useRoute, RouterLink } from 'vue-router'
+import { useRoute } from 'vue-router'
 import { useTheme } from '../../composables/useTheme'
 import Icon from '../Icon.vue'
+import SidebarEntry from './SidebarEntry.vue'
 
 const props = defineProps({
     items: { type: Array, required: true },
@@ -21,16 +22,12 @@ const brandLogoSrc = computed(() => {
     return `/brand-logo-horizontal-${variant}.svg?v=brand-2026`
 })
 
-function isItemActive(item) {
-    return route.path === item.to
-}
-
-function isGroupActive(group) {
-    return group.children?.some(c => route.path === c.to)
-}
-
-function isGroupExpanded(group) {
-    return !!props.expandedGroups[group.id]
+function toggleGroup(id) {
+    if (props.collapsed && !props.mobileOpen) {
+        emit('update:collapsed', false)
+        if (props.expandedGroups[id]) return
+    }
+    emit('toggleGroup', id)
 }
 </script>
 
@@ -55,51 +52,14 @@ function isGroupExpanded(group) {
             />
         </div>
 
-        <nav class="ns-nav">
-            <template v-for="item in items" :key="item.id">
-                <RouterLink
-                    v-if="item.type === 'item'"
-                    :to="item.to"
-                    class="ns-nav-item"
-                    :class="{ 'is-active': isItemActive(item) }"
-                >
-                    <span class="ns-nav-icon"><Icon :name="item.icon" :size="18" /></span>
-                    <span v-if="!collapsed || mobileOpen" class="ns-nav-label">{{ item.label }}</span>
-                </RouterLink>
-
-                <div v-else-if="item.type === 'group'" class="ns-nav-group">
-                    <button
-                        type="button"
-                        class="ns-nav-item"
-                        :class="{ 'is-active': isGroupActive(item) }"
-                        @click="emit('toggleGroup', item.id)"
-                    >
-                        <span class="ns-nav-icon"><Icon :name="item.icon" :size="18" /></span>
-                        <span v-if="!collapsed || mobileOpen" class="ns-nav-label">{{ item.label }}</span>
-                        <span v-if="!collapsed || mobileOpen" class="ns-nav-chevron">
-                            <Icon
-                                :name="isGroupExpanded(item) ? 'chevronDown' : 'chevronRight'"
-                                :size="14"
-                            />
-                        </span>
-                    </button>
-                    <div v-if="(!collapsed || mobileOpen) && isGroupExpanded(item)" class="ns-nav-children">
-                        <RouterLink
-                            v-for="child in item.children"
-                            :key="child.id"
-                            :to="child.to"
-                            class="ns-nav-item"
-                            :class="{ 'is-active': isItemActive(child) }"
-                        >
-                            <span class="ns-nav-icon"><Icon :name="child.icon" :size="16" /></span>
-                            <span class="ns-nav-label">{{ child.label }}</span>
-                        </RouterLink>
-                    </div>
-                </div>
-            </template>
+        <nav class="ns-nav" aria-label="Navigasi utama">
+            <SidebarEntry v-for="item in items" :key="item.id" :item="item" :active-path="route.path"
+                :expanded-groups="expandedGroups" :show-labels="!collapsed || mobileOpen"
+                @toggle-group="toggleGroup" @navigate="emit('close-mobile')" />
         </nav>
 
         <div class="ns-sidebar-footer">
+            <span class="ns-app-version" aria-label="Versi 0.1">v0.1</span>
             <button
                 type="button"
                 class="ns-collapse-btn"
@@ -117,6 +77,9 @@ function isGroupExpanded(group) {
 </template>
 
 <style scoped>
+.ns-app-version { display: block; margin: 0 12px 8px; color: var(--text-2); font-size: .75rem; font-variant-numeric: tabular-nums; }
+.is-collapsed:not(.is-mobile-open) .ns-app-version { margin-inline: 0; text-align: center; }
+
 .ns-brand-logo {
     width: 182px;
     height: auto;

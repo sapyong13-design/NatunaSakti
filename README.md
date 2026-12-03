@@ -1,4 +1,4 @@
-# NatunaSakti
+# NatunaSakti v0.1
 
 NatunaSakti adalah aplikasi kerja internal untuk membantu Pengadilan Negeri Natuna memantau data perkara, jadwal sidang, putusan, laporan akurasi SIPP, dan administrasi kasir.
 
@@ -56,6 +56,16 @@ Filter **Ada ‘Tidak’** menampilkan indikator yang mempunyai angka ketidakses
 
 **Verifikasi Dokumen Elektronik E-Litigasi** hanya menampilkan angka resmi. Badilum tidak menampilkan rincian entri pada indikator itu; hitungan bundel SIPP berdasarkan tanggal input tidak mereproduksi jumlah EIS Januari–Oktober 2026. Bundel tidak memuat tanggal verifikasi dan tidak ditampilkan sebagai daftar yang dinilai.
 
+### Monitor Sinkron
+
+Menu **Monitor Sinkron** menampilkan 30 pelaksanaan terbaru untuk MA, PT-Kepri, Web SIPP, dan MIS Badilum. Jam mulai dan selesai ditampilkan dalam WIB. Rincian MIS mencatat jumlah Badilum sebelum dan sesudah; rincian SJA menampilkan jumlah dan operasi sebagaimana dicatat di log, tanpa menebak jumlah akhir. **Muat ulang** hanya membaca laporan, tidak menjalankan sinkron.
+
+Di PC Windows yang menjalankan NatunaSakti lewat `Jalankan-NatunaSakti.cmd`, **Jalankan sinkron** meminta konfirmasi sebelum mengirim data ke MA → PT-Kepri → Web SIPP → MIS. Status diperbarui otomatis. MIS tidak melakukan reset pada pelaksanaan lokal ini. Jangan jalankan batch yang sama dari luar NatunaSakti secara bersamaan. Jika aplikasi ditutup paksa saat sinkron, periksa proses dan laporan terakhir sebelum petugas melepas `manual-sync-private/run.lock`.
+
+Tiga tujuan utama menjalankan `job.bat` asli di folder masing-masing dalam `D:\Sinkron`. Untuk pembaruan, ganti `job.xml` atau `delegasi.xml` dengan nama yang sama saat sinkron tidak berjalan. Tidak perlu restart atau ubah konfigurasi NatunaSakti. Console mengikuti baris tabel baru dari `job.log` dan hasil pengiriman MIS; gulir ke atas untuk berhenti mengikuti, atau pilih **Ke baris terakhir** untuk lanjut. Jika SJA belum menulis baris pertama, console menunggu tanpa menebak kemajuan.
+
+Backend membaca direktori yang ditunjuk `SIPP_SYNC_REPORTS`. Untuk deployment LAN, sajikan daftar dan detail `GET /api/sync-monitor` melalui origin NatunaSakti, dengan pembatasan akses yang sama seperti menu internal. Jangan membuka port backend atau direktori runner ke LAN. Petunjuk instalasi runner dan verifikasi sebelum mengaktifkan cron ada di [deploy/sync-nightly](deploy/sync-nightly/README.md).
+
 ### Laporan Bulanan
 
 Laporan bulanan dibuat berdasarkan bulan dan tahun yang dipilih. Pengguna juga dapat menentukan tanggal akhir laporan, misalnya jika akhir bulan jatuh pada hari libur atau cuti bersama.
@@ -92,7 +102,7 @@ Setiap laporan yang dibuat dapat disimpan dalam riwayat. Fitur ini memudahkan pe
 
 ### Kasir
 
-Menu Kasir membantu pengelolaan data kasir dan dokumen pendukung, antara lain:
+Menu **Kasir (In Development)** membantu pengelolaan data kasir dan dokumen pendukung, antara lain:
 
 - rekap kasir;
 - pemeriksaan mendadak;
@@ -106,8 +116,8 @@ Menu Kasir membantu pengelolaan data kasir dan dokumen pendukung, antara lain:
 2. Masuk ke menu Data Perkara.
 3. Klik sinkronisasi SIPP jika ingin memperbarui data.
 4. Buka detail perkara untuk melihat jadwal sidang dan putusan.
-5. Masuk ke menu Laporan Bulanan atau Laporan Mingguan.
-6. Pilih jenis perkara dan periode laporan.
+5. Buka **Laporan Kepaniteraan**, lalu pilih **Mingguan** atau **Bulanan**.
+6. Pilih jenis kepaniteraan dan periode laporan.
 7. Generate laporan dalam format DOCX atau PDF.
 8. Cek riwayat laporan jika ingin melihat hasil yang pernah dibuat.
 
@@ -142,7 +152,19 @@ Frontend berjalan di:
 http://127.0.0.1:5173
 ```
 
-Backend membutuhkan Windows, Python 3 di PATH, dan kredensial SSH/DB khusus yang sudah disiapkan di `%LOCALAPPDATA%\NatunaSakti\access`. Kredensial dilindungi DPAPI pengguna Windows dan tidak disimpan di repo. Aplikasi tidak memakai login, sehingga frontend/API dibatasi ke loopback; jangan mengekspos port ke LAN/internet. File DB sensitif tidak boleh di-commit ke Git.
+Di Windows, backend membutuhkan Python 3 dan kredensial SSH/DB khusus yang sudah disiapkan di `%LOCALAPPDATA%\NatunaSakti\access`. Kredensial dilindungi DPAPI dan tidak disimpan di repo. Aplikasi tidak memakai login, sehingga frontend/API dibatasi ke loopback; jangan mengekspos port ke LAN/internet. File DB sensitif tidak boleh di-commit ke Git.
+
+### CentOS SIPP melalui PuTTY
+
+Tambahkan tunnel lokal PuTTY: **Source port** `3017`, **Destination** `127.0.0.1:3017`, jenis **Local**. Biarkan **Local ports accept connections from other hosts** tidak dicentang. Setelah login SSH, buka `http://127.0.0.1:3017/` di PC. Jangan mem-proxy aplikasi ini dari Apache atau membuka port 3017 ke LAN.
+
+Pembaruan dari GitHub, lewat PuTTY:
+
+```sh
+sudo sh /opt/natunasakti/app/deploy/update-centos.sh
+```
+
+Perintah itu mengambil branch `main` dengan `git pull --ff-only`, memasang dependensi dari lockfile, membuat ulang frontend, lalu me-restart layanan NatunaSakti saja. Cache dan kredensial berada di `/opt/natunasakti/state`, di luar checkout. Produksi hanya memakai akun baca `natunasakti_ro` melalui loopback; servis berjalan tanpa sinkron otomatis, dan penjadwalan MA/PT-Kepri/Web/MIS tidak dipasang. Laporan PDF di Linux dirender dengan LibreOffice, bukan Microsoft Word.
 
 ## Data yang Disimpan
 

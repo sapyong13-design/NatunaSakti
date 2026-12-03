@@ -1,0 +1,4 @@
+SHELL=/bin/sh
+PATH=/usr/bin:/bin
+CRON_TZ=Asia/Jakarta
+0 22 * * * sipp-sync /usr/bin/flock -n /opt/sipp-auto-sinkron/run.lock /opt/sipp-auto-sinkron/runtime/bin/node /opt/sipp-auto-sinkron/run.cjs >>/opt/sipp-auto-sinkron/private/cron.log 2>&1

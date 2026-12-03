@@ -17,6 +17,13 @@ class Blob(ctypes.Structure):
 
 
 def credentials():
+    if sys.platform != 'win32':
+        path = Path(os.environ['NATUNASAKTI_DB_CONFIG'])
+        with path.open(encoding='utf-8') as stream:
+            stat = os.fstat(stream.fileno())
+            if stat.st_uid != os.getuid() or stat.st_mode & 0o077:
+                raise PermissionError('SIPP config must be owned by the service account and private')
+            return {'db_user': 'natunasakti_ro', 'db_database': 'sipp32', 'db_password': json.load(stream)['db_password']}
     path = Path(os.environ["LOCALAPPDATA"]) / "NatunaSakti" / "access" / "credentials.dpapi"
     encrypted = path.read_bytes()
     buffer = ctypes.create_string_buffer(encrypted)
@@ -119,28 +126,31 @@ def audit_bounds(period, cutoff=None):
 
 def read_snapshot(nomor=None, schema_only=False, audit=None, compliance=None):
     config = credentials()
-    ssh = paramiko.SSHClient()
-    ssh.load_host_keys(str(Path.home() / ".ssh" / "known_hosts"))
-    ssh.set_missing_host_key_policy(paramiko.RejectPolicy())
+    ssh = None
     db = None
     try:
-        key = paramiko.Ed25519Key.from_private_key_file(
-            config["ssh_key_path"], password=config["ssh_key_passphrase"]
-        )
-        ssh.connect(
-            config["ssh_host"], port=config["ssh_port"], username=config["ssh_user"],
-            pkey=key, look_for_keys=False, allow_agent=False, timeout=10, auth_timeout=10,
-        )
-        channel = ssh.get_transport().open_channel(
-            "direct-tcpip", (config["db_host"], config["db_port"]), ("127.0.0.1", 0), timeout=10
-        )
+        if sys.platform == 'win32':
+            ssh = paramiko.SSHClient()
+            ssh.load_host_keys(str(Path.home() / '.ssh' / 'known_hosts'))
+            ssh.set_missing_host_key_policy(paramiko.RejectPolicy())
+            key = paramiko.Ed25519Key.from_private_key_file(
+                config['ssh_key_path'], password=config['ssh_key_passphrase']
+            )
+            ssh.connect(
+                config['ssh_host'], port=config['ssh_port'], username=config['ssh_user'],
+                pkey=key, look_for_keys=False, allow_agent=False, timeout=10, auth_timeout=10,
+            )
+            channel = ssh.get_transport().open_channel(
+                'direct-tcpip', (config['db_host'], config['db_port']), ('127.0.0.1', 0), timeout=10
+            )
         db = pymysql.connect(
-            user=config["db_user"], password=config["db_password"],
-            database=config["db_database"], charset="utf8mb4", defer_connect=True,
+            host='127.0.0.1', user=config['db_user'], password=config['db_password'],
+            database=config['db_database'], charset='utf8mb4', defer_connect=ssh is not None,
             autocommit=False, read_timeout=30, write_timeout=10,
             cursorclass=pymysql.cursors.DictCursor,
         )
-        db.connect(sock=channel)
+        if ssh is not None:
+            db.connect(sock=channel)
         # MariaDB 5.5 has no READ ONLY transaction modifier; the account grants
         # enforce read-only access. This reader issues fixed SELECTs only.
         with db.cursor() as cursor:
@@ -197,7 +207,8 @@ def read_snapshot(nomor=None, schema_only=False, audit=None, compliance=None):
     finally:
         if db is not None:
             db.close()
-        ssh.close()
+        if ssh is not None:
+            ssh.close()
 
 
 if __name__ == "__main__":

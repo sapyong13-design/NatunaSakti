@@ -1,0 +1,18 @@
+# Sinkron malam SIPP
+
+Runner ini menjalankan MA → PT-Kepri → Web SIPP → MIS Badilum. Jika satu tujuan gagal, runner mencatat kegagalan dan tetap menjalankan tujuan berikutnya, seperti batch Windows. Runner tidak mencoba ulang operasi tulis yang hasilnya belum jelas. Menu NatunaSakti hanya membaca laporan.
+
+## Pasang tanpa mengubah aplikasi SIPP/MIS
+
+1. Siapkan `/opt/sipp-auto-sinkron` dan akun khusus `sipp-sync`. Tempatkan Node.js dan Wine yang telah diverifikasi kompatibel dengan host di direktori privat khusus runner. Wine harus bisa menjalankan SJA 32-bit secara headless, dengan akses ke drive `Z:` bawaan. Jangan mengganti runtime atau paket sistem SIPP. CentOS 7 bukan target resmi Node.js modern; jangan memasang cron sebelum uji runtime lulus.
+2. Salin `run.cjs`, `report.cjs`, `sequence.cjs`, `mis-loopback.cjs`, dan `mis-launch.mjs` ke direktori runner. Salin `SJA.exe` dan XML yang dipakai `job.bat` dari setiap folder Windows ke `jobs/<nama folder asli>/`; jangan salin log lama. Salin `auto-sinkron.mjs` dan `config.json` MIS ke `mis/`. Jangan taruh XML atau area privat di document root. Jalankan proses dari direktori runner dengan `HOME` akun `sipp-sync`.
+3. Buat sertifikat lokal dengan SAN `IP:127.0.0.1`, dan simpan sertifikat serta kunci di direktori privat. Runner hanya mempercayai sertifikat tersebut untuk permintaan ke adaptor MIS. Adaptor hanya mendengar pada loopback selama MIS berjalan dan meneruskan permintaan ke Apache di `127.0.0.1:80`; konfigurasi Apache tetap sama. Jangan membuka adaptor atau endpoint MIS tambahan ke LAN.
+4. Buat `settings.json` dengan kunci `wine` (path absolut executable/wrapper), `misKey`, dan `misCert` (path absolut). Buat `mis-admin.json` yang berisi `username` dan `password` dari akun Administrator SIPP yang sudah dipakai operator. Kedua file harus milik `sipp-sync` dengan mode `0600`; kunci TLS dan salinan konfigurasi job juga harus privat. Jangan memasukkan kredensial ke repo, cron, atau NatunaSakti.
+5. Buat `private/` milik `sipp-sync` dan mode `0700`. Buat `reports/` milik `sipp-sync` dengan grup pembaca yang digunakan proses backend NatunaSakti dan mode `2750`, agar laporan `0640` mewarisi grup pembaca. Beri proses NatunaSakti izin melintasi direktori induk saja; jangan beri akses baca ke area privat. Atur `SIPP_SYNC_REPORTS=/opt/sipp-auto-sinkron/reports` pada backend NatunaSakti dan layani hanya API baca monitor melalui origin intranet aplikasi.
+
+## Verifikasi dan jadwal
+
+- Sebagai `sipp-sync`, jalankan `/opt/sipp-auto-sinkron/runtime/bin/node /opt/sipp-auto-sinkron/run.cjs --check`. Ini membuka SJA tanpa XML (tidak menghubungi database) dan menjalankan MIS dengan `--dry-run`; adaptor juga menolak operasi kirim/reset pada mode ini. Ini tidak menguji kata sandi admin atau sintaks tunnel SJA terhadap database target.
+- Pastikan tidak ada jadwal Windows yang masih menjalankan job yang sama. Koordinasikan dengan jadwal sinkron cache per jam milik NatunaSakti agar dua pekerjaan berat tidak dimulai pada saat yang sama. Jangan menghentikan atau menjadwal ulang pekerjaan yang ada tanpa persetujuan operator.
+- Setelah pemeriksaan lulus, pasang `cron.sipp-auto-sinkron` sebagai `/etc/cron.d/sipp-auto-sinkron` milik `root:root`, mode `0644`. Jadwal menggunakan 22.00 WIB. `flock` mencegah dua salinan cron ini berjalan bersamaan. Cek bahwa `crond` aktif. Untuk mematikan jadwal, nonaktifkan hanya entri ini; laporan tetap tersedia.
+- Periksa hasil pelaksanaan pertama dari menu **Monitor Sinkron**. Jika MIS menerima reset tetapi hitungan setelah pengiriman belum sama, jangan ulangi reset berdasarkan hitungan saja; periksa log privat dan hasil di MIS. Atur retensi laporan dan log sesuai kebijakan kantor.

@@ -48,11 +48,16 @@ const {
 } = require('./lib/reportFilename');
 
 const app = express();
-const PORT = 3000;
+const PORT = Number(process.env.NATUNASAKTI_PORT || 3000);
+const frontendDir = process.env.NATUNASAKTI_SERVE_UI === '1' ? path.resolve(__dirname, '../frontend/dist') : null;
+const backgroundEnabled = process.env.NATUNASAKTI_BACKGROUND !== '0';
 
 // Only the local Vite app and local CLI clients may access this API.
 const allowedOrigins = new Set(['http://127.0.0.1:5173', 'http://localhost:5173']);
 const allowedHosts = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`]);
+if (frontendDir) {
+    for (const host of allowedHosts) allowedOrigins.add(`http://${host}`);
+}
 app.use((req, res, next) => {
     if (!allowedHosts.has((req.get('host') || '').toLowerCase())) {
         return res.status(403).json({ error: 'Host not allowed' });
@@ -81,7 +86,7 @@ app.use((req, res, next) => {
 });
 
 // Setup SQLite Database
-const dataDir = path.join(__dirname, 'data');
+const dataDir = process.env.NATUNASAKTI_DATA_DIR || path.join(__dirname, 'data');
 if (!fs.existsSync(dataDir)) {
     fs.mkdirSync(dataDir, { recursive: true });
 }
@@ -191,6 +196,11 @@ app.use('/api/dashboard', require('./routes/judgeLeaderboard')(db));
 const eisOfficial = require('./services/eisOfficial').createOfficialEis(db);
 const { currentEisPeriod } = require('./lib/eisPeriod');
 app.use('/api/eis', require('./routes/eis')(db, eisOfficial));
+const syncReports = process.env.SIPP_SYNC_REPORTS;
+const manualSync = process.platform === 'win32' && syncReports && process.env.SIPP_SYNC_WINDOWS_JOBS && process.env.SIPP_SYNC_WINDOWS_MIS
+    ? require('../deploy/sync-nightly/windows.cjs')({ directory: syncReports, jobsDir: process.env.SIPP_SYNC_WINDOWS_JOBS, misDir: process.env.SIPP_SYNC_WINDOWS_MIS })
+    : null;
+app.use('/api/sync-monitor', require('./routes/syncMonitor')(syncReports, manualSync));
 console.log('[SIPP] Service initialized');
 
 // Make db and sippService available to routes
@@ -257,6 +267,7 @@ console.log('Database connected:', dbPath);
 // ========================
 
 app.get('/', (req, res) => {
+    if (frontendDir) return res.sendFile(path.join(frontendDir, 'index.html'));
     res.json({
         message: 'API Akurasi Kepaniteraan - PN Natuna',
         version: '1.0.0',
@@ -1301,6 +1312,13 @@ app.get('/api/laporan/mingguan/:jenis', (req, res) => {
     }
 })
 
+if (frontendDir) {
+    app.use(express.static(frontendDir));
+    app.get(/^\/(?:data|monitor-sinkron|monitoring-eis|bulanan(?:\/[^/]+)?|mingguan(?:\/[^/]+)?|kasir(?:\/[^/]+)?)\/?$/, (req, res) => {
+        res.sendFile(path.join(frontendDir, 'index.html'));
+    });
+}
+
 // Error handler (should be last)
 app.use((err, req, res, next) => {
     console.error('[ERROR] Unhandled error:', err);
@@ -1317,24 +1335,17 @@ app.use((req, res) => {
 // AUTO-SYNC CRON JOB
 // ========================
 // Run every hour: 0 * * * *
-console.log('[CRON] Setting up SIPP sync schedule (every hour)');
-
-const syncTask = cron.schedule('0 * * * *', async () => {
-    try {
-        const result = await runFullSync();
-        if (!result) {
-            console.log('[CRON] Skipping full SIPP database sync: sync already in progress');
+if (backgroundEnabled) {
+    cron.schedule('0 * * * *', async () => {
+        try {
+            const result = await runFullSync();
+            if (!result) console.log('[CRON] Skipping full SIPP database sync: sync already in progress');
+        } catch (error) {
+            console.error('[CRON] Full database sync error:', error.message);
         }
-    } catch (error) {
-        console.error('[CRON] Full database sync error:', error.message);
-    }
-}, {
-    scheduled: false // Don't start immediately
-});
-
-// Start the cron job
-syncTask.start();
-console.log('[CRON] Auto-sync enabled (runs every hour at minute 0)');
+    });
+    console.log('[CRON] Auto-sync enabled (runs every hour at minute 0)');
+}
 
 function refreshMonthlyEis() {
     // The cache records the latest attempt per Jakarta calendar day for the current month.
@@ -1342,11 +1353,11 @@ function refreshMonthlyEis() {
         console.error('[EIS] Daily refresh error:', error.name);
     });
 }
-cron.schedule('0 * * * *', refreshMonthlyEis, { timezone: 'Asia/Jakarta' });
+if (backgroundEnabled) cron.schedule('0 * * * *', refreshMonthlyEis, { timezone: 'Asia/Jakarta' });
 
 // Start server
 app.listen(PORT, '127.0.0.1', () => {
     console.log(`Server running on http://127.0.0.1:${PORT}`);
     console.log(`Database: ${dbPath}`);
-    refreshMonthlyEis();
+    if (backgroundEnabled) refreshMonthlyEis();
 });

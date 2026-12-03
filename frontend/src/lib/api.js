@@ -3,7 +3,7 @@
 // With retry logic and error recovery
 // ============================================
 
-export const API_BASE = 'http://localhost:3000/api';
+export const API_BASE = `${import.meta.env?.BASE_URL ?? '/'}api`;
 
 // Retry configuration
 const DEFAULT_MAX_RETRIES = 3;

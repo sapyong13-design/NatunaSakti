@@ -44,6 +44,11 @@ const routes = [
         component: () => import('../views/MonitoringEisView.vue')
     },
     {
+        path: '/monitor-sinkron',
+        name: 'SyncMonitor',
+        component: () => import('../views/SyncMonitorView.vue')
+    },
+    {
         path: '/data',
         name: 'Data',
         component: () => import('../views/DataView.vue')

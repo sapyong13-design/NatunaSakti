@@ -7,7 +7,7 @@ const PizZip = require('pizzip')
 const fs = require('fs')
 const path = require('path')
 const os = require('os')
-const { execSync } = require('child_process')
+const { execFileSync, execSync } = require('child_process')
 const {
     resolveMonthlyReportPeriod,
     isDatePartsWithinPeriod
@@ -737,8 +737,19 @@ function generateLaporanBulanan(db, jenis, bulan, tahun, options = {}) {
     return zip.generate({ type: 'nodebuffer', compression: 'DEFLATE' })
 }
 
-// Convert DOCX buffer → PDF buffer via Microsoft Word COM (Windows only)
+// Convert DOCX buffer → PDF using Word on Windows or LibreOffice on Linux.
 function convertDocxToPdf(docxBuffer) {
+    if (process.platform !== 'win32') {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'natunasakti-pdf-'))
+        const input = path.join(dir, 'laporan.docx')
+        try {
+            fs.writeFileSync(input, docxBuffer)
+            execFileSync('soffice', [`-env:UserInstallation=file://${dir}/profile`, '--headless', '--convert-to', 'pdf', '--outdir', dir, input], { timeout: 30000 })
+            return fs.readFileSync(path.join(dir, 'laporan.pdf'))
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true })
+        }
+    }
     const tmpDocx = path.join(os.tmpdir(), `laporan_${Date.now()}.docx`)
     const tmpPdf  = tmpDocx.replace('.docx', '.pdf')
     try {

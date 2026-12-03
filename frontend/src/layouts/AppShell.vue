@@ -1,5 +1,6 @@
 <script setup>
-import { ref, reactive, onMounted, onUnmounted } from 'vue'
+import { ref, reactive, onMounted, onUnmounted, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { useTheme } from '../composables/useTheme'
 import { useToast } from '../composables/useToast'
 import Sidebar from '../components/shell/Sidebar.vue'
@@ -12,6 +13,18 @@ const toast = useToast()
 const collapsed = ref(false)
 const mobileMenuOpen = ref(false)
 const expandedGroups = reactive({})
+const route = useRoute()
+
+function revealActive(items, path) {
+    return items.some(item => {
+        if (!item.children) return item.to === path
+        if (!revealActive(item.children, path)) return false
+        expandedGroups[item.id] = true
+        return true
+    })
+}
+
+watch(() => route.path, path => revealActive(SIDEBAR_ITEMS, path), { immediate: true })
 
 let mq = null
 function onMqChange(e) {
