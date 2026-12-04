@@ -466,7 +466,7 @@ onBeforeUnmount(() => {
     <section class="sync-monitor" aria-labelledby="sync-heading">
         <header class="sync-heading">
             <div>
-                <h1 id="sync-heading">Monitor Sinkron</h1>
+                <h1 id="sync-heading">Monitoring Sinkron</h1>
                 <p>
                     Sinkronisasi MA → PT-Kepri → Web SIPP → MIS Badilum (WIB).
                     <template v-if="schedule?.enabled">

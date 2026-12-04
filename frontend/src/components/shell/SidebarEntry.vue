@@ -36,6 +36,13 @@ const active = computed(() => containsRoute(props.item, props.activePath))
                 @toggle-group="emit('toggle-group', $event)" @navigate="emit('navigate')" />
         </div>
     </div>
+    <button v-else-if="item.disabled" type="button" disabled class="ns-nav-item ns-nav-disabled" :class="{ 'ns-nav-nested': nested }">
+        <span class="ns-nav-icon" aria-hidden="true"><Icon :name="item.icon" :size="nested ? 16 : 18" /></span>
+        <span class="ns-nav-label">
+            {{ item.label }}
+            <small>Belum aktif</small>
+        </span>
+    </button>
     <RouterLink v-else :to="item.to" class="ns-nav-item" :class="{ 'is-active': active, 'ns-nav-nested': nested }"
         :aria-label="item.label" @click="emit('navigate')">
         <span class="ns-nav-icon" aria-hidden="true"><Icon :name="item.icon" :size="nested ? 16 : 18" /></span>
@@ -47,4 +54,8 @@ const active = computed(() => containsRoute(props.item, props.activePath))
 .ns-nav-branch .ns-nav-label { white-space: normal; }
 .ns-nav-nested { min-height: 36px; padding-block: 7px; font-size: 13px; }
 .ns-nav-children { margin-inline-start: 8px; }
+.ns-nav-disabled, .ns-nav-disabled:hover { background: transparent; color: var(--text-2); cursor: default; }
+.ns-nav-disabled .ns-nav-icon { color: inherit; }
+.ns-nav-disabled .ns-nav-label { display: grid; white-space: normal; }
+.ns-nav-disabled small { font-size: .75rem; font-weight: 400; }
 </style>

@@ -42,7 +42,7 @@ Hasil sinkron disimpan atomik di database lokal. Jika sumber tidak terjangkau, c
 
 ### Monitoring EIS
 
-Menu **Monitoring EIS** menampilkan penilaian resmi [EIS Badilum PN v3](https://evaluasi.badilum.mahkamahagung.go.id/evaluasi3) untuk PN Natuna, PT Kepulauan Riau, seluruh kategori dan kelas. Satu periode selalu satu bulan, default bulan berjalan (WIB). Backend membaca data publik Badilum tanpa Chromium, satu kali percobaan otomatis per hari untuk bulan berjalan. Tombol **Muat Ulang** juga bisa mengambil periode lampau. Jika pengambilan gagal, snapshot terakhir periode yang sama tetap tersedia.
+Di sidebar **Monitoring**, pilih **Monitoring EIS** untuk membuka penilaian resmi [EIS Badilum PN v3](https://evaluasi.badilum.mahkamahagung.go.id/evaluasi3) untuk PN Natuna, PT Kepulauan Riau, seluruh kategori dan kelas. Satu periode selalu satu bulan, default bulan berjalan (WIB). Backend membaca data publik Badilum tanpa Chromium, satu kali percobaan otomatis per hari untuk bulan berjalan. Tombol **Muat Ulang** juga bisa mengambil periode lampau. Jika pengambilan gagal, snapshot terakhir periode yang sama tetap tersedia.
 
 Di tab **Kinerja**, **Kepatuhan**, **Kelengkapan**, dan **Kesesuaian**, klik angka **Tidak** untuk melihat pemeriksaan cache SIPP lokal dan membuka detail perkara. Tab **Konversi** menampilkan nilai resmi. Temuan lokal bukan daftar perkara resmi EIS; indikator tanpa data pendukung yang cukup ditandai belum dapat diperiksa, bukan nol. Modul EIS hanya membaca situs resmi untuk angka agregat dan tidak mengirim data perkara lokal ke situs tersebut. Sinkronisasi database SIPP melalui SSH tetap terpisah.
 
@@ -58,9 +58,9 @@ Filter **Ada ‘Tidak’** menampilkan indikator yang mempunyai angka ketidakses
 
 **Verifikasi Dokumen Elektronik E-Litigasi** hanya menampilkan angka resmi. Badilum tidak menampilkan rincian entri pada indikator itu; hitungan bundel SIPP berdasarkan tanggal input tidak mereproduksi jumlah EIS Januari–Oktober 2026. Bundel tidak memuat tanggal verifikasi dan tidak ditampilkan sebagai daftar yang dinilai.
 
-### Monitor Sinkron
+### Monitoring Sinkron
 
-Menu **Monitor Sinkron** menampilkan 30 pelaksanaan terbaru untuk MA, PT-Kepri, Web SIPP, dan MIS Badilum. Jam mulai dan selesai ditampilkan dalam WIB. Rincian MIS mencatat jumlah Badilum sebelum dan sesudah; rincian SJA menampilkan jumlah dan operasi sebagaimana dicatat di log, tanpa menebak jumlah akhir. **Muat ulang** hanya membaca laporan, tidak menjalankan sinkron.
+Pilih **Monitoring → Monitoring Sinkron** untuk melihat 30 pelaksanaan terbaru untuk MA, PT-Kepri, Web SIPP, dan MIS Badilum. Jam mulai dan selesai ditampilkan dalam WIB. Rincian MIS mencatat jumlah Badilum sebelum dan sesudah; rincian SJA menampilkan jumlah dan operasi sebagaimana dicatat di log, tanpa menebak jumlah akhir. **Muat ulang** hanya membaca laporan, tidak menjalankan sinkron.
 
 Di PC Windows yang menjalankan NatunaSakti lewat `Jalankan-NatunaSakti.cmd`, pilih **Jalankan semua** untuk urutan MA → PT-Kepri → Web SIPP → MIS atau pilih tujuan lalu tekan **Jalankan [tujuan]**. Keduanya meminta konfirmasi. MIS tidak melakukan reset pada pelaksanaan lokal ini. Jangan jalankan batch yang sama dari luar NatunaSakti secara bersamaan. Jika aplikasi ditutup paksa saat sinkron, periksa proses dan laporan terakhir sebelum petugas melepas `manual-sync-private/run.lock`.
 
@@ -167,7 +167,7 @@ Di Windows, backend membutuhkan Python 3 dan kredensial SSH/DB khusus yang sudah
    sudo sh /opt/natunasakti/app/deploy/update-centos.sh
    ```
    Perintah itu menarik branch `main` (`git pull --ff-only`), menginstal dependensi, mem-build frontend `--base=/natunasakti/`, menguji `better-sqlite3`, lalu me-restart `natunasakti.service`. Jika `deploy/natunasakti.service` atau `deploy/natunasakti-lan.conf` berubah, salin ulang unit/config tersebut sesuai [HANDOFF.md](HANDOFF.md).
-4. **Lokasi penyimpanan di server:** data fisik `/opt/natunasakti`, `/opt/sipp-auto-sinkron`, dan `/opt/cctvntx` berada di partisi `/home` (`/home/opt/*`) dan di-bind-mount ke `/opt/*` via `/etc/fstab` (`x-systemd.requires-mounts-for=/home`). Cache SQLite dan kredensial DB ada di `/opt/natunasakti/state` di luar checkout Git. Produksi memakai akun baca `natunasakti_ro`, sinkron cache SIPP otomatis per jam dimatikan (`NATUNASAKTI_BACKGROUND=0`), dan ekspor PDF di Linux memakai LibreOffice. Jadwal sinkron keluar ada di bagian [Monitor Sinkron](#monitor-sinkron).
+4. **Lokasi penyimpanan di server:** data fisik `/opt/natunasakti`, `/opt/sipp-auto-sinkron`, dan `/opt/cctvntx` berada di partisi `/home` (`/home/opt/*`) dan di-bind-mount ke `/opt/*` via `/etc/fstab` (`x-systemd.requires-mounts-for=/home`). Cache SQLite dan kredensial DB ada di `/opt/natunasakti/state` di luar checkout Git. Produksi memakai akun baca `natunasakti_ro`, sinkron cache SIPP otomatis per jam dimatikan (`NATUNASAKTI_BACKGROUND=0`), dan ekspor PDF di Linux memakai LibreOffice. Jadwal sinkron keluar ada di bagian [Monitoring Sinkron](#monitoring-sinkron).
 5. **Deploy dari nol di server baru:** ikuti langkah lengkap di [HANDOFF.md](HANDOFF.md#7-deploy-dari-nol-di-server-centos-7-baru).
 
 ## Data yang Disimpan

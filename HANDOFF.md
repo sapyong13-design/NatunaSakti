@@ -103,7 +103,7 @@ flowchart LR
 ### C. Dari PC Dev Windows (Lokal)
 
 1. Jalankan **`Jalankan-NatunaSakti.cmd`** (membuka `http://127.0.0.1:5173`).
-2. Di PC ini, menu **Monitor Sinkron** membaca `D:\Sinkron` dan `Documents\mis-auto-sinkron` sehingga memiliki tombol **Jalankan sinkron** manual (MIS tetap mode `--no-reset`).
+2. Di PC ini, menu **Monitoring → Monitoring Sinkron** membaca `D:\Sinkron` dan `Documents\mis-auto-sinkron` sehingga memiliki tombol **Jalankan sinkron** manual (MIS tetap mode `--no-reset`).
 3. Detail akses SSH/DB DPAPI PC Windows ada di [docs/SIPP_SYNC.md](docs/SIPP_SYNC.md).
 
 ---
@@ -183,7 +183,7 @@ sudo systemctl reload httpd
   # Jalankan sinkron sungguhan ke MA, PT-Kepri, Web, lalu MIS (tanpa reset MIS):
   sudo bash /opt/natunasakti/app/deploy/sync-nightly/centos-run.sh --no-reset
   ```
-- **Jadwal otomatis (00.00, 01.00, 02.00, 04.00, 06.00, 10.00, dan 22.00 WIB) dan tombol web manual:** aktif melalui `/etc/cron.d/sipp-auto-sinkron` dan `natunasakti-sync-runner.service`. Keduanya menjalankan `--no-reset` dengan kunci bersama `/opt/sipp-auto-sinkron/run.lock`. Jadwal dilewati jika sinkron sebelumnya masih aktif. Hasil dan detail per tujuan tersedia di **Monitor Sinkron**.
+- **Jadwal otomatis (00.00, 01.00, 02.00, 04.00, 06.00, 10.00, dan 22.00 WIB) dan tombol web manual:** aktif melalui `/etc/cron.d/sipp-auto-sinkron` dan `natunasakti-sync-runner.service`. Keduanya menjalankan `--no-reset` dengan kunci bersama `/opt/sipp-auto-sinkron/run.lock`. Jadwal dilewati jika sinkron sebelumnya masih aktif. Hasil dan detail per tujuan tersedia di **Monitoring → Monitoring Sinkron**.
 
 ---
 

@@ -6,16 +6,14 @@ export const SIDEBAR_ITEMS = [
         to: '/data'
     },
     {
-        id: 'monitoring-eis',
-        label: 'Monitoring EIS',
-        icon: 'fileCheck',
-        to: '/monitoring-eis'
-    },
-    {
-        id: 'monitor-sinkron',
-        label: 'Monitor Sinkron',
-        icon: 'clock',
-        to: '/monitor-sinkron'
+        id: 'monitoring',
+        label: 'Monitoring',
+        icon: 'activity',
+        children: [
+            { id: 'monitoring-eis', label: 'Monitoring EIS', icon: 'fileCheck', to: '/monitoring-eis' },
+            { id: 'monitoring-mis', label: 'Monitoring MIS', icon: 'table', disabled: true },
+            { id: 'monitor-sinkron', label: 'Monitoring Sinkron', icon: 'clock', to: '/monitor-sinkron' }
+        ]
     },
     {
         id: 'laporan-kepaniteraan',
