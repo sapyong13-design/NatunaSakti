@@ -68,7 +68,7 @@ Job sinkron Windows menggunakan konfigurasi di folder masing-masing dalam `D:\Si
 
 **Terakhir dijalankan** menunjukkan upaya terbaru, sedangkan **Terakhir sukses** dicatat per tujuan dari riwayat yang tersedia. Pilih tujuan di **Perlu diperiksa** untuk membuka error, lalu **Detail log** untuk membaca atau menyalin pesannya. Console mendukung pencarian tabel dan filter **Gagal**, **Selisih jumlah**, serta **Berubah**. Saat runner aktif, monitor menunjukkan umur output terakhir dan durasi langkah yang tercatat; koneksi monitor yang putus tidak berarti job berhenti. Membuka ulang halaman tidak memulai pengiriman baru.
 
-Di CentOS, folder sinkron operasional dan salinan XML berada di `/opt/sipp-auto-sinkron/jobs/` (fisik di `/home/opt/sipp-auto-sinkron/jobs/`), di luar Git. Jadwal otomatis berjalan pukul **12.00 dan 22.00 WIB** tanpa reset MIS (`--no-reset`). Sinkron manual dari monitor memakai kunci yang sama dengan jadwal otomatis. Gunakan WinSCP/SFTP untuk memperbarui `job.xml` / `delegasi.xml`.
+Di CentOS, folder sinkron operasional dan salinan XML berada di `/opt/sipp-auto-sinkron/jobs/` (fisik di `/home/opt/sipp-auto-sinkron/jobs/`), di luar Git. Jadwal otomatis berjalan setiap hari pukul **00.00, 01.00, 02.00, 04.00, 06.00, 10.00, dan 22.00 WIB** tanpa reset MIS (`--no-reset`). Sinkron manual dari monitor memakai kunci yang sama; slot terjadwal dilewati jika sinkron sebelumnya masih aktif. Gunakan WinSCP/SFTP untuk memperbarui `job.xml` atau `delegasi.xml`.
 
 ### Laporan Bulanan
 
@@ -167,7 +167,7 @@ Di Windows, backend membutuhkan Python 3 dan kredensial SSH/DB khusus yang sudah
    sudo sh /opt/natunasakti/app/deploy/update-centos.sh
    ```
    Perintah itu menarik branch `main` (`git pull --ff-only`), menginstal dependensi, mem-build frontend `--base=/natunasakti/`, menguji `better-sqlite3`, lalu me-restart `natunasakti.service`. Jika `deploy/natunasakti.service` atau `deploy/natunasakti-lan.conf` berubah, salin ulang unit/config tersebut sesuai [HANDOFF.md](HANDOFF.md).
-4. **Lokasi penyimpanan di server:** data fisik `/opt/natunasakti`, `/opt/sipp-auto-sinkron`, dan `/opt/cctvntx` berada di partisi `/home` (`/home/opt/*`) dan di-bind-mount ke `/opt/*` via `/etc/fstab` (`x-systemd.requires-mounts-for=/home`). Cache SQLite dan kredensial DB ada di `/opt/natunasakti/state` di luar checkout Git. Produksi memakai akun baca `natunasakti_ro`, sinkron cache SIPP otomatis per jam dimatikan (`NATUNASAKTI_BACKGROUND=0`), jadwal sinkron keluar MA/PT-Kepri/Web/MIS berjalan pukul **12.00 & 22.00 WIB** (`--no-reset`), dan ekspor PDF di Linux memakai LibreOffice.
+4. **Lokasi penyimpanan di server:** data fisik `/opt/natunasakti`, `/opt/sipp-auto-sinkron`, dan `/opt/cctvntx` berada di partisi `/home` (`/home/opt/*`) dan di-bind-mount ke `/opt/*` via `/etc/fstab` (`x-systemd.requires-mounts-for=/home`). Cache SQLite dan kredensial DB ada di `/opt/natunasakti/state` di luar checkout Git. Produksi memakai akun baca `natunasakti_ro`, sinkron cache SIPP otomatis per jam dimatikan (`NATUNASAKTI_BACKGROUND=0`), dan ekspor PDF di Linux memakai LibreOffice. Jadwal sinkron keluar ada di bagian [Monitor Sinkron](#monitor-sinkron).
 5. **Deploy dari nol di server baru:** ikuti langkah lengkap di [HANDOFF.md](HANDOFF.md#7-deploy-dari-nol-di-server-centos-7-baru).
 
 ## Data yang Disimpan

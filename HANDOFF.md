@@ -10,7 +10,7 @@ Panduan operasional, arsitektur, tata letak server, prosedur update, dan deploy 
 |---|---|---|---|
 | **Lokal (Dev PC)** | `C:\Users\faris\projects\NatunaSakti` | `http://127.0.0.1:5173/` (`Jalankan-NatunaSakti.cmd`) | Edit kode, uji UI/API/unit test, jalankan sinkron manual dari `D:\Sinkron` & `mis-auto-sinkron`. |
 | **GitHub** | `https://github.com/sapyong13-design/NatunaSakti.git` (`main`) | Git CLI + Credential Manager | Sumber kode rilis. **Tidak** berisi database SQLite, sertifikat, kunci privat, password, DPAPI, atau XML SJA. |
-| **Produksi (CentOS 7)** | `/opt/natunasakti/app` (fisik di `/home/opt/natunasakti/app`) | Kantor: `https://192.168.1.2/natunasakti/` · Admin PuTTY: `http://127.0.0.1:3017/natunasakti/` | Melayani kantor di subnet `192.168.1.0/24` & `192.168.3.0/24`; sinkron otomatis 12.00 & 22.00 WIB + tombol manual terkonfirmasi. |
+| **Produksi (CentOS 7)** | `/opt/natunasakti/app` (fisik di `/home/opt/natunasakti/app`) | Kantor: `https://192.168.1.2/natunasakti/` · Admin PuTTY: `http://127.0.0.1:3017/natunasakti/` | Melayani kantor di subnet `192.168.1.0/24` & `192.168.3.0/24`; sinkron terjadwal dan manual. |
 
 **Aplikasi lama tetap utuh:** SIPP (`/var/www/html/SIPP32`, HTTP `:80`), MIS (`/var/www/html/mis`), MariaDB (`sipp32`), `/opt/php-5.6-patched`, dan `/opt/rh` tidak diubah.
 
@@ -66,9 +66,9 @@ flowchart LR
 | Cache SQLite & kredensial DB | `/opt/natunasakti/state/` | `akurasi.db` dan `sipp-db.json` (milik `natunasakti:natunasakti`, mode `0600`). |
 | Runtime privat NatunaSakti | `/opt/natunasakti/runtime/` | `node` (v22.23.5 glibc-217), `python` (3.12.16 + `paramiko`, `PyMySQL`), `git` (1.8.3.1), `zig` (0.13.0) + wrapper `compiler/{cc,c++}`, `apache/mod_ssl.so`. |
 | Unit systemd | `/etc/systemd/system/natunasakti.service` | Salinan dari `deploy/natunasakti.service`; port `3017`, `NATUNASAKTI_SERVE_UI=1`, `NATUNASAKTI_BASE_PATH=/natunasakti`, `NATUNASAKTI_BACKGROUND=0`. |
-| Drop-in monitor & jadwal | `/etc/systemd/system/natunasakti.service.d/sync-reports.conf` | Salinan dari `deploy/sync-nightly/sync-reports.conf` (`SIPP_SYNC_REPORTS`, `SIPP_SYNC_TRIGGER_SOCKET`, `SIPP_SYNC_SCHEDULE=12:00,22:00`). |
+| Drop-in monitor & jadwal | `/etc/systemd/system/natunasakti.service.d/sync-reports.conf` | Salinan dari `deploy/sync-nightly/sync-reports.conf` (`SIPP_SYNC_REPORTS`, `SIPP_SYNC_TRIGGER_SOCKET`, `SIPP_SYNC_SCHEDULE`). |
 | Daemon trigger manual sinkron | `/etc/systemd/system/natunasakti-sync-runner.service` | Salinan dari `deploy/natunasakti-sync-runner.service`; menyediakan Unix socket `/run/natunasakti-sync/trigger.sock` (`0660 root:natunasakti`) untuk menjalankan `centos-run.sh --no-reset` saat tombol web ditekan. |
-| Cron sinkron harian | `/etc/cron.d/sipp-auto-sinkron` | Salinan dari `deploy/sync-nightly/cron.sipp-auto-sinkron`; menjalankan sinkron `--no-reset` pukul `12:00` dan `22:00` WIB memakai lock `flock`. |
+| Cron sinkron harian | `/etc/cron.d/sipp-auto-sinkron` | Salinan dari `deploy/sync-nightly/cron.sipp-auto-sinkron`; menjalankan semua tujuan dengan `--no-reset` dan kunci `flock`. |
 | Apache HTTPS LAN | `/etc/httpd/conf.d/natunasakti-lan.conf` | Salinan dari `deploy/natunasakti-lan.conf`. |
 | Sertifikat internal | `/etc/httpd/natunasakti/` | `ca.crt` (CA publik), `server.crt` (SAN `IP:192.168.1.2`), `server.key` (`0600` root/apache). |
 | Runner sinkron | `/opt/sipp-auto-sinkron/` | `jobs/`, `mis/`, `config/`, `reports/`, `private/`, `wine-prefix/`, `runtime/debian` (Debian Bookworm i386 + `wine-8.0` + `xvfb`). |
@@ -143,6 +143,9 @@ sudo install -m 0644 /opt/natunasakti/app/deploy/sync-nightly/sync-reports.conf 
 sudo systemctl daemon-reload
 sudo systemctl restart natunasakti-sync-runner.service natunasakti.service
 
+# Jika jadwal cron berubah, pasang juga file jadwalnya:
+sudo install -m 0644 /opt/natunasakti/app/deploy/sync-nightly/cron.sipp-auto-sinkron /etc/cron.d/sipp-auto-sinkron
+
 # Jika deploy/natunasakti-lan.conf berubah:
 sudo install -m 0644 /opt/natunasakti/app/deploy/natunasakti-lan.conf /etc/httpd/conf.d/natunasakti-lan.conf
 sudo /usr/sbin/httpd -t
@@ -179,7 +182,7 @@ sudo systemctl reload httpd
   # Jalankan sinkron sungguhan ke MA, PT-Kepri, Web, lalu MIS (tanpa reset MIS):
   sudo bash /opt/natunasakti/app/deploy/sync-nightly/centos-run.sh --no-reset
   ```
-- **Jadwal otomatis (12.00 & 22.00 WIB) dan tombol web manual:** aktif melalui `/etc/cron.d/sipp-auto-sinkron` dan `natunasakti-sync-runner.service`. Keduanya menjalankan `--no-reset` dengan kunci bersama `/opt/sipp-auto-sinkron/run.lock` agar jadwal dan klik manual tidak pernah bertabrakan. Ringkasan **Terakhir disinkronkan**, filter baris **Bermasalah / Berubah**, dan console berwarna tampil di menu **Monitor Sinkron**.
+- **Jadwal otomatis (00.00, 01.00, 02.00, 04.00, 06.00, 10.00, dan 22.00 WIB) dan tombol web manual:** aktif melalui `/etc/cron.d/sipp-auto-sinkron` dan `natunasakti-sync-runner.service`. Keduanya menjalankan `--no-reset` dengan kunci bersama `/opt/sipp-auto-sinkron/run.lock`. Jadwal dilewati jika sinkron sebelumnya masih aktif. Hasil dan detail per tujuan tersedia di **Monitor Sinkron**.
 
 ---
 
