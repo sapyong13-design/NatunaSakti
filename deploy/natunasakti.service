@@ -14,6 +14,7 @@ Environment=NATUNASAKTI_SERVE_UI=1
 Environment=NATUNASAKTI_BASE_PATH=/natunasakti
 Environment=NATUNASAKTI_PUBLIC_ORIGIN=https://192.168.1.2
 Environment=NATUNASAKTI_BACKGROUND=0
+Environment=NATUNASAKTI_EIS_BACKGROUND=1
 Environment=NATUNASAKTI_DATA_DIR=/opt/natunasakti/state
 Environment=NATUNASAKTI_DB_CONFIG=/opt/natunasakti/state/sipp-db.json
 ExecStart=/opt/natunasakti/runtime/node/bin/node server.js

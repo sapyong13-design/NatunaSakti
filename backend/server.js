@@ -52,6 +52,7 @@ const PORT = Number(process.env.NATUNASAKTI_PORT || 3000);
 const frontendDir = process.env.NATUNASAKTI_SERVE_UI === '1' ? path.resolve(__dirname, '../frontend/dist') : null;
 const basePath = frontendDir ? (process.env.NATUNASAKTI_BASE_PATH || '') : '';
 const backgroundEnabled = process.env.NATUNASAKTI_BACKGROUND !== '0';
+const eisBackgroundEnabled = (process.env.NATUNASAKTI_EIS_BACKGROUND ?? process.env.NATUNASAKTI_BACKGROUND) !== '0';
 
 // Only the local Vite app and local CLI clients may access this API.
 const allowedOrigins = new Set(['http://127.0.0.1:5173', 'http://localhost:5173']);
@@ -1364,11 +1365,11 @@ function refreshMonthlyEis() {
         console.error('[EIS] Daily refresh error:', error.name);
     });
 }
-if (backgroundEnabled) cron.schedule('0 * * * *', refreshMonthlyEis, { timezone: 'Asia/Jakarta' });
+if (eisBackgroundEnabled) cron.schedule('0 * * * *', refreshMonthlyEis, { timezone: 'Asia/Jakarta' });
 
 // Start server
 app.listen(PORT, '127.0.0.1', () => {
     console.log(`Server running on http://127.0.0.1:${PORT}`);
     console.log(`Database: ${dbPath}`);
-    if (backgroundEnabled) refreshMonthlyEis();
+    if (eisBackgroundEnabled) refreshMonthlyEis();
 });

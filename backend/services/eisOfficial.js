@@ -1,113 +1,118 @@
+const { load } = require('cheerio');
 const { currentEisDay, parseEisPeriod } = require('../lib/eisPeriod');
 
-const HOST = 'evaluasi.badilum.mahkamahagung.go.id';
-const ORIGIN = `https://${HOST}`;
-const DATATABLES_HOST = 'cdn.datatables.net';
+const ORIGIN = 'https://evaluasi.badilum.mahkamahagung.go.id';
 const PAGE = '/evaluasi3';
 const TAB_IDS = ['kinerja', 'kepatuhan', 'kelengkapan', 'kesesuaian', 'konversi'];
 const COURT_NAMES = ['PN Natuna', 'Pengadilan Negeri Natuna'];
 const MONTHS = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
-const PUBLIC_POSTS = new Set([
-    '/evaluasipn', '/HalamanUtamaBaru/juara', '/HalamanUtamaBaru/modal',
-    ...TAB_IDS.map((_, i) => `/HalamanUtamaBaru/detiltab${i + 1}`)
-]);
-const DATATABLES_ASSETS = new Map([
-    ['/1.10.20/js/jquery.dataTables.min.js', 'script'],
-    ['/1.10.20/js/dataTables.bootstrap4.min.js', 'script'],
-    ['/1.10.20/css/dataTables.bootstrap4.min.css', 'stylesheet']
-]);
+const CSRF = 'csrf_cookie_EvaluasiImplementasiSIPP';
+const MODAL_FIELDS = ['pn_id', 'tahun_awal', 'tahun_akhir', 'bulan_awal', 'bulan_akhir'];
+const MAX_RESPONSE_BYTES = 1024 * 1024;
 const SCORE = /^-?\d+(?:[.,]\d+)?\s*%?$/;
 const NO_DATA = /^(?:tidak ada data(?: yang tersedia)?|data (?:tidak tersedia|belum tersedia|belum dipublikasikan)|no data available in table)\.?$/i;
 
 class SourceUnavailable extends Error {}
 
-function allowedRequest(page, request) {
-    const url = new URL(request.url());
-    if (url.username || url.password || request.frame() !== page.mainFrame()) return false;
-    const { origin, pathname } = url;
-    const method = request.method();
-    const type = request.resourceType();
-    if (origin === ORIGIN) {
-        if (type === 'document') return method === 'GET' && pathname === PAGE;
-        if (type === 'xhr') return method === 'POST' && PUBLIC_POSTS.has(pathname);
-        return method === 'GET' && ['script', 'stylesheet', 'image', 'font'].includes(type) &&
-            (pathname.startsWith('/assets_pn/') || pathname.startsWith('/assets/plugins/'));
-    }
-    return origin === `https://${DATATABLES_HOST}` && method === 'GET' && DATATABLES_ASSETS.get(pathname) === type;
-}
+const clean = value => String(value ?? '').replace(/\s+/g, ' ').trim();
 
-// Read the public DataTables draw state instead of assuming a visible court link belongs to
-// the new filters. The initial draw and a filter search can both contain the exact same court.
-function completedDraw(filters, previous) {
-    const table = document.querySelector('#TabelData');
-    if (!table || !window.jQuery?.fn?.dataTable?.isDataTable(table)) return false;
-    const api = window.jQuery(table).DataTable();
-    const settings = api.settings()[0];
-    const json = api.ajax.json();
-    const data = api.ajax.params();
-    const button = document.querySelector('.btn-modern-search');
-    if (settings === previous || !button || button.disabled || !json || json.error || json.sError ||
-        !Array.isArray(json.data) || Number(json.draw) !== settings.iDraw ||
-        json.recordsFiltered == null || Number(json.recordsFiltered) !== json.data.length) return false;
-    if (filters && (!data || !Object.entries(filters).every(([name, value]) =>
-        data[name] === value && document.getElementById(name)?.value === value))) return false;
-    const rendered = [...(table.tBodies[0]?.rows ?? [])].filter(row => !row.querySelector('td.dataTables_empty'));
-    return rendered.length === json.data.length;
-}
-
-function clickCourt(names) {
-    const clean = text => text.replace(/\s+/g, ' ').trim();
-    const table = document.querySelector('#TabelData');
-    const courtColumn = [...(table?.tHead?.rows[0]?.cells ?? [])].findIndex(cell => clean(cell.textContent).toUpperCase() === 'PENGADILAN');
-    if (courtColumn === -1) return 'ambiguous';
-    const rows = [...(table.tBodies[0]?.rows ?? [])];
-    const cells = rows.map(row => row.cells[courtColumn]).filter(Boolean);
-    if (cells.length !== rows.length && !rows.every(row => row.querySelector('td.dataTables_empty'))) return 'ambiguous';
-    const exact = cells.filter(cell => names.includes(clean(cell.textContent)) ||
-        [...cell.querySelectorAll('a')].some(a => names.includes(clean(a.title))));
-    const links = exact.flatMap(cell => [...cell.querySelectorAll('a')].filter(a =>
-        names.includes(clean(a.textContent)) || names.includes(clean(a.title))));
-    if (exact.length === 0) return 'absent';
-    if (exact.length !== 1 || links.length !== 1) return 'ambiguous';
-    links[0].click();
-    return 'clicked';
-}
-
-function modalData() {
-    const modal = document.querySelector('#ModalDetil.show');
-    const bodies = [1, 2, 3, 4, 5].map(i => modal?.querySelector(`#tabel_detil_evaluasi_tab${i}`));
-    if (!modal || !bodies.every(body => body?.rows.length)) return false;
-    const clean = text => text.replace(/\s+/g, ' ').trim();
-    const cell = c => ({ text: clean(c.textContent), cols: c.colSpan, rows: c.rowSpan });
-    return {
-        title: clean(modal.querySelector('#judul_nama_pengadilan')?.textContent ?? ''),
-        period: clean(modal.querySelector('#judul_periode')?.textContent ?? ''),
-        tables: bodies.map(body => ({
-            heading: [...(body.parentElement.tHead?.rows[0]?.cells ?? [])].map(c => cell(c).text),
-            rows: [...body.rows].map(row => [...row.cells].map((c, column) => {
-                const shape = cell(c);
-                if (column === 1) {
-                    const label = c.querySelector('b, strong');
-                    shape.label = label ? clean(label.textContent) : '';
-                    // The official description uses BRs to label grouped sub-indicators a., b., etc.
-                    const lines = [''];
-                    function collect(node) {
-                        if (node === label) return;
-                        if (node.nodeType === Node.TEXT_NODE) lines[lines.length - 1] += node.textContent;
-                        else if (node.nodeName === 'BR') lines.push('');
-                        else if (!['SCRIPT', 'STYLE'].includes(node.nodeName)) node.childNodes.forEach(collect);
-                    }
-                    collect(c);
-                    shape.description = lines.map(clean).filter(Boolean);
-                }
-                if (column === 2) {
-                    shape.details = [...c.querySelectorAll('table')].map(table =>
-                        [...table.rows].map(detail => [...detail.cells].map(cell)));
-                }
-                return shape;
-            }))
-        }))
+function publicSession(fetcher) {
+    const cookies = new Map();
+    const signal = AbortSignal.timeout(25000);
+    return async function request(endpoint, fields) {
+        const options = { redirect: 'error', signal };
+        if (fields) {
+            const token = cookies.get(CSRF);
+            requireSource(token, 'Sesi publik EIS resmi tidak tersedia.');
+            options.method = 'POST';
+            options.headers = {
+                origin: ORIGIN, referer: ORIGIN + PAGE, 'x-requested-with': 'XMLHttpRequest',
+                cookie: Array.from(cookies, ([name, value]) => `${name}=${value}`).join('; ')
+            };
+            try {
+                options.body = new URLSearchParams({ ...fields, token: decodeURIComponent(token) });
+            } catch {
+                throw new SourceUnavailable('Sesi publik EIS resmi tidak valid.');
+            }
+        }
+        try {
+            const response = await fetcher(ORIGIN + endpoint, options);
+            if (!response.ok) {
+                await response.body?.cancel();
+                throw new SourceUnavailable(`Situs EIS resmi merespons HTTP ${response.status}.`);
+            }
+            for (const header of response.headers.getSetCookie()) {
+                const match = /^([^=]+)=([^;]*)/.exec(header);
+                if (!match || (match[1] !== CSRF && match[1] !== 'session_id')) continue;
+                if (match[2]) cookies.set(match[1], match[2]);
+                else cookies.delete(match[1]);
+            }
+            const decoder = new TextDecoder();
+            let body = '', size = 0;
+            for await (const chunk of response.body) {
+                size += chunk.length;
+                requireSource(size <= MAX_RESPONSE_BYTES, 'Respons EIS resmi melebihi batas ukuran.');
+                body += decoder.decode(chunk, { stream: true });
+            }
+            body += decoder.decode();
+            return fields ? JSON.parse(body) : body;
+        } catch (error) {
+            if (error instanceof SourceUnavailable) throw error;
+            throw new SourceUnavailable('Respons situs EIS resmi tidak dapat dibaca.', { cause: error });
+        }
     };
+}
+
+function courtDetails(list, headings) {
+    requireSource(list && !list.error && !list.sError && Number(list.draw) === 1 &&
+        Array.isArray(list.data) && list.recordsFiltered != null && Number(list.recordsFiltered) === list.data.length);
+    const column = headings.indexOf('PENGADILAN');
+    requireSource(column !== -1 && headings.indexOf('PENGADILAN', column + 1) === -1);
+    const rows = [];
+    for (const row of list.data) {
+        requireSource(Array.isArray(row) && row.length === headings.length && typeof row[column] === 'string');
+        const $ = load(row[column], {}, false);
+        const links = $('a').toArray().filter(link => [$(link).text(), $(link).attr('title')].some(value => COURT_NAMES.includes(clean(value))));
+        if (COURT_NAMES.includes(clean($.root().text())) || links.length) rows.push(links.map(link => $(link).attr('onclick')));
+    }
+    if (!rows.length) return null;
+    requireSource(rows.length === 1 && rows[0].length === 1, 'Tautan detail PN Natuna tidak dapat dikenali.');
+    // Interpret the public page's fixed call as data; never evaluate its JavaScript.
+    const handler = /^\s*BukaModal\(\s*'([\w+/=]+)'\s*,\s*'([\w+/=]+)'\s*,\s*'([\w+/=]+)'\s*,\s*'([\w+/=]+)'\s*,\s*'([\w+/=]+)'\s*,\s*'([\w+/=]+)'\s*\)\s*;?\s*$/;
+    const match = handler.exec(rows[0][0]);
+    requireSource(match, 'Tautan detail PN Natuna tidak dapat dikenali.');
+    return Object.fromEntries([...MODAL_FIELDS, 'nilai'].map((name, i) => [name, match[i + 1]]));
+}
+
+function parseRows(html) {
+    requireSource(typeof html === 'string' && html.trim());
+    const $ = load(`<table><tbody>${html}</tbody></table>`, {}, false);
+    const body = $.root().children('table').children('tbody');
+    requireSource(body.length === 1 && body.children('tr').length > 0);
+    // Row and column spans are checked by the existing snapshot validator.
+    const span = value => /^\d+$/.test(value ?? '') ? Number(value) : 1;
+    const cell = c => ({ text: clean($(c).text()), cols: span($(c).attr('colspan')), rows: span($(c).attr('rowspan')) });
+    return body.children('tr').toArray().map(row => $(row).children('td, th').toArray().map((c, column) => {
+        const shape = cell(c);
+        if (column === 1) {
+            const label = $(c).find('b, strong')[0];
+            shape.label = clean($(label).text());
+            const lines = [''];
+            function collect(node) {
+                if (node === label || ['script', 'style'].includes(node.name)) return;
+                if (node.type === 'text') lines[lines.length - 1] += node.data;
+                else if (node.name === 'br') lines.push('');
+                else node.children?.forEach(collect);
+            }
+            collect(c);
+            shape.description = lines.map(clean).filter(Boolean);
+        }
+        if (column === 2) {
+            shape.details = $(c).find('table').toArray().map(table =>
+                $(table).find('tr').toArray().map(detail => $(detail).children('td, th').toArray().map(cell)));
+        }
+        return shape;
+    }));
 }
 
 function requireSource(condition, message = 'Format tabel EIS resmi berubah atau belum lengkap.') {
@@ -186,72 +191,51 @@ function extractSnapshot(data, year, month) {
     return { status: 'ready', tabs };
 }
 
-async function readOfficialEis(period) {
+async function readOfficialEis(period, fetcher) {
     const { year, month } = parseEisPeriod(period);
-    const puppeteer = require('puppeteer');
-    let browser;
+    const request = publicSession(fetcher);
     try {
-        try {
-            browser = await puppeteer.launch({
-                headless: true,
-                pipe: true,
-                timeout: 15000,
-                args: ['--no-proxy-server', `--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE ${HOST}, EXCLUDE ${DATATABLES_HOST}`]
-            });
-        } catch (error) {
-            throw new SourceUnavailable('Browser untuk membaca EIS resmi tidak dapat dibuka.', { cause: error });
-        }
-        const page = await browser.newPage();
-        page.setDefaultTimeout(15000);
-        await page.setBypassServiceWorker(true);
-        await page.setRequestInterception(true);
-        page.on('request', request => {
-            const action = allowedRequest(page, request) ? request.continue() : request.abort('blockedbyclient');
-            // The browser can close while a request is still being handled.
-            void action.catch(() => {});
-        });
-        const pageUrl = `${ORIGIN}${PAGE}`;
-        let response;
-        try {
-            response = await page.goto(pageUrl, { waitUntil: 'domcontentloaded' });
-        } catch (error) {
-            throw new SourceUnavailable('Situs EIS resmi tidak dapat dihubungi.', { cause: error });
-        }
-        requireSource(response?.ok() && page.url() === pageUrl, 'Halaman publik EIS resmi tidak dapat diakses.');
-        await page.waitForFunction(completedDraw);
-        const previous = await page.evaluateHandle(() => window.jQuery('#TabelData').DataTable().settings()[0]);
-        const mm = String(month).padStart(2, '0');
-        const yy = String(year);
+        const $ = load(await request(PAGE));
+        // A challenge is not a public data response we can read unattended.
+        const siteKeys = $('script:not([src])').toArray().flatMap(script =>
+            [...$(script).text().matchAll(/\bvar\s+site_key\s*=\s*([^;]*);/g)].map(match => match[1].trim()));
+        requireSource(siteKeys.length === 1 && ["''", '""'].includes(siteKeys[0]), 'Akses otomatis ke halaman publik EIS resmi tidak tersedia.');
+        const mm = String(month).padStart(2, '0'), yy = String(year);
         const filters = {
             pengadilan_tinggi: '72', kategori: '-1', kelas: '-1',
             bulan_awal: mm, bulan_akhir: mm, tahun_awal: yy, tahun_akhir: yy
         };
-        const choicesByName = await page.evaluate(names => Object.fromEntries(names.map(name => {
-            const select = document.getElementById(name);
-            return [name, select?.tagName === 'SELECT' ? [...select.options].map(option => option.value) : null];
-        })), Object.keys(filters));
-        requireSource(Object.values(choicesByName).every(choices => choices?.length), 'Kontrol filter EIS resmi tidak lengkap.');
-        if (!choicesByName.tahun_awal.includes(yy) && !choicesByName.tahun_akhir.includes(yy)) return { status: 'unpublished' };
-        for (const [name, value] of Object.entries(filters)) {
-            const choices = await page.select(`#${name}`, value);
-            requireSource(choices.includes(value), 'Pilihan filter yang diperlukan tidak tersedia pada halaman EIS resmi.');
+        const choices = Object.fromEntries(Object.keys(filters).map(name => [name,
+            $(`select#${name} option`).toArray().map(option => $(option).val())]));
+        requireSource(Object.values(choices).every(values => values.length), 'Kontrol filter EIS resmi tidak lengkap.');
+        if (!choices.tahun_awal.includes(yy) && !choices.tahun_akhir.includes(yy)) return { status: 'unpublished' };
+        requireSource(Object.entries(filters).every(([name, value]) => choices[name].includes(value)),
+            'Pilihan filter yang diperlukan tidak tersedia pada halaman EIS resmi.');
+        const formToken = $('input#token_2').val();
+        requireSource(typeof formToken === 'string' && formToken, 'Sesi publik EIS resmi tidak lengkap.');
+        const headings = $('#TabelData > thead > tr').first().children('th').toArray().map(th => clean($(th).text()).toUpperCase());
+        const list = await request('/evaluasipn', { ...filters, draw: '1', start: '0', length: '-1', token_2: formToken, recaptcha_token: '' });
+        const selection = courtDetails(list, headings);
+        if (!selection) return { status: 'unpublished' };
+        const modal = await request('/HalamanUtamaBaru/modal', selection);
+        const date = `${MONTHS[month - 1]} ${year}`;
+        const title = clean(modal?.nama_pengadilan), label = clean(modal?.periode);
+        requireSource(Number(modal?.st) === 1 && COURT_NAMES.includes(title) && label === `Periode ${date} s.d ${date}`,
+            'Judul pengadilan atau bulan pada detail EIS resmi tidak cocok.');
+        const fields = Object.fromEntries(MODAL_FIELDS.map(name => [name, modal[name]]));
+        requireSource(Object.values(fields).every(value => typeof value === 'string' && /^[\w+/=]+$/.test(value)));
+        const tables = [];
+        for (let index = 1; index <= TAB_IDS.length; index++) {
+            const heading = $(`#tabel_detil_evaluasi_tab${index}`).parent('table').children('thead').children('tr').first()
+                .children('th').toArray().map(th => clean($(th).text()));
+            const tab = await request(`/HalamanUtamaBaru/detiltab${index}`, fields);
+            requireSource(Number(tab?.st) === 1, 'Tab EIS resmi tidak tersedia.');
+            tables.push({ heading, rows: parseRows(tab.tabel) });
         }
-        await page.click('.btn-modern-search');
-        await page.waitForFunction(completedDraw, {}, filters, previous);
-        const court = await page.evaluate(clickCourt, COURT_NAMES);
-        if (court === 'absent') return { status: 'unpublished' };
-        requireSource(court === 'clicked', 'Tautan detail PN Natuna tidak dapat dikenali.');
-        const result = await page.waitForFunction(modalData, { timeout: 20000, polling: 'mutation' });
-        requireSource(page.url().split('#', 1)[0] === pageUrl, 'Halaman publik EIS resmi berpindah alamat.');
-        return extractSnapshot(await result.jsonValue(), year, month);
+        return extractSnapshot({ title, period: label, tables }, year, month);
     } catch (error) {
         if (error instanceof SourceUnavailable) return { status: 'unavailable', error: error.message };
-        if (error instanceof puppeteer.TimeoutError || error instanceof puppeteer.TargetCloseError || error instanceof puppeteer.ProtocolError) {
-            return { status: 'unavailable', error: 'Hasil EIS resmi tidak selesai dimuat.' };
-        }
         throw error;
-    } finally {
-        if (browser) await browser.close();
     }
 }
 
@@ -289,7 +273,7 @@ function validateTabs(tabs) {
     });
 }
 
-function createOfficialEis(db, { clock = () => new Date(), reader = readOfficialEis } = {}) {
+function createOfficialEis(db, { clock = () => new Date(), fetcher = fetch, reader = period => readOfficialEis(period, fetcher) } = {}) {
     db.exec(`
         CREATE TABLE IF NOT EXISTS eis_official_monthly (
             period TEXT PRIMARY KEY,

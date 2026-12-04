@@ -66,6 +66,7 @@ flowchart LR
 | Cache SQLite & kredensial DB | `/opt/natunasakti/state/` | `akurasi.db` dan `sipp-db.json` (milik `natunasakti:natunasakti`, mode `0600`). |
 | Runtime privat NatunaSakti | `/opt/natunasakti/runtime/` | `node` (v22.23.5 glibc-217), `python` (3.12.16 + `paramiko`, `PyMySQL`), `git` (1.8.3.1), `zig` (0.13.0) + wrapper `compiler/{cc,c++}`, `apache/mod_ssl.so`. |
 | Unit systemd | `/etc/systemd/system/natunasakti.service` | Salinan dari `deploy/natunasakti.service`; port `3017`, `NATUNASAKTI_SERVE_UI=1`, `NATUNASAKTI_BASE_PATH=/natunasakti`, `NATUNASAKTI_BACKGROUND=0`. |
+| Refresh Monitoring EIS | `NATUNASAKTI_EIS_BACKGROUND=1` | Aktif di unit produksi untuk bulan berjalan tanpa mengaktifkan sinkron cache SIPP. Chromium tidak diperlukan. |
 | Drop-in monitor & jadwal | `/etc/systemd/system/natunasakti.service.d/sync-reports.conf` | Salinan dari `deploy/sync-nightly/sync-reports.conf` (`SIPP_SYNC_REPORTS`, `SIPP_SYNC_TRIGGER_SOCKET`, `SIPP_SYNC_SCHEDULE`). |
 | Daemon trigger manual sinkron | `/etc/systemd/system/natunasakti-sync-runner.service` | Salinan dari `deploy/natunasakti-sync-runner.service`; menyediakan Unix socket `/run/natunasakti-sync/trigger.sock` (`0660 root:natunasakti`) untuk menjalankan `centos-run.sh --no-reset` saat tombol web ditekan. |
 | Cron sinkron harian | `/etc/cron.d/sipp-auto-sinkron` | Salinan dari `deploy/sync-nightly/cron.sipp-auto-sinkron`; menjalankan semua tujuan dengan `--no-reset` dan kunci `flock`. |

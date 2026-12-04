@@ -42,7 +42,7 @@ Hasil sinkron disimpan atomik di database lokal. Jika sumber tidak terjangkau, c
 
 ### Monitoring EIS
 
-Menu **Monitoring EIS** menampilkan penilaian resmi [EIS Badilum PN v3](https://evaluasi.badilum.mahkamahagung.go.id/evaluasi3) untuk PN Natuna, PT Kepulauan Riau, seluruh kategori dan kelas. Satu periode selalu satu bulan, default bulan berjalan (WIB). Backend mengambil data resmi sekali per hari saat berjalan; tombol **Muat Ulang** juga bisa mengambil periode lampau. Jika pengambilan gagal, snapshot terakhir periode yang sama tetap tersedia.
+Menu **Monitoring EIS** menampilkan penilaian resmi [EIS Badilum PN v3](https://evaluasi.badilum.mahkamahagung.go.id/evaluasi3) untuk PN Natuna, PT Kepulauan Riau, seluruh kategori dan kelas. Satu periode selalu satu bulan, default bulan berjalan (WIB). Backend membaca data publik Badilum tanpa Chromium, satu kali percobaan otomatis per hari untuk bulan berjalan. Tombol **Muat Ulang** juga bisa mengambil periode lampau. Jika pengambilan gagal, snapshot terakhir periode yang sama tetap tersedia.
 
 Di tab **Kinerja**, **Kepatuhan**, **Kelengkapan**, dan **Kesesuaian**, klik angka **Tidak** untuk melihat pemeriksaan cache SIPP lokal dan membuka detail perkara. Tab **Konversi** menampilkan nilai resmi. Temuan lokal bukan daftar perkara resmi EIS; indikator tanpa data pendukung yang cukup ditandai belum dapat diperiksa, bukan nol. Modul EIS hanya membaca situs resmi untuk angka agregat dan tidak mengirim data perkara lokal ke situs tersebut. Sinkronisasi database SIPP melalui SSH tetap terpisah.
 
