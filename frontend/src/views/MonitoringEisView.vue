@@ -292,15 +292,24 @@ const evidence = shallowRef(null)
 const localContext = computed(() => result.value?.context)
 const localCompare = computed(() => {
     const context = localContext.value
-    if (context?.kind !== 'compliance' || !selection.value) return null
-    const counts = context.counts ?? {}
-    // Jumlah EIS = perkara yang dinilai; yang belum bisa dinilai dilaporkan terpisah.
-    const local = {
-        jumlah: (counts.matched ?? 0) + (counts.review ?? 0),
-        sesuai: counts.matched ?? 0,
-        tidak: counts.review ?? 0,
-        belum: counts.unknown ?? 0
-    }
+    if (!selection.value || (context?.kind !== 'compliance' && context?.kind !== 'bas')) return null
+    // Jumlah EIS = perkara/BAS yang dinilai; yang belum bisa dinilai dilaporkan terpisah.
+    const local = context.kind === 'bas'
+        ? {
+            jumlah: context.summary.counted ?? 0,
+            sesuai: (context.summary.counted ?? 0) - (context.summary.futureSessions ?? 0),
+            tidak: context.summary.futureSessions ?? 0,
+            belum: context.summary.uploadUnknown ?? 0
+        }
+        : (() => {
+            const counts = context.counts ?? {}
+            return {
+                jumlah: (counts.matched ?? 0) + (counts.review ?? 0),
+                sesuai: counts.matched ?? 0,
+                tidak: counts.review ?? 0,
+                belum: counts.unknown ?? 0
+            }
+        })()
     const official = new Map(selection.value.metrics.map(metric => [metric.label.trim().toLowerCase(), metric.value]))
     const read = key => {
         const value = official.get(key)
@@ -345,12 +354,16 @@ const basComparison = computed(() => {
     const value = counts.get('jumlah')
     const official = value && /^\d+(?:\.\d{3})*$/.test(value) ? Number(value.replaceAll('.', '')) : null
     if (official === null) return null
+    const cohort = context.summary.counted ?? context.summary.registered
     const pdfNote = context.summary.nonPdf
         ? ` Format bukan PDF: ${context.summary.nonPdf} berkas BAS.`
         : context.summary.registered ? ' Format seluruh BAS terdaftar: PDF.' : ''
-    return (official === context.summary.registered
-        ? 'Jumlah sidang ber-BAS di lokal sama dengan Jumlah EIS. Angka Sesuai/Tidak butuh pemeriksaan berkas.'
-        : `Jumlah sidang ber-BAS lokal ${context.summary.registered}, EIS ${official}.`) + pdfNote
+    const sessionNote = context.summary.futureSessions
+        ? ` ${context.summary.futureSessions} BAS diunggah untuk sidang yang belum terlaksana — satu-satunya baris yang membedakan, dan angka Tidak EIS berasal dari situ.`
+        : ''
+    return (official === cohort
+        ? 'Jumlah BAS yang diunggah sampai snapshot EIS sama dengan Jumlah EIS.'
+        : `BAS masuk hitungan lokal ${cohort}, EIS ${official}.`) + pdfNote + sessionNote
 })
 const witnessComparison = computed(() => {
     const cohort = result.value?.context?.cohort
@@ -922,7 +935,7 @@ onBeforeUnmount(() => {
                         :rows="localContext.kind === 'witness' ? localContext.cohort?.rows ?? [] : localContext.rows" />
                     <details class="eis-method">
                         <summary>Cara membaca daftar ini</summary>
-                        <p>{{ result.reason }} Jadwal hari ini dan mendatang tidak masuk kelompok “Perlu dicek”. Tanggal yang sudah lewat juga bukan bukti sidang terlaksana.</p>
+                        <p>{{ result.reason }} Jadwal hari ini dan mendatang tidak masuk kelompok “Perlu dicek” kecuali BAS yang sudah diunggah untuk sidang yang belum terlaksana. Tanggal yang sudah lewat juga bukan bukti sidang terlaksana.</p>
                     </details>
                 </section>
                 <section v-if="localContext?.kind === 'witness'" class="eis-hearing-context" aria-labelledby="eis-witness-title">

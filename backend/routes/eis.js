@@ -99,7 +99,7 @@ module.exports = function createEisRouter(db, official, { misReader = fetchMisSy
         const kind = monthlyAudits.get(label);
         if (kind && index === '0') {
             try {
-                return res.json(await getMonthlySippAudit(db, kind, req.eisPeriod));
+                return res.json(await getMonthlySippAudit(db, kind, req.eisPeriod, { snapshotAt: snapshot?.fetchedAt ?? null }));
             } catch (error) {
                 if (error.code === 'SIPP_AUDIT_READ') {
                     const fallback = getEisFindings(db, req.eisPeriod, label);

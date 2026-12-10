@@ -17,7 +17,7 @@ const groups = computed(() => {
         else if (row.tanggal === today.value) current.push(row)
         else future.push(row)
     }
-    const missing = past.filter(needsReview)
+    const missing = props.rows.filter(needsReview)
     return [
         { id: 'review', label: 'Perlu dicek', rows: missing },
         { id: 'past', label: 'Sudah lewat', rows: past },
@@ -30,10 +30,15 @@ const group = computed(() => groups.value.find(item => item.id === selected.valu
     ?? groups.value.find(item => item.rows.length > 0) ?? groups.value[0])
 
 function needsReview(row) {
-    return props.kind === 'witness' ? !row.recorded : row.uploadState !== 'registered'
+    if (props.kind === 'witness') return !row.recorded && row.tanggal < today.value
+    // BAS untuk sidang yang belum terlaksana tetap masuk hitungan EIS, tetapi dinilai Tidak.
+    return row.futureSession || (row.tanggal < today.value && row.uploadState !== 'registered')
 }
 
 function state(row) {
+    if (props.kind === 'bas' && row.futureSession) {
+        return { label: 'BAS untuk sidang yang belum terlaksana', tone: 'review' }
+    }
     if (!needsReview(row)) {
         if (props.kind === 'bas') {
             if (row.nonPdf) return { label: `BAS bukan PDF (${row.nonPdf})`, tone: 'warn' }

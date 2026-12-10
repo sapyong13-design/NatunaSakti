@@ -32,9 +32,19 @@ function readMonthlyAudit(kind, period) {
     });
 }
 
-async function getMonthlySippAudit(db, kind, period, read = readMonthlyAudit, now = new Date()) {
+// Nama berkas BAS SIPP berakhir dengan epoch unix waktu berkas dibuat, dan SIPP tidak
+// menyimpan kolom unggahan terpisah. Dipakai sebagai waktu unggah: jumlah BAS per bulan
+// dengan aturan ini cocok dengan Jumlah EIS pada 12 bulan 2026.
+function basUploadedAt(docPath) {
+    const match = /(\d{10,11})\.([a-z0-9]{2,5})$/i.exec(docPath);
+    const seconds = match ? Number(match[1]) : NaN;
+    return Number.isFinite(seconds) && seconds >= 1_000_000_000 ? new Date(seconds * 1000).toISOString() : null;
+}
+
+async function getMonthlySippAudit(db, kind, period, { read = readMonthlyAudit, now = new Date(), snapshotAt = null } = {}) {
     const source = await read(kind, period);
     const today = currentEisDay(now);
+    const snapshotDay = snapshotAt ? currentEisDay(new Date(snapshotAt)) : null;
     const local = db.prepare('SELECT id FROM perkara WHERE nomor_perkara = ? AND sipp_synced = 1');
     const caseLink = row => ({ sourceId: row.id, id: local.get(row.nomor_perkara)?.id ?? null, nomorPerkara: row.nomor_perkara });
     const rows = (kind === 'witness' ? source.entries : source).map(row => {
@@ -50,7 +60,13 @@ async function getMonthlySippAudit(db, kind, period, read = readMonthlyAudit, no
         const docExt = extMatch ? `.${extMatch[1].toLowerCase()}` : null;
         const docName = trimmedPath ? path.posix.basename(trimmedPath.replaceAll('\\', '/')) : null;
         const nonPdf = row.upload_state === 'registered' && docExt && docExt !== '.pdf' ? docExt : null;
+        const uploadedAt = basUploadedAt(trimmedPath);
+        // Badilum hanya menghitung BAS yang sudah ada saat snapshot diambil.
+        const countedByEis = uploadedAt && snapshotAt ? uploadedAt <= snapshotAt : null;
         return { ...common, tanggal, agenda: row.agenda, uploadState: row.upload_state, docExt, docName, nonPdf,
+            uploadedAt, countedByEis,
+            // BAS untuk sidang yang belum terlaksana tetap masuk Jumlah EIS, tetapi dinilai Tidak.
+            futureSession: countedByEis === true && snapshotDay !== null && tanggal > snapshotDay,
             scheduleState: tanggal > today ? 'future' : tanggal === today ? 'today' : 'past',
             hasTemplateContent: !!row.has_template_content, hasHearingDetail: !!row.has_hearing_detail,
             hasTemplateQa: !!row.has_template_qa, hasTemplateClosing: !!row.has_template_closing };
@@ -65,7 +81,10 @@ async function getMonthlySippAudit(db, kind, period, read = readMonthlyAudit, no
         nonPdf: rows.filter(row => row.nonPdf).length,
         empty: rows.filter(row => row.uploadState === 'empty').length,
         unknown: rows.filter(row => row.uploadState === 'unknown').length,
-        content: rows.filter(row => row.hasTemplateContent || row.hasHearingDetail || row.hasTemplateQa || row.hasTemplateClosing).length
+        content: rows.filter(row => row.hasTemplateContent || row.hasHearingDetail || row.hasTemplateQa || row.hasTemplateClosing).length,
+        counted: rows.filter(row => row.countedByEis === true).length,
+        futureSessions: rows.filter(row => row.futureSession).length,
+        uploadUnknown: rows.filter(row => row.uploadState === 'registered' && row.countedByEis === null).length
     };
     const hearings = kind === 'witness' ? source.hearings.map(row => ({
         ...caseLink(row), tanggal: row.tanggal_sidang.slice(0, 10), agenda: row.agenda,
@@ -80,7 +99,7 @@ async function getMonthlySippAudit(db, kind, period, read = readMonthlyAudit, no
         status: 'partial', findings: [],
         reason: kind === 'witness'
             ? 'Pembanding lokal memakai jadwal dengan agenda yang menyebut saksi dan memeriksa apakah perkaranya punya catatan saksi bernama. Ini bukan daftar resmi Badilum.'
-            : 'Berdasarkan tanggal sidang. Unggahan tercatat jika SIPP lokal menyimpan rujukan berkas BAS; keberadaan fisik berkas dan penerimaan oleh MIS tidak diperiksa.',
+            : `Berdasarkan tanggal sidang. Unggahan tercatat jika SIPP lokal menyimpan rujukan berkas BAS; keberadaan fisik berkas dan penerimaan oleh MIS tidak diperiksa.${snapshotDay ? ` Jumlah lokal menghitung BAS yang diunggah sampai ${snapshotDay} (waktu snapshot EIS).` : ''}`,
         context: { kind, rows, summary, cohort, checkedAt: new Date().toISOString() }
     };
 }
