@@ -242,8 +242,8 @@ onUnmounted(() => {
 }
 
 .ns-c-org-sub {
-    font-size: 10px;
-    color: var(--text3);
+    font-size: 11px;
+    color: var(--text-2);
     margin-top: 2px;
 }
 </style>

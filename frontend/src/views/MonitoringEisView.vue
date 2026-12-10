@@ -215,7 +215,6 @@ const elementParity = (tabId, label) => computedScore.value?.components.find(ite
 const partParity = (tabId, label, index) => elementParity(tabId, label)?.parts?.[index] ?? null
 const isUnaligned = (tabId, row) => Boolean(elementParity(tabId, row.label) && !elementParity(tabId, row.label).aligned)
 const unalignedCount = computed(() => active.value === 'konversi' ? 0 : rows.value.filter(row => isUnaligned(active.value, row)).length)
-const tabUnaligned = id => computedScore.value?.components.find(item => item.id === id)?.unalignedParts ?? 0
 const siteLevelLabels = new Set([
     'rilis versi sipp',
     'kesesuaian kode satker nomor perkara',
@@ -242,8 +241,12 @@ const firstAuditDetail = (row) => {
 }
 const formatPointsPill = (row) => {
     const el = computedElement(row?.label)
-    if (el && el.denominator > 0) return `${formatScoreNum(el.points)} / ${formatScoreNum(el.denominator)} poin`
-    return `${row?.points || '—'} poin`
+    const loss = lostPointsFor(row?.label)
+    const ratio = el && el.denominator > 0
+        ? `${formatScoreNum(el.points)}/${formatScoreNum(el.denominator)}`
+        : (row?.points ? formatScoreNum(row.points) : '—')
+    // Satu pill: poin hilang di depan, rasio sebagai konteks.
+    return loss > 0 ? `−${formatLoss(loss)} poin · ${ratio}` : ratio
 }
 const visibleRows = computed(() => {
     if (active.value === 'konversi') return rows.value
@@ -267,9 +270,13 @@ const cellNumber = value => {
     return Number.isSafeInteger(number) ? number : null
 }
 function tabPercent(id) {
-    if (id === 'konversi') return computedScore.value?.total != null ? percent(String(computedScore.value.total)) : null
-    const component = computedScore.value?.components.find(item => item.id === id)
-    return component?.konversi != null ? percent(String(component.konversi)) : null
+    // Satu sumber angka: baris konversi resmi. Hitung ulang hanya muncul di tab Konversi.
+    if (id === 'konversi') {
+        if (implementationScore.value) return percent(implementationScore.value)
+        return computedScore.value?.total != null ? percent(String(computedScore.value.total)) : null
+    }
+    const item = aspectSummaries.value.find(entry => entry.id === id)
+    return item && item.pctText !== '—' ? item.pctText : null
 }
 const computedElement = label => computedScore.value?.components.flatMap(item => item.elements).find(item => item.label === label) ?? null
 function calcText(label) {
@@ -347,23 +354,31 @@ const localCompare = computed(() => {
             : 'Semua angka sama dengan EIS.'
     }
 })
+const drawerVerdict = computed(() => {
+    const compare = localCompare.value
+    if (compare) {
+        if (compare.misVerdict) return compare.misVerdict
+        const differing = compare.rows.filter(row => row.eis !== row.local)
+        if (!compare.rows.length) return { tone: 'info', text: 'EIS tidak menampilkan angka pembanding untuk indikator ini.' }
+        if (!differing.length) {
+            return { tone: 'info', text: compare.belum
+                ? `Semua angka sama dengan EIS · ${compare.belum} catatan belum dapat dinilai.`
+                : 'Semua angka sama dengan EIS.' }
+        }
+        const detail = differing.map(row => `${row.label} ${row.local > row.eis ? '+' : ''}${row.local - row.eis}`).join(', ')
+        return { tone: 'warn', text: `${differing.length} angka berbeda dari EIS (${detail}).` }
+    }
+    return null
+})
 const basComparison = computed(() => {
     const context = result.value?.context
-    if (context?.kind !== 'bas' || !selection.value) return null
-    const counts = new Map(selection.value.metrics.map(metric => [metric.label.toLowerCase(), metric.value]))
-    const value = counts.get('jumlah')
-    const official = value && /^\d+(?:\.\d{3})*$/.test(value) ? Number(value.replaceAll('.', '')) : null
-    if (official === null) return null
-    const cohort = context.summary.counted ?? context.summary.registered
-    const pdfNote = context.summary.nonPdf
-        ? ` Format bukan PDF: ${context.summary.nonPdf} berkas BAS.`
-        : context.summary.registered ? ' Format seluruh BAS terdaftar: PDF.' : ''
-    const sessionNote = context.summary.futureSessions
-        ? ` ${context.summary.futureSessions} BAS diunggah untuk sidang yang belum terlaksana — satu-satunya baris yang membedakan, dan angka Tidak EIS berasal dari situ.`
-        : ''
-    return (official === cohort
-        ? 'Jumlah BAS yang diunggah sampai snapshot EIS sama dengan Jumlah EIS.'
-        : `BAS masuk hitungan lokal ${cohort}, EIS ${official}.`) + pdfNote + sessionNote
+    if (context?.kind !== 'bas') return null
+    const summary = context.summary ?? {}
+    const notes = []
+    if (summary.futureSessions) notes.push(`${summary.futureSessions} BAS diunggah untuk sidang yang belum terlaksana — baris itu yang dinilai Tidak.`)
+    if (summary.nonPdf) notes.push(`${summary.nonPdf} berkas bukan PDF.`)
+    else if (summary.registered) notes.push('Seluruh BAS terdaftar berformat PDF.')
+    return notes.join(' ') || null
 })
 const witnessComparison = computed(() => {
     const cohort = result.value?.context?.cohort
@@ -505,6 +520,9 @@ function officialCount(header, value) {
     return Number.isSafeInteger(number) ? number : null
 }
 
+// Hanya angka Tidak yang bisa dibuka: satu tujuan per baris, bukan tiga tombol ke panel yang sama.
+const isIssueCell = (header, value) => (officialCount(header, value) ?? 0) > 0
+
 async function openFindings(event, row, detail, index, count) {
     // Keep the snapshot that supplied this detail index fixed while auditing it.
     officialRequest?.abort()
@@ -575,7 +593,7 @@ onBeforeUnmount(() => {
             <div class="eis-hero-top">
                 <div class="eis-hero-copy">
                     <h1 id="eis-heading">Monitoring EIS</h1>
-                    <p class="eis-hero-sub">Evaluasi Implementasi SIPP <span aria-hidden="true">·</span> Pengadilan Negeri Natuna <span aria-hidden="true">·</span> PT Kepulauan Riau</p>
+                    <p class="eis-hero-sub">Pengadilan Negeri Natuna <span aria-hidden="true">·</span> PT Kepulauan Riau</p>
                 </div>
                 <div v-if="totalScoreText" class="eis-score">
                     <div class="eis-score-ring" aria-hidden="true">
@@ -591,9 +609,6 @@ onBeforeUnmount(() => {
                             <span v-if="prevMonthDelta" class="eis-score-mom" :data-trend="prevMonthDelta.value > 0 ? 'up' : prevMonthDelta.value < 0 ? 'down' : 'flat'">
                                 {{ prevMonthDelta.text }}
                             </span>
-                            <span v-if="scoreDelta" class="eis-score-delta" :data-match="scoreDelta.value === 0">
-                                {{ scoreDelta.value === 0 ? 'Cocok hitung ulang (0,00 pp)' : `Hitung ulang ${scoreDelta.text} pp vs EIS` }}
-                            </span>
                         </div>
                     </div>
                 </div>
@@ -607,9 +622,8 @@ onBeforeUnmount(() => {
                             <span v-if="item.issueRows" class="eis-pillar-issue">{{ item.issueRows }} ‘Tidak’</span>
                         </div>
                         <strong class="eis-pillar-pct">{{ item.pctText }}</strong>
-                        <span v-if="item.pointsText || item.prevDelta" class="eis-pillar-pts">
-                            <span v-if="item.pointsText" class="eis-pillar-ratio">{{ item.pointsText }} poin</span>
-                            <span v-if="item.prevDelta" class="eis-pillar-mom" :data-trend="item.prevDelta.value > 0 ? 'up' : item.prevDelta.value < 0 ? 'down' : 'flat'">{{ item.prevDelta.text }}</span>
+                        <span v-if="item.prevDelta" class="eis-pillar-pts">
+                            <span class="eis-pillar-mom" :data-trend="item.prevDelta.value > 0 ? 'up' : item.prevDelta.value < 0 ? 'down' : 'flat'">{{ item.prevDelta.text }}</span>
                         </span>
                         <span class="eis-pillar-bar" aria-hidden="true"><span :style="{ transform: `scaleX(${Math.max(0, Math.min(1, parseFloat(item.pctWidth) / 100 || 0))})`, transitionDelay: `${idx * 45}ms` }"></span></span>
                     </div>
@@ -648,7 +662,7 @@ onBeforeUnmount(() => {
 
         <div class="eis-insight-strip" aria-label="Panel analisis EIS dan MIS">
             <button type="button" class="eis-insight-btn" :class="{ 'is-active': insightPanel === 'mis', 'is-alert': misIssueCount > 0 }" :aria-expanded="insightPanel === 'mis'" @click="toggleInsight('mis')">
-                <span>Status MIS (102 tabel)</span>
+                <span>Status MIS</span>
                 <strong v-if="misBusy">Memuat…</strong>
                 <strong v-else-if="misStatus?.status === 'ready'">
                     {{ misIssueCount > 0 ? `${misIssueCount} selisih` : `${misStatus.summary.ok}/${misStatus.summary.total} Hijau` }}
@@ -682,7 +696,7 @@ onBeforeUnmount(() => {
                     <div class="eis-insight-actions">
                         <label v-if="misStatus?.tables?.length" class="eis-check-inline">
                             <input v-model="misShowAll" type="checkbox">
-                            Tampilkan semua 102 tabel
+                            Tampilkan semua {{ misStatus?.summary?.total ?? 102 }} tabel
                         </label>
                         <button type="button" class="eis-secondary" :disabled="misBusy" @click="loadMisStatus">
                             {{ misBusy ? 'Mengecek…' : 'Cek ulang MIS' }}
@@ -760,42 +774,42 @@ onBeforeUnmount(() => {
             </section>
         </Transition>
 
-        <p v-if="official?.error && !busy && official.status === 'unavailable'" class="eis-empty" role="status">{{ official.error }}</p>
-        <p v-if="!snapshot && !busy && validPeriod" class="eis-empty">Belum ada angka resmi untuk periode ini.</p>
-        <div role="tablist" aria-label="Aspek penilaian EIS" class="eis-tabs">
-            <button v-for="(tab, index) in tabs" :id="`eis-tab-${tab.id}`" :key="tab.id" type="button" role="tab"
-                :aria-selected="active === tab.id" :aria-controls="`eis-panel-${tab.id}`" :tabindex="active === tab.id ? 0 : -1"
-                @click="active = tab.id" @keydown="handleTabKeys($event, index)">
-                {{ tab.label }}<span v-if="tabUnaligned(tab.id)" class="eis-tab-unaligned" :data-parity="computedFor(tab.label)?.unalignedTier" :title="`${tabUnaligned(tab.id)} bagian belum sama persis`">{{ tabUnaligned(tab.id) }}</span>
-            </button>
+        <div class="eis-tabs-row">
+            <div role="tablist" aria-label="Aspek penilaian EIS" class="eis-tabs">
+                <button v-for="(tab, index) in tabs" :id="`eis-tab-${tab.id}`" :key="tab.id" type="button" role="tab"
+                    :aria-selected="active === tab.id" :aria-controls="`eis-panel-${tab.id}`" :tabindex="active === tab.id ? 0 : -1"
+                    @click="active = tab.id" @keydown="handleTabKeys($event, index)">
+                    {{ tab.label }}
+                </button>
+            </div>
+            <div v-if="snapshot && active !== 'konversi'" class="eis-toolbar-switches">
+                <input v-model="indicatorQuery" type="search" class="eis-search-input" aria-label="Cari indikator" placeholder="Cari indikator…">
+                <div class="eis-switch" role="group" aria-label="Filter indikator resmi">
+                    <button type="button" :aria-pressed="filterMode === 'all'" @click="filterMode = 'all'">Semua</button>
+                    <button type="button" :aria-pressed="filterMode === 'lost'" :disabled="!lostCount" @click="filterMode = 'lost'">Poin hilang <span>{{ lostCount }}</span></button>
+                    <button type="button" :aria-pressed="filterMode === 'issues'" :disabled="!issueCount" @click="filterMode = 'issues'">Ada ‘Tidak’ <span>{{ issueCount }}</span></button>
+                    <button type="button" class="eis-switch-unaligned" :aria-pressed="filterMode === 'unaligned'" :disabled="!unalignedCount" @click="filterMode = 'unaligned'">Belum sama <span>{{ unalignedCount }}</span></button>
+                </div>
+                <button type="button" class="eis-sort-loss-btn" :aria-pressed="sortByLoss" @click="sortByLoss = !sortByLoss">
+                    {{ sortByLoss ? 'Urutan: Poin hilang ↓' : 'Urutkan poin hilang' }}
+                </button>
+            </div>
         </div>
 
         <section v-for="tab in tabs" v-show="active === tab.id" :id="`eis-panel-${tab.id}`" :key="tab.id"
             :aria-labelledby="`eis-tab-${tab.id}`" :aria-busy="busy" role="tabpanel" tabindex="0" class="eis-panel">
             <template v-if="active === tab.id && snapshot">
                 <div class="eis-register-bar">
-                    <div><h2>{{ tab.label }}</h2><span>{{ visibleRows.length }}{{ visibleRows.length !== rows.length ? ` / ${rows.length}` : '' }} {{ tab.id === 'konversi' ? 'ringkasan nilai' : 'indikator resmi' }}</span><strong v-if="tabPercent(tab.id)" class="eis-tab-score">{{ tabPercent(tab.id) }}</strong></div>
-                    <div v-if="tab.id !== 'konversi'" class="eis-toolbar-switches">
-                        <input v-model="indicatorQuery" type="search" class="eis-search-input" :aria-label="`Cari indikator di ${tab.label}`" placeholder="Cari indikator…">
-                        <div class="eis-switch" role="group" aria-label="Filter indikator resmi">
-                            <button type="button" :aria-pressed="filterMode === 'all'" @click="filterMode = 'all'">Semua</button>
-                            <button type="button" :aria-pressed="filterMode === 'lost'" @click="filterMode = 'lost'">Poin hilang <span>{{ lostCount }}</span></button>
-                            <button type="button" :aria-pressed="filterMode === 'issues'" @click="filterMode = 'issues'">Ada ‘Tidak’ <span>{{ issueCount }}</span></button>
-                            <button type="button" class="eis-switch-unaligned" :aria-pressed="filterMode === 'unaligned'" @click="filterMode = 'unaligned'">Belum sama <span>{{ unalignedCount }}</span></button>
-                        </div>
-                        <button type="button" class="eis-sort-loss-btn" :aria-pressed="sortByLoss" @click="sortByLoss = !sortByLoss">
-                            {{ sortByLoss ? 'Urutan: Poin hilang ↓' : 'Urutkan poin hilang' }}
-                        </button>
-                    </div>
+                    <p class="eis-register-count">{{ visibleRows.length }}{{ visibleRows.length !== rows.length ? ` dari ${rows.length}` : '' }} {{ tab.id === 'konversi' ? 'kategori' : 'indikator' }}<template v-if="tabPercent(tab.id) && tab.id === 'konversi'"> · nilai resmi {{ tabPercent(tab.id) }}</template></p>
                 </div>
                 <div v-if="tab.id === 'konversi' && rows.length" class="eis-register eis-conversion">
                     <table>
                         <thead><tr><th scope="col">Kategori</th><th scope="col">Nilai maksimal</th><th scope="col">Nilai satker</th><th scope="col">Konversi</th><th scope="col">Hitung ulang</th></tr></thead>
                         <tbody><tr v-for="row in rows.slice(0, -1)" :key="row.label">
                             <th scope="row">{{ row.label }}</th>
-                            <td>{{ row.details[0]?.values[0] || '—' }}</td><td>{{ row.details[0]?.values[1] || '—' }}</td>
+                            <td>{{ row.details[0]?.values[0] ? formatScoreNum(row.details[0].values[0]) : '—' }}</td><td>{{ row.details[0]?.values[1] ? formatScoreNum(row.details[0].values[1]) : '—' }}</td>
                             <td class="eis-conversion-value">{{ row.points ? percent(row.points) : '—' }}</td>
-                            <td class="eis-conversion-check"><template v-if="computedFor(row.label)">{{ computedFor(row.label).konversi === null ? '—' : percent(String(computedFor(row.label).konversi)) }}<small>{{ computedFor(row.label).maks }} / {{ computedFor(row.label).peroleh }}</small></template><template v-else>—</template></td>
+                            <td class="eis-conversion-check"><template v-if="computedFor(row.label)"><template v-if="computedFor(row.label).konversi !== null && percent(String(computedFor(row.label).konversi)) === percent(row.points)"><span class="eis-sr-only">Konversi</span>sama</template><template v-else-if="computedFor(row.label).konversi === null">—</template><template v-else>{{ percent(String(computedFor(row.label).konversi)) }}</template><small>{{ formatScoreNum(computedFor(row.label).maks) }} / {{ formatScoreNum(computedFor(row.label).peroleh) }}</small></template><template v-else>—</template></td>
                         </tr></tbody>
                     </table>
                     <div class="eis-conversion-total"><span>Implementasi SIPP</span><strong>{{ implementationScore ? percent(implementationScore) : '—' }}<small v-if="computedScore"> · hitung ulang {{ computedScore.total === null ? '—' : percent(String(computedScore.total)) }}<template v-if="scoreDelta"> ({{ scoreDelta.text }} pp)</template></small></strong></div>
@@ -806,22 +820,19 @@ onBeforeUnmount(() => {
                         <header>
                             <div class="eis-indicator-name">
                                 <h3>{{ row.label }}</h3>
-                                <span class="eis-points">{{ formatPointsPill(row) }}</span>
-                                <span v-if="lostPointsFor(row.label) > 0" class="eis-lost-points" title="Selisih bobot maksimal vs poin diperoleh">
-                                    −{{ formatLoss(lostPointsFor(row.label)) }} poin
-                                </span>
-                                <span v-if="isSiteLevel(row)" class="eis-satker-badge">Tingkat Satker</span>
+                                <span class="eis-points" :data-loss="lostPointsFor(row.label) > 0">{{ formatPointsPill(row) }}</span>
+                                <span v-if="isSiteLevel(row)" class="eis-satker-badge" title="Dihitung di tingkat satker — tidak ada perkara lokal untuk diperiksa">Tingkat Satker</span>
                                 <span v-if="isUnaligned(tab.id, row)" class="eis-unaligned-badge" :data-parity="elementParity(tab.id, row.label)?.tier">
                                     {{ elementParity(tab.id, row.label)?.tier === 'warn' ? 'Mendekati' : 'Belum sama' }}<template v-if="(elementParity(tab.id, row.label)?.totalParts ?? 1) > 1"> · {{ elementParity(tab.id, row.label).unalignedCount }}/{{ elementParity(tab.id, row.label).totalParts }}</template>
                                 </span>
                                 <button
-                                    v-if="!isSiteLevel(row) && firstAuditDetail(row)"
+                                    v-if="!isSiteLevel(row) && firstAuditDetail(row) && !hasIssue(row)"
                                     type="button"
                                     class="eis-audit-btn"
                                     :disabled="busy"
                                     @click="openFindings($event, row, firstAuditDetail(row).detail, firstAuditDetail(row).index, firstAuditDetail(row).count)"
                                 >
-                                    Periksa lokal →
+                                    Lihat bukti →
                                 </button>
                             </div>
                             <p v-if="isUnaligned(tab.id, row) && (elementParity(tab.id, row.label)?.totalParts ?? 1) === 1" class="eis-unaligned-note">
@@ -843,10 +854,9 @@ onBeforeUnmount(() => {
                                 <dl><div v-for="(header, cell) in row.headers" :key="cell" :data-status="header.toLowerCase()">
                                     <dt>{{ header }}</dt>
                                     <dd>
-                                        <button v-if="cellNumber(detail.values[cell]) !== null" type="button" class="eis-count"
-                                            :class="{ 'eis-count-alert': officialCount(header, detail.values[cell]) > 0 }" :disabled="busy"
-                                            :aria-label="`Periksa temuan lokal untuk ${row.label}${detail.label ? ` — ${detail.label}` : ''}; ${header} resmi: ${detail.values[cell] || 'belum dinilai'}`"
-                                            @click="openFindings($event, row, detail, index, officialCount(header, detail.values[cell]))">{{ detail.values[cell] || '—' }}</button>
+                                        <button v-if="isIssueCell(header, detail.values[cell])" type="button" class="eis-count eis-count-alert" :disabled="busy"
+                                            :aria-label="`Lihat temuan lokal untuk ${row.label}${detail.label ? ` — ${detail.label}` : ''}; Tidak resmi: ${detail.values[cell]}`"
+                                            @click="openFindings($event, row, detail, index, officialCount(header, detail.values[cell]))">{{ detail.values[cell] }}</button>
                                         <template v-else>{{ detail.values[cell] || '—' }}</template>
                                     </dd>
                                 </div></dl>
@@ -862,27 +872,22 @@ onBeforeUnmount(() => {
             <header class="eis-drawer-header">
                 <div>
                     <p class="eis-kicker">{{ periodLabel }} · EIS Badilum</p>
-                    <h2 id="eis-drawer-title">{{ selection?.label }}</h2>
+                    <h2 id="eis-drawer-title">{{ selection?.label }}<span v-if="selection?.points" class="eis-points eis-header-points">{{ formatScoreNum(selection.points) }} poin</span></h2>
                     <p v-if="selection?.detail" class="eis-subtitle">{{ selection.detail }}</p>
                 </div>
                 <button type="button" class="eis-secondary" autofocus @click="closeFindings">Tutup</button>
             </header>
             <div v-if="selection" class="eis-drawer-body">
-                <section aria-labelledby="eis-official-title">
+                <p v-if="drawerVerdict" class="eis-verdict" :data-tone="drawerVerdict.tone" role="status">{{ drawerVerdict.text }}</p>
+                <section v-if="!localCompare" aria-labelledby="eis-official-title">
                     <div class="eis-section-heading">
                         <h3 id="eis-official-title">Angka resmi EIS</h3>
-                        <span v-if="selection.points" class="eis-points">{{ selection.points }} poin</span>
                     </div>
                     <dl class="eis-comparison">
                         <div v-for="metric in selection.metrics" :key="metric.label" :data-status="metric.label.toLowerCase()">
                             <dt>{{ metric.label }}</dt><dd>{{ metric.value }}</dd>
                         </div>
                     </dl>
-                    <p v-if="selection.calc" class="eis-provenance">Hitungan: {{ selection.calc }}</p>
-                    <p class="eis-provenance">Badilum tidak menampilkan batas waktu data atau daftar perkara yang dinilai.</p>
-                    <details v-if="selection.description" class="eis-indicator-rule">
-                        <summary>Kriteria penilaian</summary><p>{{ selection.description }}</p>
-                    </details>
                 </section>
                 <section v-if="selectionMisTables.length" class="eis-mis-drawer-box" aria-label="Status tabel MIS terkait">
                     <strong>Status Tabel MIS Terkait</strong>
@@ -906,8 +911,6 @@ onBeforeUnmount(() => {
                             <td :data-diff="line.local - line.eis !== 0">{{ line.local - line.eis === 0 ? 'sama' : (line.local - line.eis > 0 ? '+' : '') + (line.local - line.eis) }}</td>
                         </tr></tbody>
                     </table>
-                    <p class="eis-provenance">{{ localCompare.verdict }}<template v-if="localCompare.belum"> · {{ localCompare.belum }} catatan belum dapat dinilai.</template></p>
-                    <p v-if="localCompare.misVerdict" class="eis-mis-verdict" :data-tone="localCompare.misVerdict.tone" role="status">{{ localCompare.misVerdict.text }}</p>
                 </section>
                 <div class="eis-local-bar">
                     <h3>Pemeriksaan SIPP lokal</h3>
@@ -929,9 +932,6 @@ onBeforeUnmount(() => {
                     <p v-if="basComparison" class="eis-subtitle">{{ basComparison }}</p>
                     <p v-if="localContext.kind === 'bas' && localContext.summary?.nonPdf" class="eis-bas-nonpdf" role="status">
                         Format non-PDF: <strong>{{ localContext.summary.nonPdf }}</strong> berkas BAS yang diunggah bukan PDF.
-                    </p>
-                    <p v-if="localContext.kind === 'bas' && localContext.snapshotAt" class="eis-provenance">
-                        Snapshot EIS diambil <strong>{{ formatTime(localContext.snapshotAt) }}</strong>; berkas yang diunggah sesudah jam itu belum masuk angka resmi. Tanggal unggah tiap baris berasal dari epoch pada nama berkas SIPP, dan sekitar 5% berkas membawa jam 12 jam lebih awal — jadi jamnya perkiraan, tanggalnya yang dipakai menghitung.
                     </p>
                     <EisScheduleList :kind="localContext.kind" :checked-at="localContext.checkedAt"
                         :snapshot-at="localContext.snapshotAt ?? null"
@@ -999,17 +999,25 @@ onBeforeUnmount(() => {
                         </div>
                     </li>
                 </ul>
+                <details class="eis-about">
+                    <summary>Tentang angka ini</summary>
+                    <p v-if="selection.calc">Hitungan: {{ selection.calc }}</p>
+                    <p>Badilum tidak menampilkan batas waktu data atau daftar perkara yang dinilai.</p>
+                    <p v-if="selection.description">{{ selection.description }}</p>
+                    <p v-if="localContext?.kind === 'bas' && localContext.snapshotAt">
+                        Snapshot EIS diambil <strong>{{ formatTime(localContext.snapshotAt) }}</strong>; berkas yang diunggah sesudah jam itu belum masuk angka resmi. Tanggal unggah berasal dari epoch pada nama berkas SIPP, dan sekitar 5% berkas membawa jam 12 jam lebih awal — jamnya perkiraan, tanggalnya yang dipakai menghitung.
+                    </p>
+                </details>
             </div>
         </dialog>
     </section>
 </template>
 
 <style scoped>
-.eis-tab-score { font-size: .95rem; font-weight: 700; color: var(--accent); letter-spacing: -.01em; }
-.eis-score-mom { font-size: .78rem; font-weight: 700; color: var(--text-2); white-space: nowrap; }
+.eis-score-mom { font-size: .78rem; font-weight: 700; color: var(--text); white-space: nowrap; }
 .eis-score-mom[data-trend='up'], .eis-pillar-mom[data-trend='up'] { color: var(--success); }
 .eis-score-mom[data-trend='down'], .eis-pillar-mom[data-trend='down'] { color: var(--danger); }
-.eis-score-mom[data-trend='flat'], .eis-pillar-mom[data-trend='flat'] { color: var(--text-3); font-weight: 500; }
+.eis-score-mom[data-trend='flat'], .eis-pillar-mom[data-trend='flat'] { color: var(--text-2); font-weight: 600; }
 /* Version banner (full border + pill, no side stripe) */
 .eis-version-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem 1rem; padding: .75rem 1.05rem; border: 1px solid color-mix(in srgb, var(--warn) 42%, transparent); border-radius: 12px; background: color-mix(in srgb, var(--warn-soft) 75%, var(--bg2)); color: var(--text); font-size: .86rem; }
 .eis-version-title { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; }
@@ -1018,11 +1026,13 @@ onBeforeUnmount(() => {
 .eis-version-banner code { font-family: var(--font-mono, ui-monospace, monospace); font-weight: 700; color: var(--warn); }
 
 /* Insight strip & collapsible cards */
-.eis-insight-strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .65rem; }
-.eis-insight-btn { display: flex; align-items: center; justify-content: space-between; gap: .5rem; padding: .68rem .95rem; border: 1px solid var(--border); border-radius: 12px; background: var(--bg2); color: var(--text-2); font: inherit; font-size: .83rem; font-weight: 550; text-align: start; transition: border-color 160ms ease, background-color 160ms ease, color 160ms ease, transform 120ms ease; }
+.eis-insight-strip { display: flex; flex-wrap: wrap; gap: .35rem; }
+.eis-insight-btn { display: flex; align-items: center; gap: .35rem; padding: .3rem .62rem; border: 1px solid var(--border); border-radius: 8px; background: var(--bg2); color: var(--text-2); font: inherit; font-size: .83rem; font-weight: 550; text-align: start; transition: border-color 160ms ease, background-color 160ms ease, color 160ms ease, transform 120ms ease; }
 .eis-insight-btn:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); background: var(--surface-2); color: var(--text); }
 .eis-insight-btn:active { transform: scale(0.99); }
-.eis-insight-btn strong { color: var(--text); font-variant-numeric: tabular-nums; font-weight: 750; }
+.eis-insight-btn strong { color: var(--text); font-variant-numeric: tabular-nums; font-weight: 750; font-size: .8rem; }
+.eis-insight-btn::after { content: '▾'; font-size: .68rem; opacity: .65; }
+.eis-insight-btn.is-active::after { content: '▴'; opacity: 1; }
 .eis-insight-btn.is-active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
 .eis-insight-btn.is-active strong { color: var(--accent); }
 .eis-insight-btn.is-alert strong { color: var(--danger); }
@@ -1060,32 +1070,25 @@ onBeforeUnmount(() => {
 /* Indicators list & readability */
 .eis-toolbar-switches { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
 .eis-search-input { min-height: 2.05rem; width: 11.5rem; padding: .28rem .65rem; border: 1px solid var(--border); border-radius: 8px; background: var(--bg2); color: var(--text); font: inherit; font-size: .8rem; transition: border-color 150ms ease, width 180ms ease; }
-.eis-search-input::placeholder { color: var(--text-3); }
+.eis-search-input::placeholder { color: var(--text-2); opacity: 1; }
 .eis-search-input:focus { border-color: var(--accent); outline: none; width: 13.5rem; }
 .eis-sort-loss-btn { padding: .34rem .7rem; border: 1px solid var(--border); border-radius: 8px; background: var(--bg2); color: var(--text-2); font: inherit; font-size: .8rem; font-weight: 600; transition: all 150ms ease; }
 .eis-sort-loss-btn[aria-pressed='true'] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 700; }
-.eis-lost-points { display: inline-block; flex: none; background: var(--danger-soft); color: var(--danger); border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent); border-radius: 6px; padding: .14rem .45rem; font-size: .74rem; font-weight: 750; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .eis-satker-badge { display: inline-block; flex: none; padding: .14rem .45rem; border-radius: 6px; background: var(--bg3); border: 1px solid var(--border); color: var(--text-2); font-size: .72rem; font-weight: 600; white-space: nowrap; }
-.eis-audit-btn { display: inline-flex; align-items: center; padding: .16rem .52rem; border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--border)); border-radius: 6px; background: var(--accent-soft); color: var(--accent); font: inherit; font-size: .73rem; font-weight: 700; white-space: nowrap; transition: background-color 140ms ease, border-color 140ms ease, transform 120ms ease; }
-.eis-audit-btn:hover:not(:disabled) { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 22%, var(--bg2)); transform: translateY(-1px); }
-.eis-audit-btn:active:not(:disabled) { transform: scale(0.97); }
-.eis-mis-verdict { margin-top: .45rem !important; padding: .48rem .68rem; border-radius: 8px; font-size: .8rem; font-weight: 600; border: 1px solid var(--border); }
-.eis-mis-verdict[data-tone='warn'] { background: var(--warn-soft); border-color: color-mix(in srgb, var(--warn) 45%, transparent); color: var(--warn); }
-.eis-mis-verdict[data-tone='info'] { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 40%, transparent); color: var(--text); }
+.eis-audit-btn { display: inline-flex; align-items: center; padding: 0; border: 0; background: none; color: var(--accent); font: inherit; font-size: .78rem; font-weight: 700; white-space: nowrap; text-decoration: underline; text-underline-offset: .18em; }
+.eis-audit-btn:hover:not(:disabled) { color: color-mix(in srgb, var(--accent) 80%, var(--text)); }
 .eis-compare table { width: 100%; border-collapse: collapse; font-size: .84rem; }
 .eis-compare th, .eis-compare td { padding: .36rem .45rem; border-bottom: 1px solid var(--border); text-align: start; }
 .eis-compare td[data-diff='true'] { color: var(--danger); font-weight: 700; }
-.eis-tab-unaligned { display: inline-flex; align-items: center; justify-content: center; min-width: 1.25rem; height: 1.25rem; margin-inline-start: .38rem; padding-inline: .32rem; border-radius: 999px; background: var(--danger-soft); color: var(--danger); font-size: .71rem; font-weight: 750; }
 .eis-switch-unaligned { color: var(--danger) !important; }
 .eis-switch-unaligned[aria-pressed='true'] { border-color: var(--danger) !important; background: var(--danger-soft) !important; }
 .eis-unaligned-badge { display: inline-block; padding: .14rem .45rem; border: 1px solid color-mix(in srgb, var(--danger) 40%, transparent); border-radius: 6px; background: var(--danger-soft); color: var(--danger); font-size: .73rem; font-weight: 750; }
 .eis-unaligned-note { margin-top: .28rem !important; color: var(--danger); font-size: .79rem; font-weight: 600; line-height: 1.45; }
-.eis-tab-unaligned[data-parity='warn'] { background: var(--warn-soft); color: var(--warn); }
 .eis-unaligned-badge[data-parity='warn'] { border-color: color-mix(in srgb, var(--warn) 45%, transparent); background: var(--warn-soft); color: var(--warn); }
 .eis-indicator-unaligned[data-parity='warn'] .eis-unaligned-note { color: var(--warn); }
 .eis-bas-nonpdf { margin: 0; padding: .55rem .75rem; border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent); border-radius: 8px; background: var(--warn-soft); color: var(--warn); font-size: .82rem; font-weight: 600; }
 
-.eis-page { display: grid; gap: 1.1rem; width: 100%; max-width: 1240px; min-width: 0; margin-inline: auto; color: var(--text); }
+.eis-page { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.1rem; width: 100%; max-width: 1240px; min-width: 0; margin-inline: auto; color: var(--text); }
 .eis-page :is(h1, h2, h3, h4, p, dl, dd) { margin: 0; }
 .eis-page :is(button, input, summary):focus-visible, .eis-page a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .eis-page button:not(:disabled), .eis-page summary { cursor: pointer; }
@@ -1106,8 +1109,6 @@ onBeforeUnmount(() => {
 .eis-score-label { color: var(--text-2); font-size: .79rem; font-weight: 600; }
 .eis-score-value { line-height: 1.05; font-size: 2.05rem; font-weight: 800; color: var(--accent); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .eis-score-subline { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .25rem .65rem; }
-.eis-score-delta { font-size: .76rem; color: var(--text-2); font-weight: 600; }
-.eis-score-delta[data-match='true'] { color: var(--success); }
 
 /* Pillars with inner-child hover & scaleX fill motion */
 .eis-pillars { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-top: 1px solid var(--border); background: color-mix(in srgb, var(--bg3) 55%, var(--bg2)); }
@@ -1124,22 +1125,22 @@ onBeforeUnmount(() => {
 .eis-pillar-pct { font-size: 1.32rem; font-weight: 800; line-height: 1.2; font-variant-numeric: tabular-nums; color: var(--text); }
 .eis-pillar-pts { display: flex; flex-wrap: wrap; align-items: center; gap: .15rem .45rem; font-size: .76rem; color: var(--text-2); font-variant-numeric: tabular-nums; }
 .eis-pillar-ratio { white-space: nowrap; }
-.eis-pillar-mom { white-space: nowrap; font-weight: 700; }
+.eis-pillar-mom { white-space: nowrap; font-weight: 700; color: var(--text); }
 .eis-pillar-bar { height: 3px; margin-top: .28rem; border-radius: 999px; background: color-mix(in srgb, var(--border) 85%, transparent); overflow: hidden; }
 .eis-pillar-bar > span { display: block; width: 100%; height: 100%; border-radius: inherit; background: var(--accent); transform-origin: left center; transition: transform 480ms cubic-bezier(0.16, 1, 0.3, 1); }
 
 /* Tabs */
-.eis-tabs { display: flex; gap: .2rem; overflow: auto; border-bottom: 1px solid var(--border); scrollbar-width: thin; }
-.eis-tabs button { flex: 0 0 auto; padding: .65rem clamp(.65rem, 2vw, 1.15rem); border: 0; border-bottom: 3px solid transparent; background: transparent; color: var(--text-2); font: inherit; font-size: .9rem; font-weight: 600; transition: color 150ms ease, border-color 180ms ease; }
+.eis-tabs-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .4rem .9rem; border-bottom: 1px solid var(--border); padding-bottom: .45rem; }
+.eis-tabs { display: flex; gap: .2rem; overflow: auto; scrollbar-width: thin; }
+.eis-tabs button { flex: 0 0 auto; padding: .55rem clamp(.6rem, 2vw, 1rem); border: 0; border-bottom: 3px solid transparent; background: transparent; color: var(--text-2); font: inherit; font-size: .9rem; font-weight: 600; transition: color 150ms ease, border-color 180ms ease; }
 .eis-tabs button:hover { color: var(--text); }
 .eis-tabs button[aria-selected='true'] { border-color: var(--accent); color: var(--accent); font-weight: 750; }
 .eis-panel { min-width: 0; animation: eis-panel-in 200ms cubic-bezier(0.16, 1, 0.3, 1); }
 @keyframes eis-panel-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
 
 .eis-register-bar, .eis-local-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .5rem .8rem; }
-.eis-register-bar { margin-bottom: .75rem; }
-.eis-register-bar > div:first-child { display: flex; align-items: baseline; gap: .6rem; }
-.eis-register-bar h2 { font-size: 1.26rem; letter-spacing: -.02em; }
+.eis-register-bar { margin-bottom: .55rem; }
+.eis-register-count { color: var(--text-2); font-size: .82rem; }
 .eis-register-bar span, .eis-local-bar span { color: var(--text-2); font-size: .82rem; }
 .eis-switch { display: flex; padding: .2rem; gap: .15rem; background: var(--bg3); border: 1px solid var(--border); border-radius: 9px; }
 .eis-switch button { background: transparent; color: var(--text-2); padding: .28rem .62rem; border: 1px solid transparent; border-radius: 7px; font: inherit; font-size: .8rem; transition: all 140ms ease; }
@@ -1151,16 +1152,16 @@ onBeforeUnmount(() => {
 .eis-indicator { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); align-items: center; gap: .65rem 1.4rem; padding: .95rem 1.15rem; transition: background-color 160ms ease; }
 .eis-indicator + .eis-indicator { border-top: 1px solid var(--border); }
 .eis-indicator:hover { background: color-mix(in srgb, var(--surface-2) 60%, transparent); }
-.eis-indicator-lost { background: color-mix(in srgb, var(--warn-soft) 28%, transparent); }
+.eis-indicator-lost { background: color-mix(in srgb, var(--danger-soft) 20%, transparent); }
 .eis-indicator-issue { background: color-mix(in srgb, var(--danger-soft) 32%, transparent); }
-.eis-indicator-unaligned { background: color-mix(in srgb, var(--danger-soft) 22%, transparent); }
-.eis-indicator-unaligned[data-parity='warn'] { background: color-mix(in srgb, var(--warn-soft) 24%, transparent); }
 .eis-indicator-name { display: flex; align-items: center; gap: .4rem .55rem; flex-wrap: wrap; }
 .eis-indicator-name h3 { font-size: .97rem; font-weight: 700; line-height: 1.32; color: var(--text); }
 .eis-indicator-rule, .eis-method { color: var(--text-2); font-size: .81rem; line-height: 1.5; }
 .eis-indicator-rule { margin-top: .35rem; }
 .eis-indicator-rule p, .eis-method p { margin-top: .35rem; white-space: pre-line; max-width: 66ch; line-height: 1.55; }
 .eis-points { display: inline-block; flex: none; background: var(--accent-soft); color: var(--accent); border-radius: 6px; padding: .14rem .46rem; font-size: .74rem; font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.eis-points[data-loss='true'] { background: var(--danger-soft); color: var(--danger); }
+.eis-header-points { margin-inline-start: .55rem; vertical-align: middle; font-size: .8rem; }
 .eis-measures { display: grid; gap: .45rem; min-width: 0; }
 .eis-measure + .eis-measure { padding-top: .48rem; border-top: 1px solid var(--border); }
 .eis-measure dl { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: .55rem; margin: 0; }
@@ -1170,6 +1171,8 @@ onBeforeUnmount(() => {
 .eis-measure [data-status='sesuai'] dd { color: var(--success); }
 .eis-submeasure { color: var(--text-2); font-size: .8rem; font-weight: 600; margin-bottom: .35rem !important; }
 .eis-conversion-value { font-weight: 750; color: var(--accent); }
+.eis-conversion-check { color: var(--text-2); }
+.eis-conversion-check small { display: block; margin-top: .1rem; font-size: .74rem; color: var(--text-2); font-variant-numeric: tabular-nums; }
 .eis-conversion-total { display: flex; justify-content: space-between; gap: .6rem; padding: .85rem 1rem; background: var(--accent-soft); color: var(--accent); font-weight: 700; }
 .eis-table-scroll { overflow: auto; max-width: 100%; scrollbar-width: thin; }
 .eis-page table { border-collapse: collapse; width: 100%; font-size: .85rem; }
@@ -1195,13 +1198,19 @@ onBeforeUnmount(() => {
 .eis-drawer-body { display: grid; gap: .95rem; padding: 1.05rem clamp(1rem, 3vw, 1.5rem) 1.5rem; }
 .eis-section-heading { display: flex; justify-content: space-between; align-items: center; gap: .5rem; margin-bottom: .55rem; }
 .eis-section-heading h3, .eis-local-bar h3 { font-size: 1rem; }
+.eis-verdict { padding: .62rem .8rem; border: 1px solid var(--border); border-radius: 10px; font-size: .92rem; font-weight: 700; line-height: 1.4; }
+.eis-verdict[data-tone='warn'] { background: var(--warn-soft); border-color: color-mix(in srgb, var(--warn) 45%, transparent); color: var(--warn); }
+.eis-verdict[data-tone='info'] { background: color-mix(in srgb, var(--success-soft) 70%, transparent); border-color: color-mix(in srgb, var(--success) 35%, transparent); color: var(--text); }
+.eis-about { color: var(--text-2); font-size: .82rem; }
+.eis-about summary { cursor: pointer; font-weight: 650; }
+.eis-about p { margin-top: .35rem; line-height: 1.5; }
 .eis-local-bar { padding-top: .75rem; border-top: 1px solid var(--border); }
 .eis-drawer .eis-provenance { margin-top: .4rem; color: var(--text-2); font-size: .82rem; line-height: 1.48; }
 .eis-method { margin-top: .55rem; }
 .eis-comparison { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(5rem, 100%), 1fr)); gap: .6rem; }
 .eis-comparison div { min-width: 0; padding: .68rem .85rem; border: 1px solid var(--border); border-radius: 10px; background: var(--bg3); }
 .eis-comparison dt { color: var(--text-2); font-size: .8rem; }
-.eis-comparison dd { font-size: clamp(1.35rem, 4vw, 1.85rem); font-weight: 800; line-height: 1.2; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.eis-comparison dd { font-size: 1.15rem; font-weight: 800; line-height: 1.2; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .eis-comparison [data-status='sesuai'] dd { color: var(--success); }
 .eis-comparison [data-status='tidak'] dd { color: var(--danger); }
 .eis-drawer-body [role='status'], .eis-hearing-context > p { color: var(--text-2); font-size: .86rem; line-height: 1.5; }
@@ -1240,7 +1249,6 @@ onBeforeUnmount(() => {
     .eis-pillar + .eis-pillar { border-inline-start: 0; }
     .eis-pillar:nth-child(even) { border-inline-start: 1px solid var(--border); }
     .eis-pillar:nth-child(n+3) { border-top: 1px solid var(--border); }
-    .eis-insight-strip { grid-template-columns: 1fr; }
     .eis-indicator { grid-template-columns: minmax(0, 1fr); gap: .7rem; }
 }
 @media (max-width: 560px) {
@@ -1248,6 +1256,9 @@ onBeforeUnmount(() => {
     .eis-score { width: 100%; border-inline-start: 0; border-top: 1px solid var(--border); padding-inline-start: 0; padding-top: .8rem; justify-content: space-between; }
     .eis-score-meta { justify-items: start; text-align: start; }
     .eis-score-subline { justify-content: flex-start; }
+    .eis-score-value { font-size: 1.72rem; }
+    .eis-toolbar-switches, .eis-tabs-row { min-width: 0; }
+    .eis-tabs { flex-wrap: wrap; overflow: visible; }
     .eis-pillar-inner { padding: .78rem .9rem; }
     .eis-search-input, .eis-search-input:focus { width: 100%; }
     .eis-switch { flex-wrap: wrap; width: 100%; }

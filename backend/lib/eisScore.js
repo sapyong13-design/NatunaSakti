@@ -33,7 +33,10 @@ const ALWAYS_COUNTED = new Set([
     'sisa biaya perkara tingkat pertama',
     'dokumen elektronik putusan anonimisasi',
     'penetapan jurusita/jurusita pengganti',
-    'penginputan penetapan jurusita/jurusita pengganti'
+    'penginputan penetapan jurusita/jurusita pengganti',
+    // Desember 2026: Jumlah 0 tetapi EIS tetap memasukkan bobot 25 ke nilai maksimal
+    // (235 vs 210 tanpa unsur ini), jadi unsur wajib ini harus ikut penyebut.
+    'publikasi pihak'
 ]);
 
 const COMPONENT_IDS = ['kinerja', 'kepatuhan', 'kelengkapan', 'kesesuaian'];

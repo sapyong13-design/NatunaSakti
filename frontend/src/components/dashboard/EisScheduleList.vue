@@ -15,14 +15,15 @@ const uploadTimeFormat = new Intl.DateTimeFormat('id-ID', { timeZone: 'Asia/Jaka
 const today = computed(() => dayFormat.format(new Date(props.checkedAt)))
 const groups = computed(() => {
     const past = [], current = [], future = []
+    // Partisi: baris yang perlu dicek keluar dari kelompok waktu, jadi keempat angka berjumlah total.
     for (const row of props.rows) {
+        if (needsReview(row)) continue
         if (row.tanggal < today.value) past.push(row)
         else if (row.tanggal === today.value) current.push(row)
         else future.push(row)
     }
-    const missing = props.rows.filter(needsReview)
     return [
-        { id: 'review', label: 'Perlu dicek', rows: missing },
+        { id: 'review', label: 'Perlu dicek', rows: props.rows.filter(needsReview) },
         { id: 'past', label: 'Sudah lewat', rows: past },
         { id: 'today', label: 'Hari ini', rows: current },
         { id: 'future', label: 'Mendatang', rows: future }
