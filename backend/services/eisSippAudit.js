@@ -100,7 +100,7 @@ async function getMonthlySippAudit(db, kind, period, { read = readMonthlyAudit, 
         reason: kind === 'witness'
             ? 'Pembanding lokal memakai jadwal dengan agenda yang menyebut saksi dan memeriksa apakah perkaranya punya catatan saksi bernama. Ini bukan daftar resmi Badilum.'
             : `Berdasarkan tanggal sidang. Unggahan tercatat jika SIPP lokal menyimpan rujukan berkas BAS; keberadaan fisik berkas dan penerimaan oleh MIS tidak diperiksa.${snapshotDay ? ` Jumlah lokal menghitung BAS yang diunggah sampai ${snapshotDay} (waktu snapshot EIS).` : ''}`,
-        context: { kind, rows, summary, cohort, checkedAt: new Date().toISOString() }
+        context: { kind, rows, summary, cohort, snapshotAt, checkedAt: new Date().toISOString() }
     };
 }
 

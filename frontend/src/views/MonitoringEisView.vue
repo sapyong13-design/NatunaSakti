@@ -930,7 +930,11 @@ onBeforeUnmount(() => {
                     <p v-if="localContext.kind === 'bas' && localContext.summary?.nonPdf" class="eis-bas-nonpdf" role="status">
                         Format non-PDF: <strong>{{ localContext.summary.nonPdf }}</strong> berkas BAS yang diunggah bukan PDF.
                     </p>
+                    <p v-if="localContext.kind === 'bas' && localContext.snapshotAt" class="eis-provenance">
+                        Snapshot EIS diambil <strong>{{ formatTime(localContext.snapshotAt) }}</strong>. Berkas yang diunggah sesudah jam itu belum masuk angka resmi; setiap baris mencantumkan jam unggahnya.
+                    </p>
                     <EisScheduleList :kind="localContext.kind" :checked-at="localContext.checkedAt"
+                        :snapshot-at="localContext.snapshotAt ?? null"
                         :return-context="{ from: 'eis', period, tab: active }"
                         :rows="localContext.kind === 'witness' ? localContext.cohort?.rows ?? [] : localContext.rows" />
                     <details class="eis-method">

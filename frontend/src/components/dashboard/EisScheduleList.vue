@@ -5,10 +5,12 @@ const props = defineProps({
     rows: { type: Array, required: true },
     kind: { type: String, required: true },
     checkedAt: { type: String, required: true },
+    snapshotAt: { type: String, default: null },
     returnContext: { type: Object, default: () => ({}) }
 })
 const dayFormat = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta', year: 'numeric', month: '2-digit', day: '2-digit' })
 const labelFormat = new Intl.DateTimeFormat('id-ID', { timeZone: 'UTC', day: 'numeric', month: 'short' })
+const uploadFormat = new Intl.DateTimeFormat('id-ID', { timeZone: 'Asia/Jakarta', dateStyle: 'medium', timeStyle: 'short' })
 const today = computed(() => dayFormat.format(new Date(props.checkedAt)))
 const groups = computed(() => {
     const past = [], current = [], future = []
@@ -37,7 +39,7 @@ function needsReview(row) {
 
 function state(row) {
     if (props.kind === 'bas' && row.futureSession) {
-        return { label: 'BAS untuk sidang yang belum terlaksana', tone: 'review' }
+        return { label: 'Diunggah, sidang belum terlaksana · dihitung Tidak', tone: 'review' }
     }
     if (!needsReview(row)) {
         if (props.kind === 'bas') {
@@ -59,6 +61,14 @@ function filledSections(row) {
 function labelDate(date) {
     return labelFormat.format(new Date(`${date}T00:00:00Z`))
 }
+
+// Waktu unggah diambil dari epoch pada nama berkas SIPP: tidak ada kolom unggahan terpisah.
+function uploadInfo(row) {
+    if (!row.uploadedAt || !Number.isFinite(Date.parse(row.uploadedAt))) return null
+    const stamp = `${uploadFormat.format(new Date(row.uploadedAt))} WIB`
+    if (row.countedByEis === false) return { text: `Diunggah ${stamp} · setelah snapshot EIS`, late: true }
+    return { text: `Diunggah ${stamp}`, late: false }
+}
 </script>
 
 <template>
@@ -76,6 +86,7 @@ function labelDate(date) {
                     <RouterLink v-if="row.id" :to="{ name: 'Data', query: { perkara: row.id, ...returnContext } }">{{ row.nomorPerkara }}</RouterLink>
                     <strong v-else>{{ row.nomorPerkara }}</strong>
                     <p v-if="kind === 'bas' && row.docName" class="schedule-file">{{ row.docName }}</p>
+                    <p v-if="kind === 'bas' && uploadInfo(row)" class="schedule-upload" :data-late="uploadInfo(row).late">{{ uploadInfo(row).text }}</p>
                     <details v-if="row.agenda || kind === 'bas'" class="schedule-extra">
                         <summary>{{ kind === 'bas' ? 'Agenda & isian BAS' : 'Agenda sidang' }}</summary>
                         <p v-if="row.agenda">{{ row.agenda }}</p>
@@ -106,6 +117,8 @@ function labelDate(date) {
 .schedule-state[data-tone='review'] { color: var(--danger); background: var(--danger-soft); }
 .schedule-state[data-tone='warn'] { color: var(--warn); background: var(--warn-soft); }
 .schedule-file { margin: .12rem 0 0; color: var(--text-2); font-size: .74rem; font-family: var(--font-mono, ui-monospace, monospace); overflow-wrap: anywhere; }
+.schedule-upload { margin: .1rem 0 0; color: var(--text-2); font-size: .74rem; font-variant-numeric: tabular-nums; }
+.schedule-upload[data-late='true'] { color: var(--warn); font-weight: 650; }
 .schedule-extra { margin-top: .15rem; color: var(--text-2); font-size: .77rem; }
 .schedule-extra summary { cursor: pointer; }
 .schedule-extra p { margin: .2rem 0 0; }
