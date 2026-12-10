@@ -931,7 +931,7 @@ onBeforeUnmount(() => {
                         Format non-PDF: <strong>{{ localContext.summary.nonPdf }}</strong> berkas BAS yang diunggah bukan PDF.
                     </p>
                     <p v-if="localContext.kind === 'bas' && localContext.snapshotAt" class="eis-provenance">
-                        Snapshot EIS diambil <strong>{{ formatTime(localContext.snapshotAt) }}</strong>. Berkas yang diunggah sesudah jam itu belum masuk angka resmi; setiap baris mencantumkan jam unggahnya.
+                        Snapshot EIS diambil <strong>{{ formatTime(localContext.snapshotAt) }}</strong>; berkas yang diunggah sesudah jam itu belum masuk angka resmi. Tanggal unggah tiap baris berasal dari epoch pada nama berkas SIPP, dan sekitar 5% berkas membawa jam 12 jam lebih awal — jadi jamnya perkiraan, tanggalnya yang dipakai menghitung.
                     </p>
                     <EisScheduleList :kind="localContext.kind" :checked-at="localContext.checkedAt"
                         :snapshot-at="localContext.snapshotAt ?? null"

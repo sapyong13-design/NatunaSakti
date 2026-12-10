@@ -10,7 +10,8 @@ const props = defineProps({
 })
 const dayFormat = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta', year: 'numeric', month: '2-digit', day: '2-digit' })
 const labelFormat = new Intl.DateTimeFormat('id-ID', { timeZone: 'UTC', day: 'numeric', month: 'short' })
-const uploadFormat = new Intl.DateTimeFormat('id-ID', { timeZone: 'Asia/Jakarta', dateStyle: 'medium', timeStyle: 'short' })
+const uploadDateFormat = new Intl.DateTimeFormat('id-ID', { timeZone: 'Asia/Jakarta', dateStyle: 'medium' })
+const uploadTimeFormat = new Intl.DateTimeFormat('id-ID', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit' })
 const today = computed(() => dayFormat.format(new Date(props.checkedAt)))
 const groups = computed(() => {
     const past = [], current = [], future = []
@@ -63,11 +64,16 @@ function labelDate(date) {
 }
 
 // Waktu unggah diambil dari epoch pada nama berkas SIPP: tidak ada kolom unggahan terpisah.
+// Sekitar 5% berkas (33/617 pada 2026) membawa epoch tepat 12 jam lebih awal dari jam SIPP,
+// jadi jam ini perkiraan; tanggal tetap menjadi dasar hitungan.
 function uploadInfo(row) {
     if (!row.uploadedAt || !Number.isFinite(Date.parse(row.uploadedAt))) return null
-    const stamp = `${uploadFormat.format(new Date(row.uploadedAt))} WIB`
-    if (row.countedByEis === false) return { text: `Diunggah ${stamp} · setelah snapshot EIS`, late: true }
-    return { text: `Diunggah ${stamp}`, late: false }
+    const at = new Date(row.uploadedAt)
+    const dateText = uploadDateFormat.format(at)
+    const timeText = uploadTimeFormat.format(at)
+    const title = 'Jam diambil dari epoch pada nama berkas SIPP; sebagian berkas tercatat 12 jam lebih awal, jadi jam ini perkiraan.'
+    const late = row.countedByEis === false
+    return { dateText, timeText, late, title, suffix: late ? ' · setelah snapshot EIS' : '' }
 }
 </script>
 
@@ -86,7 +92,7 @@ function uploadInfo(row) {
                     <RouterLink v-if="row.id" :to="{ name: 'Data', query: { perkara: row.id, ...returnContext } }">{{ row.nomorPerkara }}</RouterLink>
                     <strong v-else>{{ row.nomorPerkara }}</strong>
                     <p v-if="kind === 'bas' && row.docName" class="schedule-file">{{ row.docName }}</p>
-                    <p v-if="kind === 'bas' && uploadInfo(row)" class="schedule-upload" :data-late="uploadInfo(row).late">{{ uploadInfo(row).text }}</p>
+                    <p v-if="kind === 'bas' && uploadInfo(row)" class="schedule-upload" :data-late="uploadInfo(row).late" :title="uploadInfo(row).title">Diunggah <strong>{{ uploadInfo(row).dateText }}</strong> · {{ uploadInfo(row).timeText }} WIB{{ uploadInfo(row).suffix }}</p>
                     <details v-if="row.agenda || kind === 'bas'" class="schedule-extra">
                         <summary>{{ kind === 'bas' ? 'Agenda & isian BAS' : 'Agenda sidang' }}</summary>
                         <p v-if="row.agenda">{{ row.agenda }}</p>
