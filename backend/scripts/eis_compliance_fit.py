@@ -93,8 +93,9 @@ RULES = {
         'Tanggal putusan' AS event_label
         FROM perkara_putusan x JOIN perkara p USING(perkara_id)
         LEFT JOIN perkara_putusan_anonim a USING(perkara_id)
-        WHERE p.pihak_dipublikasikan='T' AND x.tanggal_putusan >= %s AND x.tanggal_putusan < %s ORDER BY x.tanggal_putusan,p.perkara_id""",
-        'Putusan bulan terpilih yang ditandai tidak dipublikasikan (wajib anonimisasi). Rujukan dokumen atau teks anonimisasi diperiksa; kesesuaian dengan SK KMA tidak.'),
+        WHERE (p.pihak_dipublikasikan='T' OR COALESCE(p.jenis_perkara_nama,'') REGEXP 'Anak|Perlindungan')
+          AND x.tanggal_putusan >= %s AND x.tanggal_putusan < %s ORDER BY x.tanggal_putusan,p.perkara_id""",
+        'Putusan bulan terpilih yang ditandai tidak dipublikasikan atau perkara anak (wajib anonimisasi). Rujukan dokumen atau teks anonimisasi diperiksa; kesesuaian dengan SK KMA tidak.'),
     'agenda-terakhir': presence("""SELECT p.nomor_perkara,x.tanggal_putusan AS event_at,
         CASE WHEN LOWER(COALESCE(j.agenda,'')) REGEXP 'putusan|penetapan' THEN 1 ELSE 0 END AS present,
         'Tanggal putusan' AS event_label

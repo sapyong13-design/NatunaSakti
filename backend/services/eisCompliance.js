@@ -212,8 +212,10 @@ function readCompliance(key, period, cutoff) {
 }
 
 async function getLocalCompliance(db, key, period, asOf, expect) {
-    const sync = asOf || db.prepare('SELECT MAX(sipp_last_sync) AS at FROM perkara WHERE sipp_synced = 1').get()?.at;
-    const cutoff = /^\d{4}-\d{2}-\d{2}/.test(String(sync ?? '')) ? String(sync).slice(0, 10) : null;
+    // Baris dibaca langsung dari SIPP lewat SSH, bukan dari cache perkara lokal, sehingga
+    // MAX(sipp_last_sync) tidak boleh dipakai sebagai batas: cache yang tertinggal membuat
+    // periode berjalan tampak kosong. Batas snapshot EIS diterapkan per baris di bawah.
+    const cutoff = asOf ?? null;
     const data = await readCompliance(key, period, cutoff);
     const localCase = db.prepare('SELECT id FROM perkara WHERE nomor_perkara = ? AND sipp_synced = 1');
     const counts = { matched: 0, review: 0, unknown: 0 };
@@ -245,7 +247,7 @@ async function getLocalCompliance(db, key, period, asOf, expect) {
     });
     return {
         status: 'partial', findings: [],
-        reason: cutoff ? `${data.basis} Data dibatasi sampai ${cutoff} sesuai sinkron terakhir.` : data.basis,
+        reason: cutoff ? `${data.basis} Data dibaca dari SIPP sampai ${cutoff} (batas manual).` : data.basis,
         context: { kind: 'compliance', basis: data.basis, cutoff, rows, counts, nonPdfCount, checkedAt: new Date().toISOString() }
     };
 }

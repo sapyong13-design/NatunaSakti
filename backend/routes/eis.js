@@ -113,7 +113,7 @@ module.exports = function createEisRouter(db, official, { misReader = fetchMisSy
             if (!audit) return res.json(getEisFindings(db, req.eisPeriod, label));
             if (audit.notCaseBased) return res.json({ status: 'not_case_based', reason: audit.notCaseBased, findings: [] });
             const asOf = typeof req.query.asOf === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.asOf) ? req.query.asOf : undefined;
-            if (req.query.asOf !== undefined && !asOf) return res.status(400).json({ error: 'Tanggal sinkron tidak valid.' });
+            if (req.query.asOf !== undefined && !asOf) return res.status(400).json({ error: 'Tanggal batas tidak valid.' });
             try {
                 return res.json(await getLocalCompliance(db, audit.key, req.eisPeriod, asOf, { ...officialExpectation(snapshot, tab.id), snapshotAt: snapshot.fetchedAt ?? null }));
             } catch (error) {

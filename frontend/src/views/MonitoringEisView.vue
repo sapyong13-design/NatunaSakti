@@ -832,7 +832,7 @@ onBeforeUnmount(() => {
                                     <dd>
                                         <button v-if="cellNumber(detail.values[cell]) !== null" type="button" class="eis-count"
                                             :class="{ 'eis-count-alert': officialCount(header, detail.values[cell]) > 0 }" :disabled="busy"
-                                            :aria-label="`Periksa temuan lokal untuk ${row.label}${detail.label ? ` — ${detail.label}` : ''}; Tidak resmi: ${detail.values[cell] || 'belum dinilai'}`"
+                                            :aria-label="`Periksa temuan lokal untuk ${row.label}${detail.label ? ` — ${detail.label}` : ''}; ${header} resmi: ${detail.values[cell] || 'belum dinilai'}`"
                                             @click="openFindings($event, row, detail, index, officialCount(header, detail.values[cell]))">{{ detail.values[cell] || '—' }}</button>
                                         <template v-else>{{ detail.values[cell] || '—' }}</template>
                                     </dd>
