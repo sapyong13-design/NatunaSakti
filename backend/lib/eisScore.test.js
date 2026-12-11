@@ -132,6 +132,29 @@ test('skor total = rata-rata konversi komponen', () => {
     assert.equal(result.components.length, 4);
 });
 
+// Desember 2026 di Badilum: rata-rata konversi yang sudah dibulatkan 89,515 → 89,52,
+// sedangkan rata-rata rasio aslinya 89,5148 → 89,51 (angka resmi). Total harus
+// memakai rasio asli.
+test('skor total dirata-ratakan dari rasio asli, bukan konversi terbulatkan', () => {
+    const snap = snapshot(
+        [
+            { id: 'kinerja', rows: [row('A', 130, [['130', '125', '5']], '(Nilai Maksimal 130)')] },
+            { id: 'kepatuhan', rows: [row('B', 442.67, [['442.67', '421.35', '21.32']], '(Nilai Maksimal 442.67)')] },
+            { id: 'kelengkapan', rows: [row('C', 135, [['135', '128.46', '6.54']], '(Nilai Maksimal 135)')] },
+            { id: 'kesesuaian', rows: [row('D', 235, [['235', '168.18', '66.82']], '(Nilai Maksimal 235)')] }
+        ],
+        [['kinerja', 130, 125, 96.15], ['kepatuhan', 442.67, 421.35, 95.18],
+            ['kelengkapan', 135, 128.46, 95.16], ['kesesuaian', 235, 168.18, 71.57]],
+        89.51
+    );
+    const result = scoreSnapshot(snap);
+    assert.deepEqual(result.components.map((item) => item.konversi), [96.15, 95.18, 95.16, 71.57]);
+    const rounded = result.components.reduce((sum, item) => sum + item.konversi, 0) / 4;
+    assert.equal(rounded.toFixed(3), '89.515');
+    assert.equal(result.total, 89.51);
+    assert.equal(result.officialTotal, 89.51);
+});
+
 test('peta keselarasan menandai sub-bagian yang belum cocok dan membiarkan yang cocok', () => {
     const { rowParity } = require('./eisParity');
     const kasasi = rowParity('kepatuhan', {

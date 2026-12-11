@@ -141,8 +141,10 @@ function scoreSnapshot(snapshot) {
             official: officialComponent(snapshot, id)
         });
     }
-    const konversiList = components.map((item) => item.konversi).filter((value) => value !== null);
-    const total = konversiList.length ? round2(konversiList.reduce((a, b) => a + b, 0) / konversiList.length) : null;
+    // Rata-ratakan rasio asli, bukan konversi yang sudah dibulatkan: Desember 2026
+    // memberi 89,5148 → 89,51 (resmi), sedangkan rata-rata nilai bulat 89,515 → 89,52.
+    const ratios = components.filter((item) => item.konversi !== null && item.maks > 0).map((item) => 100 * item.peroleh / item.maks);
+    const total = ratios.length ? round2(ratios.reduce((a, b) => a + b, 0) / ratios.length) : null;
     return {
         components,
         total,
