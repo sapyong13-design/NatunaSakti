@@ -14,20 +14,24 @@ npm --prefix backend ci --omit=dev --no-audit --no-fund
 npm --prefix frontend ci --include=dev --no-audit --no-fund
 python -m pip install --disable-pip-version-check -r backend/requirements.txt
 npm --prefix frontend run build -- --base=/natunasakti/
+
 # better-sqlite3 >=13 memakai Node-API dan mengirim prebuild linux-x64 yang
-# membutuhkan GLIBC 2.34; CentOS 7 hanya punya 2.17. Prebuild yang ada membuat
-# node-gyp melewati kompilasi, jadi modul baru gagal dimuat saat runtime.
-# Hapus prebuild lalu bangun dari sumber dengan Zig (C++20, glibc 2.17).
+# membutuhkan GLIBC 2.29+, sedangkan CentOS 7 hanya 2.17. Prebuild yang ada
+# membuat node-gyp melewati kompilasi, jadi modul baru gagal dimuat saat runtime.
+# Perlu dibangun dari sumber dengan Zig (C++20, target glibc 2.17).
+# Catatan: `npm rebuild` melaporkan sukses tanpa mengompilasi apa pun untuk
+# paket ini, jadi node-gyp dipanggil langsung.
 load_better_sqlite3() {
-    node -e 'const db=new (require("./backend/node_modules/better-sqlite3"))(":memory:"); db.close()'
+    node -e 'const db=new (require("./backend/node_modules/better-sqlite3"))(":memory:"); db.exec("CREATE TABLE t(a)"); db.close()'
 }
 if ! load_better_sqlite3 2>/dev/null; then
-    echo "better-sqlite3 prebuild tidak dapat dimuat; membangun dari sumber..." >&2
+    echo "better-sqlite3 tidak dapat dimuat; membangun dari sumber..." >&2
     rm -rf backend/node_modules/better-sqlite3/prebuilds
-    npm --prefix backend rebuild better-sqlite3 --no-audit --no-fund
+    ( cd backend/node_modules/better-sqlite3 &&
+      node "$root/runtime/node/lib/node_modules/npm/node_modules/node-gyp/bin/node-gyp.js" rebuild --release )
     if ! load_better_sqlite3; then
-        echo "better-sqlite3 gagal dibangun di CentOS 7; service TIDAK di-restart." >&2
-        echo "Kembalikan ke versi sebelumnya: cd $root/app && git reset --hard HEAD~1 && sh deploy/update-centos.sh" >&2
+        echo "better-sqlite3 gagal dibangun; service TIDAK di-restart." >&2
+        echo "Rollback: cd $root/app && git reset --hard \$(cat /root/deploy-prev-commit.txt || echo HEAD~1) && sh deploy/update-centos.sh" >&2
         exit 1
     fi
 fi
