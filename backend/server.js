@@ -1145,7 +1145,7 @@ app.get('/api/perkara/:id', (req, res) => {
 // Create perkara
 app.post('/api/perkara', (req, res) => {
     try {
-        const { nama_perkara, nomor_perkara, para_pihak, tahun_masuk, tanggal_putus, keterangan, jenis_perkara } = req.body;
+        const { nama_perkara, nomor_perkara, para_pihak, tahun_masuk, tanggal_putus, keterangan, jenis_perkara } = req.body ?? {};
 
         const stmt = db.prepare(`
             INSERT INTO perkara (nama_perkara, nomor_perkara, para_pihak, tahun_masuk, tanggal_putus, keterangan, jenis_perkara)
@@ -1167,7 +1167,7 @@ app.post('/api/perkara', (req, res) => {
 // Update perkara
 app.put('/api/perkara/:id', (req, res) => {
     try {
-        const { nama_perkara, nomor_perkara, para_pihak, tahun_masuk, tanggal_putus, keterangan, jenis_perkara } = req.body;
+        const { nama_perkara, nomor_perkara, para_pihak, tahun_masuk, tanggal_putus, keterangan, jenis_perkara } = req.body ?? {};
 
         const stmt = db.prepare(`
             UPDATE perkara
