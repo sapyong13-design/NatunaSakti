@@ -208,13 +208,13 @@ const latestJadwal = computed(() => {
 }
 
 [data-mode="light"] .ns-enhanced-tooltip {
-    background: #ffffff;
-    border-color: #e5e7eb;
+    background: var(--bg2);
+    border-color: var(--border);
 }
 
 [data-mode="dark"] .ns-enhanced-tooltip {
-    background: #1e2129;
-    border-color: #2d3748;
+    background: var(--bg3);
+    border-color: var(--border);
 }
 
 .ns-tooltip-enter-active,

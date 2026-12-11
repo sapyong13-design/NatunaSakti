@@ -1,4 +1,5 @@
 import { createApp } from 'vue'
+import './assets/styles/fonts.css'
 import './assets/styles/design-tokens.css'
 import './assets/styles/design-bookman.css'
 import './assets/styles/design-responsive.css'

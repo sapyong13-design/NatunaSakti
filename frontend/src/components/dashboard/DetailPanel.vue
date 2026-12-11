@@ -644,13 +644,13 @@ watch(() => props.open, async (open) => {
 }
 
 [data-mode="light"] .ns-jadwal-progress-wrap {
-    background: #f9fafb;
-    border-color: #e5e7eb;
+    background: var(--bg3);
+    border-color: var(--border);
 }
 
 [data-mode="dark"] .ns-jadwal-progress-wrap {
-    background: #1a1d23;
-    border-color: #2d3748;
+    background: var(--bg2);
+    border-color: var(--border);
 }
 
 .ns-jadwal-progress-info {
@@ -663,24 +663,24 @@ watch(() => props.open, async (open) => {
 .ns-progress-label {
     font-size: 12px;
     font-weight: 600;
-    color: #1f2937;
+    color: var(--text);
     text-transform: uppercase;
     letter-spacing: 0.06em;
 }
 
 [data-mode="dark"] .ns-progress-label {
-    color: #e5e7eb;
+    color: var(--text);
 }
 
 .ns-progress-value {
     font-size: 11px;
     font-weight: 500;
-    color: #6b7280;
+    color: var(--text-2);
     font-family: "JetBrains Mono", monospace;
 }
 
 [data-mode="dark"] .ns-progress-value {
-    color: #9ca3af;
+    color: var(--text-2);
 }
 
 .ns-jadwal-progress-bar {
@@ -692,11 +692,11 @@ watch(() => props.open, async (open) => {
 }
 
 [data-mode="light"] .ns-jadwal-progress-bar {
-    background: #e5e7eb;
+    background: var(--border);
 }
 
 [data-mode="dark"] .ns-jadwal-progress-bar {
-    background: #2d3748;
+    background: var(--surface-2);
 }
 
 .ns-jadwal-progress-fill {
@@ -799,13 +799,13 @@ watch(() => props.open, async (open) => {
 }
 
 [data-mode="light"] .ns-jadwal-card {
-    background: #ffffff;
-    border-color: #e5e7eb;
+    background: var(--bg2);
+    border-color: var(--border);
 }
 
 [data-mode="dark"] .ns-jadwal-card {
-    background: #1e2129;
-    border-color: #2d3748;
+    background: var(--bg3);
+    border-color: var(--border);
 }
 
 /* Timeline Dot - Optimized */
@@ -814,13 +814,13 @@ watch(() => props.open, async (open) => {
 }
 
 [data-mode="light"] .ns-jadwal-card::after {
-    background: #ffffff;
-    border-color: #d1d5db;
+    background: var(--bg2);
+    border-color: var(--border);
 }
 
 [data-mode="dark"] .ns-jadwal-card::after {
-    background: #1e2129;
-    border-color: #4a5568;
+    background: var(--bg3);
+    border-color: var(--text-2);
 }
 
 /* Simplified hover effect - no shadow for performance */
@@ -1041,20 +1041,20 @@ watch(() => props.open, async (open) => {
 
 .ns-jadwal-past-badge {
     background: var(--surface-2);
-    color: #9ca3af;
+    color: var(--text-2);
     border: 1px solid var(--border);
 }
 
 [data-mode="light"] .ns-jadwal-past-badge {
-    background: #f3f4f6;
-    color: #9ca3af;
-    border-color: #e5e7eb;
+    background: var(--bg3);
+    color: var(--text-2);
+    border-color: var(--border);
 }
 
 [data-mode="dark"] .ns-jadwal-past-badge {
-    background: #2d3748;
-    color: #9ca3af;
-    border-color: #4a5568;
+    background: var(--surface-2);
+    color: var(--text-2);
+    border-color: var(--text-2);
 }
 
 /* Date & Time Row */
@@ -1071,13 +1071,13 @@ watch(() => props.open, async (open) => {
     gap: 6px;
     font-size: 12px;
     font-weight: 700;
-    color: #1f2937;
+    color: var(--text);
     text-transform: uppercase;
     letter-spacing: 0.04em;
 }
 
 [data-mode="dark"] .ns-jadwal-date {
-    color: #e5e7eb;
+    color: var(--text);
 }
 
 .ns-jadwal-time {
@@ -1101,7 +1101,7 @@ watch(() => props.open, async (open) => {
 .ns-jadwal-agenda {
     font-size: 14px;
     font-weight: 600;
-    color: #1f2937;
+    color: var(--text);
     line-height: 1.5;
 }
 
@@ -1115,14 +1115,14 @@ watch(() => props.open, async (open) => {
     gap: 5px;
     padding: 6px 10px;
     font-size: 12px;
-    color: #6b7280;
-    background: #f3f4f6;
+    color: var(--text-2);
+    background: var(--bg3);
     border-radius: 6px;
 }
 
 [data-mode="dark"] .ns-jadwal-room {
-    color: #9ca3af;
-    background: #2d3748;
+    color: var(--text-2);
+    background: var(--surface-2);
 }
 
 .ns-jadwal-postponed {
@@ -1161,13 +1161,13 @@ watch(() => props.open, async (open) => {
 }
 
 [data-mode="light"] .ns-jadwal-skeleton {
-    background: #ffffff;
-    border-color: #e5e7eb;
+    background: var(--bg2);
+    border-color: var(--border);
 }
 
 [data-mode="dark"] .ns-jadwal-skeleton {
-    background: #1e2129;
-    border-color: #2d3748;
+    background: var(--bg3);
+    border-color: var(--border);
 }
 
 .ns-jadwal-skeleton::before {
@@ -1177,14 +1177,14 @@ watch(() => props.open, async (open) => {
     top: 18px;
     width: 8px;
     height: 8px;
-    background: #e5e7eb;
+    background: var(--border);
     border: 2px solid #d1d5db;
     border-radius: 50%;
 }
 
 [data-mode="dark"] .ns-jadwal-skeleton::before {
-    background: #2d3748;
-    border-color: #4a5568;
+    background: var(--surface-2);
+    border-color: var(--text-2);
 }
 
 .ns-jadwal-skeleton-date {
@@ -1301,13 +1301,13 @@ watch(() => props.open, async (open) => {
 }
 
 [data-mode="light"] .ns-jadwal-empty {
-    background: #f9fafb;
-    border-color: #e5e7eb;
+    background: var(--bg3);
+    border-color: var(--border);
 }
 
 [data-mode="dark"] .ns-jadwal-empty {
-    background: #1a1d23;
-    border-color: #2d3748;
+    background: var(--bg2);
+    border-color: var(--border);
 }
 
 .ns-jadwal-empty-icon {
@@ -1318,38 +1318,38 @@ watch(() => props.open, async (open) => {
     background: var(--surface);
     border-radius: 14px;
     margin-bottom: 16px;
-    color: #9ca3af;
+    color: var(--text-2);
 }
 
 [data-mode="light"] .ns-jadwal-empty-icon {
-    background: #ffffff;
-    color: #9ca3af;
+    background: var(--bg2);
+    color: var(--text-2);
 }
 
 [data-mode="dark"] .ns-jadwal-empty-icon {
-    background: #1e2129;
-    color: #6b7280;
+    background: var(--bg3);
+    color: var(--text-2);
 }
 
 .ns-jadwal-empty p {
     margin: 0 0 6px;
     font-size: 14px;
     font-weight: 600;
-    color: #1f2937;
+    color: var(--text);
 }
 
 [data-mode="dark"] .ns-jadwal-empty p {
-    color: #e5e7eb;
+    color: var(--text);
 }
 
 .ns-jadwal-empty span {
     font-size: 12px;
-    color: #6b7280;
+    color: var(--text-2);
     line-height: 1.5;
 }
 
 [data-mode="dark"] .ns-jadwal-empty span {
-    color: #9ca3af;
+    color: var(--text-2);
 }
 
 /* Micro-interaction pada Buttons */
@@ -1406,11 +1406,11 @@ watch(() => props.open, async (open) => {
 }
 
 [data-mode="light"] .ns-detail-panel {
-    background: #ffffff;
+    background: var(--bg2);
 }
 
 [data-mode="dark"] .ns-detail-panel {
-    background: #1a1d23;
+    background: var(--bg2);
 }
 
 .ns-detail-head {
@@ -1580,7 +1580,7 @@ watch(() => props.open, async (open) => {
 
 [data-mode="light"] .ns-jadwal-section {
     background: rgba(255, 255, 255, 0.98);
-    border-bottom-color: #e5e7eb;
+    border-bottom-color: var(--text);
 }
 
 [data-mode="dark"] .ns-jadwal-section {
@@ -1600,31 +1600,31 @@ watch(() => props.open, async (open) => {
 }
 
 [data-mode="light"] .ns-detail-status-card {
-    background: #f9fafb;
+    background: var(--bg3);
 }
 
 [data-mode="dark"] .ns-detail-status-card {
-    background: #1e2129;
+    background: var(--bg3);
 }
 
 .ns-detail-status-card > div {
     font-size: 13px;
-    color: #1f2937;
+    color: var(--text);
     font-weight: 500;
 }
 
 [data-mode="dark"] .ns-detail-status-card > div {
-    color: #e5e7eb;
+    color: var(--text);
 }
 
 .ns-detail-status-sub {
     font-size: 12px;
-    color: #6b7280;
+    color: var(--text-2);
     margin-top: 2px;
 }
 
 [data-mode="dark"] .ns-detail-status-sub {
-    color: #9ca3af;
+    color: var(--text-2);
 }
 
 .ns-detail-section {
@@ -1634,14 +1634,14 @@ watch(() => props.open, async (open) => {
 .ns-detail-section-title {
     font-size: 13.5px;
     font-weight: 700;
-    color: #1f2937;
+    color: var(--text);
     text-transform: uppercase;
     letter-spacing: 0.06em;
     margin-bottom: 12px;
 }
 
 [data-mode="dark"] .ns-detail-section-title {
-    color: #e5e7eb;
+    color: var(--text);
 }
 
 .ns-detail-grid {
@@ -1657,34 +1657,34 @@ watch(() => props.open, async (open) => {
 }
 
 [data-mode="light"] .ns-detail-field {
-    background: #f9fafb;
+    background: var(--bg3);
 }
 
 [data-mode="dark"] .ns-detail-field {
-    background: #1e2129;
+    background: var(--bg3);
 }
 
 .ns-detail-field-label {
     font-size: 11.5px;
     font-weight: 600;
-    color: #6b7280;
+    color: var(--text-2);
     text-transform: uppercase;
     letter-spacing: 0.03em;
     margin-bottom: 4px;
 }
 
 [data-mode="dark"] .ns-detail-field-label {
-    color: #9ca3af;
+    color: var(--text-2);
 }
 
 .ns-detail-field-value {
     font-size: 13.5px;
     font-weight: 500;
-    color: #1f2937;
+    color: var(--text);
 }
 
 [data-mode="dark"] .ns-detail-field-value {
-    color: #e5e7eb;
+    color: var(--text);
 }
 
 .ns-detail-actions {
@@ -1717,7 +1717,7 @@ watch(() => props.open, async (open) => {
     justify-content: center;
     width: 32px;
     height: 32px;
-    color: #6b7280;
+    color: var(--text-2);
     background: transparent;
     border: none;
     border-radius: 8px;
@@ -1726,17 +1726,17 @@ watch(() => props.open, async (open) => {
 }
 
 [data-mode="dark"] .ns-icon-btn {
-    color: #9ca3af;
+    color: var(--text-2);
 }
 
 .ns-icon-btn:hover {
-    color: #1f2937;
-    background: #f3f4f6;
+    color: var(--text);
+    background: var(--bg3);
 }
 
 [data-mode="dark"] .ns-icon-btn:hover {
     color: #f3f4f6;
-    background: #2d3748;
+    background: var(--surface-2);
 }
 
 /* Button Styles */
@@ -1755,12 +1755,12 @@ watch(() => props.open, async (open) => {
 
 .ns-btn-ghost {
     color: #4b5563;
-    background: #f3f4f6;
+    background: var(--bg3);
 }
 
 [data-mode="dark"] .ns-btn-ghost {
     color: #d1d5db;
-    background: #2d3748;
+    background: var(--surface-2);
 }
 
 .ns-btn-danger {

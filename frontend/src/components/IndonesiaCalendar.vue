@@ -160,7 +160,7 @@ function fmtDisplay(iso) {
 <style scoped>
 .ns-cal {
     width: 296px;
-    background: #ffffff;
+    background: var(--bg2);
     border: 1px solid var(--border);
     border-radius: 14px;
     box-shadow: 0 8px 32px rgba(0,0,0,0.14);
@@ -423,7 +423,7 @@ function fmtDisplay(iso) {
 
 /* Dark mode - clean, readable */
 [data-mode="dark"] .ns-cal {
-    background: #1e2129;
+    background: var(--bg3);
     border-color: #374151;
 }
 [data-mode="dark"] .ns-cal-nav-title {
@@ -436,7 +436,7 @@ function fmtDisplay(iso) {
     color: #f87171;
 }
 [data-mode="dark"] .ns-cal-num {
-    color: #e5e7eb;
+    color: var(--text);
 }
 [data-mode="dark"] .ns-cal-hint {
     color: #d1d5db;
@@ -445,7 +445,7 @@ function fmtDisplay(iso) {
     color: #f87171;
 }
 [data-mode="dark"] .ns-cal-legend {
-    color: #9ca3af;
+    color: var(--text-2);
     border-top-color: #374151;
 }
 </style>

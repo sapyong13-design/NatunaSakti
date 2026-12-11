@@ -607,7 +607,7 @@ const paraPihakPreview = computed(() => {
 
 /* Mode-specific styles */
 [data-mode="light"] .ns-jadwal-preview {
-    background: #ffffff;
+    background: var(--bg2);
     border-color: rgba(74, 28, 27, 0.15);
 }
 
@@ -641,7 +641,7 @@ const paraPihakPreview = computed(() => {
 }
 
 .ns-jadwal-preview.status-completed {
-    border-left-color: #9ca3af;
+    border-left-color: var(--text-2);
 }
 
 .ns-jadwal-preview.status-missed {
@@ -655,7 +655,7 @@ const paraPihakPreview = computed(() => {
 
 .ns-jadwal-preview.status-completed .ns-jadwal-status-indicator {
     background: rgba(156, 163, 175, 0.15);
-    color: #9ca3af;
+    color: var(--text-2);
 }
 
 .ns-jadwal-preview.status-completed .ns-status-icon {

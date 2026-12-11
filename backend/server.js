@@ -674,7 +674,7 @@ app.get('/api/laporan/mingguan/:jenis/data', (req, res) => {
 // Get all perkara
 app.get('/api/perkara', (req, res) => {
     try {
-        const { jenis_perkara, tahun_masuk, page = 1, limit = 50 } = req.query;
+        const { jenis_perkara, tahun_masuk, q, page = 1, limit = 50 } = req.query;
 
         const offset = (parseInt(page) - 1) * parseInt(limit);
 
@@ -683,18 +683,25 @@ app.get('/api/perkara', (req, res) => {
         const params = [];
         const countParams = [];
 
-        if (jenis_perkara || tahun_masuk) {
-            const conditions = [];
-            if (jenis_perkara) {
-                conditions.push('jenis_perkara = ?');
-                params.push(jenis_perkara);
-                countParams.push(jenis_perkara);
-            }
-            if (tahun_masuk) {
-                conditions.push('tahun_masuk = ?');
-                params.push(tahun_masuk);
-                countParams.push(tahun_masuk);
-            }
+        const conditions = [];
+        if (jenis_perkara) {
+            conditions.push('jenis_perkara = ?');
+            params.push(jenis_perkara);
+            countParams.push(jenis_perkara);
+        }
+        if (tahun_masuk) {
+            conditions.push('tahun_masuk = ?');
+            params.push(tahun_masuk);
+            countParams.push(tahun_masuk);
+        }
+        // Pencarian teks untuk command palette: nomor, nama perkara, dan pihak.
+        if (typeof q === 'string' && q.trim()) {
+            const needle = `%${q.trim().replace(/[%_\\]/g, '')}%`;
+            conditions.push('(nomor_perkara LIKE ? OR nama_perkara LIKE ? OR para_pihak LIKE ?)');
+            params.push(needle, needle, needle);
+            countParams.push(needle, needle, needle);
+        }
+        if (conditions.length) {
             query += ' WHERE ' + conditions.join(' AND ');
             countQuery += ' WHERE ' + conditions.join(' AND ');
         }

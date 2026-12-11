@@ -4,7 +4,7 @@
    Color: Mahogany & Gold
    ============================================================ */
 
-@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;450;500;600;700;800&display=swap');
+/* Font dimuat dari ./fonts.css (self-hosted, lihat main.js). */
 
 * { box-sizing: border-box; }
 

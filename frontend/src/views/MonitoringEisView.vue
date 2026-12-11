@@ -120,6 +120,20 @@ function snapshotTotalScore(snap, compScore) {
     }
     return typeof compScore?.total === 'number' ? compScore.total : null
 }
+// Jam berdetak tiap menit supaya label umur snapshot ikut berubah tanpa reload.
+const nowTick = ref(Date.now())
+let ageTimer
+const snapshotAge = computed(() => {
+    const at = snapshot.value?.fetchedAt ? Date.parse(snapshot.value.fetchedAt) : NaN
+    if (!Number.isFinite(at)) return null
+    const minutes = Math.max(0, Math.floor((nowTick.value - at) / 60_000))
+    const text = minutes < 1 ? 'baru saja'
+        : minutes < 60 ? `${minutes} menit lalu`
+            : minutes < 1440 ? `${Math.floor(minutes / 60)} jam lalu`
+                : `${Math.floor(minutes / 1440)} hari lalu`
+    // Badilum menerbitkan ulang harian; lewat 24 jam berarti angka kemungkinan sudah basi.
+    return { text, stale: minutes >= 1440 }
+})
 const prevMonthDelta = computed(() => {
     const curr = snapshotTotalScore(snapshot.value, computedScore.value)
     const prev = snapshotTotalScore(prevOfficial.value?.snapshot, prevComputedScore.value)
@@ -574,11 +588,13 @@ onMounted(() => {
     void loadTrend()
     void loadMisStatus()
     snapshotPoll = window.setInterval(pollSnapshot, snapshotPollInterval)
+    ageTimer = window.setInterval(() => { nowTick.value = Date.now() }, 60_000)
     document.addEventListener('visibilitychange', pollSnapshot)
 })
 onBeforeUnmount(() => {
     if (scoreAnimFrame) cancelAnimationFrame(scoreAnimFrame)
     window.clearInterval(snapshotPoll)
+    window.clearInterval(ageTimer)
     document.removeEventListener('visibilitychange', pollSnapshot)
     officialRequest?.abort()
     officialRequest = undefined
@@ -641,13 +657,16 @@ onBeforeUnmount(() => {
                     {{ busy ? 'Memuat EIS…' : 'Muat ulang EIS' }}
                 </button>
             </div>
-            <div class="eis-source" role="status" :data-state="official?.status">
+            <div class="eis-source" :data-state="official?.status">
                 <span class="eis-source-dot" aria-hidden="true" />
                 <div class="eis-source-copy">
-                    <strong>{{ !validPeriod ? 'Pilih satu bulan' : busy ? 'Memuat EIS Badilum…' : officialStatus[official?.status] }}</strong>
+                    <strong aria-live="polite">{{ !validPeriod ? 'Pilih satu bulan' : busy ? 'Memuat EIS Badilum…' : officialStatus[official?.status] }}</strong>
                     <span v-if="snapshot">Diambil dari Badilum · {{ formatTime(snapshot.fetchedAt) }}</span>
                     <span v-if="snapshot && (busy || official?.status !== 'ready')">Menampilkan snapshot terakhir.</span>
                 </div>
+                <span v-if="snapshotAge" class="eis-age" :data-stale="snapshotAge.stale" :title="`Snapshot diambil ${formatTime(snapshot.fetchedAt)}`">
+                    {{ snapshotAge.text }}
+                </span>
             </div>
         </div>
         <Transition name="eis-reveal">
@@ -916,7 +935,12 @@ onBeforeUnmount(() => {
                     <h3>Pemeriksaan SIPP lokal</h3>
                     <span v-if="localContext?.checkedAt">Diperiksa {{ formatTime(localContext.checkedAt) }}</span>
                 </div>
-                <p v-if="checking" role="status">Memeriksa data SIPP lokal…</p>
+                <div v-if="checking" class="eis-audit-skeleton" role="status" aria-label="Memeriksa data SIPP lokal">
+                    <span class="eis-skeleton-bar" style="width: 46%"></span>
+                    <span class="eis-skeleton-bar" style="width: 88%"></span>
+                    <span class="eis-skeleton-bar" style="width: 72%"></span>
+                    <span class="eis-skeleton-bar" style="width: 60%"></span>
+                </div>
                 <EisComplianceList v-else-if="localContext?.kind === 'compliance'" :audit="localContext" :return-context="{ from: 'eis', period, tab: active }" />
                 <template v-else-if="result && !localContext?.summary">
                     <p class="eis-provenance" role="status"><strong>{{ localStatus[result.status] }}.</strong> {{ result.reason }}</p>
@@ -1066,6 +1090,8 @@ onBeforeUnmount(() => {
 .eis-source[data-state='unavailable'] .eis-source-dot { background: var(--danger); box-shadow: 0 0 8px color-mix(in srgb, var(--danger) 55%, transparent); }
 .eis-source-copy { display: grid; gap: .08rem; }
 .eis-source-copy span { color: var(--text-2); font-size: .78rem; }
+.eis-age { margin-inline-start: .55rem; padding: .12rem .45rem; border: 1px solid var(--border); border-radius: 999px; color: var(--text-2); font-size: .72rem; font-weight: 650; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.eis-age[data-stale='true'] { border-color: color-mix(in srgb, var(--warn) 45%, transparent); background: var(--warn-soft); color: var(--warn); }
 
 /* Indicators list & readability */
 .eis-toolbar-switches { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
@@ -1205,6 +1231,9 @@ onBeforeUnmount(() => {
 .eis-about summary { cursor: pointer; font-weight: 650; }
 .eis-about p { margin-top: .35rem; line-height: 1.5; }
 .eis-local-bar { padding-top: .75rem; border-top: 1px solid var(--border); }
+.eis-audit-skeleton { display: grid; gap: .5rem; padding: .2rem 0; }
+.eis-skeleton-bar { display: block; height: .95rem; border-radius: 6px; background: linear-gradient(90deg, var(--bg3) 25%, color-mix(in srgb, var(--bg3) 55%, var(--bg2)) 37%, var(--bg3) 63%); background-size: 400% 100%; animation: eis-shimmer 1.4s ease-in-out infinite; }
+@keyframes eis-shimmer { 0% { background-position: 100% 50%; } 100% { background-position: 0 50%; } }
 .eis-drawer .eis-provenance { margin-top: .4rem; color: var(--text-2); font-size: .82rem; line-height: 1.48; }
 .eis-method { margin-top: .55rem; }
 .eis-comparison { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(5rem, 100%), 1fr)); gap: .6rem; }

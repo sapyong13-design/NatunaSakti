@@ -6,6 +6,7 @@ import { useToast } from '../composables/useToast'
 import Sidebar from '../components/shell/Sidebar.vue'
 import TopBar from '../components/shell/TopBar.vue'
 import ToastContainer from '../components/feedback/ToastContainer.vue'
+import CommandPalette from '../components/shell/CommandPalette.vue'
 import { SIDEBAR_ITEMS } from '../data/sidebarItems.js'
 
 const theme = useTheme()
@@ -80,5 +81,6 @@ function removeToast(id) {
         </main>
 
         <ToastContainer :items="toast.state.items" @remove="removeToast" />
+        <CommandPalette />
     </div>
 </template>

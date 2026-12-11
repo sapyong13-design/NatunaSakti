@@ -88,14 +88,14 @@ function formatGeneratedAt(value) {
     display: flex;
     flex-direction: column;
     overflow: hidden;
-    background: #ffffff;
+    background: var(--bg2);
     border: 1px solid var(--border);
     border-radius: 12px;
     box-shadow: 0 24px 70px rgba(0, 0, 0, 0.35);
 }
 
 [data-mode="dark"] .ns-history-dialog {
-    background: #1a1d23;
+    background: var(--bg2);
 }
 
 .ns-history-head {
@@ -159,7 +159,7 @@ function formatGeneratedAt(value) {
     padding: 12px;
     border: 1px solid var(--border);
     border-radius: 10px;
-    background: #f8fafc;
+    background: var(--bg3);
 }
 
 [data-mode="dark"] .ns-history-item {

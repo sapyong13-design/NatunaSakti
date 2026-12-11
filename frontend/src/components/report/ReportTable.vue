@@ -179,7 +179,7 @@ function getSidangDates(row) {
     text-transform: uppercase;
     letter-spacing: 0.03em;
     color: var(--text-3);
-    background: #f8fafc;
+    background: var(--bg3);
     border-bottom: 1px solid var(--border);
     white-space: normal;
     line-height: 1.25;
@@ -223,7 +223,7 @@ function getSidangDates(row) {
 }
 
 .ns-report-table thead .ns-sticky-col {
-    background: #f8fafc;
+    background: var(--bg3);
 }
 
 [data-mode="dark"] .ns-report-table thead .ns-sticky-col {

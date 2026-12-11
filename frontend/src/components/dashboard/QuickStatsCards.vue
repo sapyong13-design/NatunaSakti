@@ -347,13 +347,13 @@ const cardData = [
 }
 
 [data-mode="light"] .ns-quick-stat-card {
-    background: #ffffff;
-    border-color: #e5e7eb;
+    background: var(--bg2);
+    border-color: var(--border);
 }
 
 [data-mode="dark"] .ns-quick-stat-card {
-    background: #1e2129;
-    border-color: #2d3748;
+    background: var(--bg3);
+    border-color: var(--border);
 }
 
 [data-mode="dark"] .ns-sparkline {

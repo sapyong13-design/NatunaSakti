@@ -1181,13 +1181,13 @@ onMounted(() => {
 }
 
 [data-mode="light"] .ns-view-toggle {
-    background: #f3f4f6;
-    border-color: #e5e7eb;
+    background: var(--bg3);
+    border-color: var(--border);
 }
 
 [data-mode="dark"] .ns-view-toggle {
-    background: #1e2129;
-    border-color: #2d3748;
+    background: var(--bg3);
+    border-color: var(--border);
 }
 
 .ns-dashboard-view {

@@ -217,14 +217,14 @@ function jenisColor(jenis) {
 
 [data-mode="light"] .ns-kanban-header,
 [data-mode="light"] .ns-kanban-card {
-    background: #ffffff;
-    border-color: #e5e7eb;
+    background: var(--bg2);
+    border-color: var(--border);
 }
 
 [data-mode="dark"] .ns-kanban-header,
 [data-mode="dark"] .ns-kanban-card {
-    background: #1e2129;
-    border-color: #2d3748;
+    background: var(--bg3);
+    border-color: var(--border);
 }
 
 @media (max-width: 1024px) {
