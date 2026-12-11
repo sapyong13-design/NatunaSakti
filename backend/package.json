@@ -17,9 +17,8 @@
     "better-sqlite3": "^12.9.0",
     "cheerio": "^1.2.0",
     "cors": "^2.8.6",
-    "dotenv": "^17.4.2",
-    "express": "^4.22.1",
-    "node-cron": "^3.0.3",
+    "express": "^4.22.3",
+    "node-cron": "^4.6.0",
     "pizzip": "^3.3.0"
   },
   "devDependencies": {
