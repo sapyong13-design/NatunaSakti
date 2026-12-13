@@ -11,6 +11,7 @@ export const SIDEBAR_ITEMS = [
         icon: 'activity',
         children: [
             { id: 'monitoring-eis', label: 'Monitoring EIS', icon: 'fileCheck', to: '/monitoring-eis' },
+            { id: 'si-cepu', label: 'Si Cepu', icon: 'bell', to: '/si-cepu' },
             { id: 'monitoring-mis', label: 'Monitoring MIS', icon: 'table', disabled: true },
             { id: 'monitor-sinkron', label: 'Monitoring Sinkron', icon: 'clock', to: '/monitor-sinkron' }
         ]
@@ -19,11 +20,13 @@ export const SIDEBAR_ITEMS = [
         id: 'laporan-kepaniteraan',
         label: 'Laporan Kepaniteraan',
         icon: 'calendar',
+        disabled: true,
         children: [
             {
                 id: 'mingguan',
                 label: 'Mingguan',
                 icon: 'clock',
+                disabled: true,
                 children: [
                     { id: 'mingguan-pidana',    label: 'Pidana',    icon: 'gavel',     to: '/mingguan/pidana' },
                     { id: 'mingguan-perdata',   label: 'Perdata',   icon: 'scale',     to: '/mingguan/perdata' },
@@ -35,6 +38,7 @@ export const SIDEBAR_ITEMS = [
                 id: 'bulanan',
                 label: 'Bulanan',
                 icon: 'calendar',
+                disabled: true,
                 children: [
                     { id: 'bulanan-pidana',    label: 'Pidana',    icon: 'gavel',     to: '/bulanan/pidana' },
                     { id: 'bulanan-perdata',   label: 'Perdata',   icon: 'scale',     to: '/bulanan/perdata' },
@@ -46,8 +50,9 @@ export const SIDEBAR_ITEMS = [
     },
     {
         id: 'kasir',
-        label: 'Kasir (In Development)',
+        label: 'Kasir',
         icon: 'wallet',
+        disabled: true,
         children: [
             { id: 'kasir-rekap', label: 'Rekap Excel', icon: 'download', to: '/kasir/rekap' },
             { id: 'kasir-mendadak', label: 'Pemeriksaan Mendadak', icon: 'fileCheck', to: '/kasir/pemeriksaan-mendadak' },

@@ -14,7 +14,7 @@
   opacity: 0.4;
 }
 
-.ns-skin-b .ns-h1 { font-family: 'IBM Plex Sans', system-ui, -apple-system, sans-serif; font-weight: 800; }
+.ns-skin-b .ns-h1 { font-family: var(--font-display, 'Barlow Semi Condensed', 'IBM Plex Sans', sans-serif); font-weight: 700; }
 
 .ns-skin-b .ns-cmd-banner {
   position: relative;
@@ -42,8 +42,6 @@
 .ns-blink-dot {
   width: 6px; height: 6px; border-radius: 50%;
   background: var(--accent);
-  box-shadow: 0 0 6px var(--accent-glow);
-  animation: ns-blink 1.2s ease-in-out infinite;
 }
 .ns-cmd-meta {
   display: flex; gap: 16px;
@@ -164,40 +162,63 @@
   background: linear-gradient(180deg, var(--accent-soft), transparent);
   pointer-events: none; z-index: 0;
 }
+.ns-skin-c[data-mode="light"] .ns-c-hero-bg {
+  height: 3px;
+  background: linear-gradient(90deg, #0284c7 0%, #1d4ed8 55%, #0ea5e9 100%);
+  z-index: 50;
+}
 .ns-skin-c[data-mode="dark"] .ns-c-hero-bg {
-  background: linear-gradient(180deg, rgba(226, 185, 91, 0.045), transparent 85%);
+  background: linear-gradient(180deg, rgba(56, 189, 248, 0.08), transparent 85%);
 }
 .ns-skin-c .ns-sidebar {
-  background: var(--bg-2);
+  background: var(--bg-sidebar, var(--bg-2));
   border-right: 1px solid var(--border);
   backdrop-filter: none; -webkit-backdrop-filter: none;
 }
+.ns-skin-c[data-mode="light"] .ns-sidebar {
+  background: linear-gradient(180deg, #0D1E38 0%, #091529 100%);
+  border-right: 1px solid rgba(148, 197, 255, 0.16);
+  box-shadow: 4px 0 20px -6px rgba(9, 21, 41, 0.32);
+}
 .ns-skin-c .ns-topbar-c {
-  background: transparent;
+  background: var(--bg-2);
   backdrop-filter: none; -webkit-backdrop-filter: none;
   border-bottom: 1px solid var(--border);
 }
+.ns-skin-c[data-mode="light"] .ns-topbar-c {
+  background: rgba(242, 246, 252, 0.96);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border-bottom: 1px solid #BCCADF;
+  box-shadow: 0 2px 8px -2px rgba(12, 27, 51, 0.09);
+}
+.ns-skin-c[data-mode="dark"] .ns-topbar-c {
+  background: rgba(10, 19, 36, 0.92);
+  backdrop-filter: blur(18px) saturate(150%);
+  -webkit-backdrop-filter: blur(18px) saturate(150%);
+}
 .ns-c-org { display: flex; flex-direction: column; line-height: 1.2; }
 .ns-c-org-line {
-  font-size: 11px; font-weight: 700; letter-spacing: 0.1em;
+  font-size: 0.78rem; font-weight: 700; letter-spacing: 0.08em;
   color: var(--accent);
 }
-.ns-c-org-sub { font-size: 11px; color: var(--text-3); margin-top: 2px; }
+.ns-c-org-sub { font-size: 0.78rem; color: var(--text-3); margin-top: 2px; }
 
 .ns-c-page-header {
   display: grid;
   grid-template-columns: 1fr auto;
   gap: 24px; align-items: end;
-  padding-bottom: 8px;
+  padding-bottom: 10px;
   border-bottom: 1px solid var(--border);
 }
 .ns-c-eyebrow {
-  font-size: 11px; font-weight: 600; letter-spacing: 0.12em;
+  font-size: 0.78rem; font-weight: 700; letter-spacing: 0.1em;
   color: var(--accent); text-transform: uppercase;
   margin-bottom: 6px;
 }
 .ns-h1-c {
-  font-size: 40px;
+  font-family: var(--font-display, 'Barlow Semi Condensed', 'IBM Plex Sans', sans-serif);
+  font-size: 2.35rem;
   margin: 0;
 }
 
@@ -207,13 +228,14 @@
   background: var(--bg-2);
   border: 1px solid var(--border);
   border-radius: 12px;
-  box-shadow: 0 1px 3px rgba(0,0,0,0.04);
+  box-shadow: var(--card-shadow, 0 1px 3px rgba(0,0,0,0.04));
+  animation: ns-p3-card-in 210ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both;
 }
-.ns-c-strip-item { display: flex; flex-direction: column; align-items: flex-start; min-width: 60px; }
-.ns-c-strip-label { font-size: 10.5px; color: var(--text-3); letter-spacing: 0.04em; text-transform: uppercase; }
+.ns-c-strip-item { display: flex; flex-direction: column; align-items: flex-start; min-width: 64px; }
+.ns-c-strip-label { font-size: 0.78rem; color: var(--text-2); letter-spacing: 0.04em; text-transform: uppercase; font-weight: 600; }
 .ns-c-strip-value {
-  font-family: 'IBM Plex Sans', system-ui, -apple-system, sans-serif;
-  font-size: 25px; font-weight: 800; line-height: 1;
+  font-family: var(--font-display, 'Barlow Semi Condensed', 'IBM Plex Sans', sans-serif);
+  font-size: 1.75rem; font-weight: 700; line-height: 1;
   color: var(--text); font-variant-numeric: tabular-nums;
 }
 .ns-c-strip-divider {
@@ -229,15 +251,16 @@
   padding: 18px 20px;
   background: var(--bg-2);
   border: 1px solid var(--border);
-  border-radius: 14px;
-  box-shadow: 0 1px 3px rgba(0,0,0,0.04);
+  border-radius: 12px;
+  box-shadow: var(--card-shadow, 0 1px 3px rgba(0,0,0,0.04));
   display: flex; flex-direction: column; gap: 12px;
+  animation: ns-p3-card-in 210ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both;
 }
-.ns-c-big-card-sub { font-size: 11px; color: var(--text-3); margin-top: 2px; }
-.ns-c-bigchart { color: var(--text-3); }
+.ns-c-big-card-sub { font-size: 0.82rem; color: var(--text-2); margin-top: 2px; }
+.ns-c-bigchart { color: var(--text-2); }
 .ns-c-bigchart-legend {
-  display: flex; gap: 16px; font-size: 12px; color: var(--text-2);
-  padding-top: 4px; border-top: 1px solid var(--border);
+  display: flex; gap: 16px; font-size: 0.84rem; color: var(--text-2);
+  padding-top: 6px; border-top: 1px solid var(--border-soft, var(--border));
 }
 .ns-c-side-cards { display: flex; flex-direction: column; gap: 14px; }
 .ns-c-mini-card {
@@ -245,19 +268,20 @@
   padding: 16px 18px;
   background: var(--bg-2);
   border: 1px solid var(--border);
-  border-radius: 14px;
-  box-shadow: 0 1px 3px rgba(0,0,0,0.04);
+  border-radius: 12px;
+  box-shadow: var(--card-shadow, 0 1px 3px rgba(0,0,0,0.04));
   display: flex; flex-direction: column; gap: 8px;
+  animation: ns-p3-card-in 210ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) 40ms both;
 }
 .ns-c-mini-value {
-  font-family: 'IBM Plex Sans', system-ui, -apple-system, sans-serif;
-  font-size: 36px; font-weight: 800; letter-spacing: 0; line-height: 1;
+  font-family: var(--font-display, 'Barlow Semi Condensed', 'IBM Plex Sans', sans-serif);
+  font-size: 2.3rem; font-weight: 700; letter-spacing: 0; line-height: 1;
   color: var(--text); font-variant-numeric: tabular-nums;
 }
 .ns-c-mini-unit {
-  font-size: 14px; color: var(--text-3);
-  margin-left: 4px; font-family: 'IBM Plex Sans', system-ui, -apple-system, sans-serif;
+  font-size: 0.92rem; color: var(--text-2);
+  margin-left: 4px; font-family: var(--font-sans);
 }
 
-.ns-skin-c .ns-table-card { background: var(--bg-2); box-shadow: 0 1px 3px rgba(0,0,0,0.04); }
-.ns-skin-c .ns-toolbar { background: var(--bg-2); box-shadow: 0 1px 3px rgba(0,0,0,0.04); }
+.ns-skin-c .ns-table-card { background: var(--bg-2); box-shadow: var(--card-shadow, 0 1px 3px rgba(0,0,0,0.04)); }
+.ns-skin-c .ns-toolbar { background: var(--bg-2); box-shadow: var(--card-shadow, 0 1px 3px rgba(0,0,0,0.04)); }

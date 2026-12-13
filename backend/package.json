@@ -1,6 +1,6 @@
 {
   "name": "backend",
-  "version": "1.0.0",
+  "version": "0.2.0",
   "description": "Backend API Akurasi Kepaniteraan - PN Natuna",
   "main": "server.js",
   "scripts": {
@@ -14,15 +14,22 @@
   "license": "ISC",
   "type": "commonjs",
   "dependencies": {
+    "@whiskeysockets/baileys": "^7.2.0",
     "better-sqlite3": "^13.2.0",
     "cheerio": "^1.2.0",
     "cors": "^2.8.6",
     "express": "^5.3.0",
     "node-cron": "^4.6.0",
-    "pizzip": "^3.3.0"
+    "pizzip": "^3.3.0",
+    "qrcode": "^1.5.4"
   },
   "devDependencies": {
     "axios": "^1.16.0",
     "puppeteer": "^24.43.0"
+  },
+  "overrides": {
+    "@whiskeysockets/baileys": {
+      "better-sqlite3": "$better-sqlite3"
+    }
   }
 }

@@ -14,13 +14,14 @@ const input = ref(null)
 let debounce
 let searchRequest
 
-// Halaman yang bisa dibuka: ratakan sidebar, lewati item yang dinonaktifkan.
+// Halaman yang bisa dibuka: ratakan sidebar, lewati item dan grup yang dinonaktifkan.
 const pages = (() => {
     const out = []
     const walk = items => {
         for (const item of items) {
+            if (item.disabled) continue
             if (item.children) walk(item.children)
-            else if (item.to && !item.disabled) out.push({ kind: 'page', label: item.label, to: item.to })
+            else if (item.to) out.push({ kind: 'page', label: item.label, to: item.to })
         }
     }
     walk(SIDEBAR_ITEMS)
@@ -106,9 +107,13 @@ function globalKeydown(event) {
     }
 }
 
-onMounted(() => window.addEventListener('keydown', globalKeydown))
+onMounted(() => {
+    window.addEventListener('keydown', globalKeydown)
+    window.addEventListener('ns-open-command-palette', show)
+})
 onBeforeUnmount(() => {
     window.removeEventListener('keydown', globalKeydown)
+    window.removeEventListener('ns-open-command-palette', show)
     window.clearTimeout(debounce)
     searchRequest?.abort()
 })
@@ -149,17 +154,18 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.cp-backdrop { position: fixed; inset: 0; z-index: var(--z-modal, 1600); display: flex; justify-content: center; align-items: flex-start; padding: 12vh 1rem 1rem; background: rgb(0 0 0 / .45); backdrop-filter: blur(2px); }
-.cp { width: min(40rem, 100%); border: 1px solid var(--border); border-radius: 14px; background: var(--bg2); box-shadow: 0 24px 70px rgb(0 0 0 / .38); overflow: hidden; }
-.cp-input { width: 100%; padding: .95rem 1.1rem; border: 0; border-bottom: 1px solid var(--border); background: transparent; color: var(--text); font: inherit; font-size: 1rem; outline: none; }
+.cp-backdrop { position: fixed; inset: 0; z-index: var(--z-modal, 1600); display: flex; justify-content: center; align-items: flex-start; padding: 12vh 1rem 1rem; background: rgb(6 12 24 / .58); backdrop-filter: blur(5px); }
+.cp { width: min(42rem, 100%); border: 1px solid var(--border); border-top: 3px solid var(--p3-cyan, var(--accent)); border-radius: 8px; background: var(--bg2); box-shadow: 0 24px 70px rgb(0 0 0 / .42); overflow: hidden; animation: cp-in 180ms cubic-bezier(0.16, 1, 0.3, 1) both; }
+@keyframes cp-in { from { opacity: 0; transform: translateY(-8px) scale(0.985); } to { opacity: 1; transform: translateY(0) scale(1); } }
+.cp-input { width: 100%; padding: 1rem 1.2rem; border: 0; border-bottom: 1px solid var(--border); background: transparent; color: var(--text); font: inherit; font-size: 1.05rem; outline: none; }
 .cp-input::placeholder { color: var(--text-2); }
-.cp-list { margin: 0; padding: .35rem; list-style: none; max-height: 46vh; overflow: auto; }
-.cp-list li { display: grid; grid-template-columns: 5.2rem minmax(0, 1fr); gap: .1rem .6rem; padding: .5rem .7rem; border-radius: 8px; cursor: pointer; align-items: baseline; }
-.cp-list li[data-active='true'] { background: var(--accent-soft); }
-.cp-kind { color: var(--text-2); font-size: .7rem; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
-.cp-label { color: var(--text); font-size: .9rem; font-weight: 650; overflow-wrap: anywhere; }
-.cp-detail { grid-column: 2; color: var(--text-2); font-size: .76rem; overflow-wrap: anywhere; }
-.cp-empty, .cp-hint { margin: 0; padding: .8rem 1.1rem 1rem; color: var(--text-2); font-size: .82rem; }
+.cp-list { margin: 0; padding: .4rem; list-style: none; max-height: 48vh; overflow: auto; }
+.cp-list li { display: grid; grid-template-columns: 5.5rem minmax(0, 1fr); gap: .15rem .7rem; padding: .6rem .8rem; border-radius: 4px; cursor: pointer; align-items: baseline; }
+.cp-list li[data-active='true'] { background: var(--p3-cobalt-soft, var(--accent-soft)); box-shadow: inset 3px 0 0 var(--p3-cyan, var(--accent)); }
+.cp-kind { color: var(--p3-cyan, var(--accent)); font-family: var(--font-display); font-size: .78rem; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; }
+.cp-label { color: var(--text); font-size: .96rem; font-weight: 650; overflow-wrap: anywhere; }
+.cp-detail { grid-column: 2; color: var(--text-2); font-size: .82rem; overflow-wrap: anywhere; }
+.cp-empty, .cp-hint { margin: 0; padding: .85rem 1.2rem 1rem; color: var(--text-2); font-size: .86rem; }
 .cp-hint { display: flex; gap: 1rem; flex-wrap: wrap; }
-.cp-hint kbd { margin-inline-end: .18rem; padding: .05rem .3rem; border: 1px solid var(--border); border-radius: 4px; background: var(--bg3); font: inherit; font-size: .72rem; }
+.cp-hint kbd { margin-inline-end: .2rem; padding: .1rem .38rem; border: 1px solid var(--border); border-radius: 4px; background: var(--bg3); font: inherit; font-size: .78rem; }
 </style>

@@ -1,6 +1,7 @@
 <script setup>
-import { ref, onMounted, onUnmounted } from 'vue'
+import { onMounted, onUnmounted, ref } from 'vue'
 import { useTheme } from '../../composables/useTheme'
+import { useUiPrefs } from '../../composables/useUiPrefs'
 import LiveIndicator from './LiveIndicator.vue'
 import NotificationDropdown from './NotificationDropdown.vue'
 import Icon from '../Icon.vue'
@@ -9,6 +10,7 @@ import { getPerkara, getSippStatus } from '../../lib/api'
 let checkInterval = null
 
 const theme = useTheme()
+const uiPrefs = useUiPrefs()
 const lastSync = ref('--')
 const lastSyncTitle = ref('')
 const syncStatusTone = ref('ok')
@@ -17,11 +19,29 @@ const newPerkara = ref([])
 const lastKnownCount = ref(0)
 
 defineProps({
+    collapsed: { type: Boolean, default: false },
     mobileMenuOpen: { type: Boolean, default: false }
 })
 
-defineEmits(['toggle-menu'])
+defineEmits(['toggle-menu', 'toggle-collapse'])
 defineExpose({ checkNewPerkara })
+
+const displayMenuOpen = ref(false)
+const displayWrapRef = ref(null)
+
+function openCommandPalette() {
+    window.dispatchEvent(new CustomEvent('ns-open-command-palette'))
+}
+
+function handleDisplayOutside(e) {
+    if (displayMenuOpen.value && displayWrapRef.value && !displayWrapRef.value.contains(e.target)) {
+        displayMenuOpen.value = false
+    }
+}
+
+function handleDisplayEsc(e) {
+    if (e.key === 'Escape') displayMenuOpen.value = false
+}
 
 function updateSyncIndicator(countData) {
     const iso = countData?.last_sync
@@ -64,18 +84,15 @@ async function checkNewPerkara() {
         updateSyncIndicator(countData)
         const currentTotal = countData.total || 0
 
-        // Get stored count from localStorage
         const storedCount = localStorage.getItem('sipp_last_perkara_count')
         const storedNum = storedCount ? parseInt(storedCount) : 0
 
         if (storedNum > 0 && currentTotal > storedNum) {
-            // Get the new perkara
             const data = await getPerkara({ limit: currentTotal - storedNum })
             const perkara = Array.isArray(data) ? data : (data.data || [])
             newPerkara.value = perkara
         }
 
-        // Update stored count
         if (!storedCount) {
             localStorage.setItem('sipp_last_perkara_count', String(currentTotal))
         }
@@ -88,52 +105,126 @@ async function checkNewPerkara() {
         lastSync.value = 'API tidak terjangkau'
     }
 }
+
 function clearNotifications() {
     newPerkara.value = []
-    // Update stored count to current total
     localStorage.setItem('sipp_last_perkara_count', String(lastKnownCount.value))
 }
 
 onMounted(() => {
     checkNewPerkara()
-    // Check every 5 minutes
     checkInterval = setInterval(checkNewPerkara, 300000)
-    // Listen for sync complete event
     window.addEventListener('sipp-synced', checkNewPerkara)
+    document.addEventListener('click', handleDisplayOutside)
+    document.addEventListener('keydown', handleDisplayEsc)
 })
 
 onUnmounted(() => {
     if (checkInterval) clearInterval(checkInterval)
     window.removeEventListener('sipp-synced', checkNewPerkara)
+    document.removeEventListener('click', handleDisplayOutside)
+    document.removeEventListener('keydown', handleDisplayEsc)
 })
 </script>
 
 <template>
     <header class="ns-topbar ns-topbar-c">
-        <!-- Hamburger menu button (mobile only) -->
-        <button
-            class="ns-hamburger"
-            type="button"
-            :aria-label="mobileMenuOpen ? 'Tutup menu' : 'Buka menu'"
-            :class="{ 'ns-hamburger--open': mobileMenuOpen }"
-            @click="$emit('toggle-menu')"
-        >
-            <span class="ns-hamburger-line" />
-            <span class="ns-hamburger-line" />
-            <span class="ns-hamburger-line" />
-        </button>
+        <div class="ns-top-left">
+            <button
+                class="ns-hamburger"
+                type="button"
+                :aria-label="mobileMenuOpen ? 'Tutup menu' : 'Buka menu'"
+                :class="{ 'ns-hamburger--open': mobileMenuOpen }"
+                @click="$emit('toggle-menu')"
+            >
+                <span class="ns-hamburger-line" />
+                <span class="ns-hamburger-line" />
+                <span class="ns-hamburger-line" />
+            </button>
 
-        <div class="ns-c-org">
-            <div class="ns-c-org-line">PENGADILAN NEGERI NATUNA &middot; KELAS II</div>
-            <div class="ns-c-org-sub">Mahkamah Agung Republik Indonesia</div>
+            <div class="ns-c-org">
+                <div class="ns-c-org-line">MAHKAMAH AGUNG RI</div>
+                <div class="ns-c-org-sub">Pengadilan Negeri Natuna Kelas II</div>
+            </div>
         </div>
+
         <div class="ns-topbar-actions">
-            <LiveIndicator :syncing="false" :status="syncStatusTone" :label="syncStatusLabel" :last-sync="lastSync" :title="lastSyncTitle" />
+            <button
+                type="button"
+                class="ns-cmd-search-btn"
+                title="Cari cepat perkara atau halaman (Ctrl+K)"
+                @click="openCommandPalette"
+            >
+                <Icon name="search" :size="15" />
+                <span class="ns-cmd-search-text">Cari…</span>
+                <kbd class="ns-cmd-kbd">Ctrl+K</kbd>
+            </button>
+
+            <LiveIndicator
+                :syncing="false"
+                :status="syncStatusTone"
+                :label="syncStatusLabel"
+                :last-sync="lastSync"
+                :title="lastSyncTitle"
+            />
+
             <NotificationDropdown :items="newPerkara" @clear="clearNotifications" />
+
+            <div ref="displayWrapRef" class="ns-display-wrap">
+                <button
+                    type="button"
+                    class="ns-pill-ctrl ns-display-btn"
+                    :class="{ 'is-open': displayMenuOpen }"
+                    title="Pengaturan Tampilan (Ukuran Teks & Efek Gerak)"
+                    aria-label="Pengaturan Tampilan"
+                    :aria-expanded="displayMenuOpen"
+                    @click.stop="displayMenuOpen = !displayMenuOpen"
+                >
+                    <span class="ns-display-aa">Aa</span>
+                </button>
+
+                <div v-if="displayMenuOpen" class="ns-display-popover" role="dialog" aria-label="Pengaturan tampilan">
+                    <div class="ns-display-section">
+                        <span class="ns-display-title">Ukuran Teks</span>
+                        <div class="ns-display-seg">
+                            <button
+                                type="button"
+                                class="ns-display-seg-btn"
+                                :class="{ 'is-active': uiPrefs.textScale.value === 'normal' }"
+                                @click="uiPrefs.setTextScale('normal')"
+                            >
+                                Normal 100%
+                            </button>
+                            <button
+                                type="button"
+                                class="ns-display-seg-btn"
+                                :class="{ 'is-active': uiPrefs.textScale.value === 'comfort' }"
+                                @click="uiPrefs.setTextScale('comfort')"
+                            >
+                                Besar 106%
+                            </button>
+                        </div>
+                    </div>
+                    <div class="ns-display-section">
+                        <span class="ns-display-title">Efek Gerak P3R</span>
+                        <button
+                            type="button"
+                            class="ns-display-toggle-btn"
+                            :class="{ 'is-on': uiPrefs.motionEnabled.value }"
+                            @click="uiPrefs.toggleMotion()"
+                        >
+                            <span>{{ uiPrefs.motionEnabled.value ? 'Aktif' : 'Hemat Daya' }}</span>
+                            <span class="ns-display-state">{{ uiPrefs.motionEnabled.value ? 'ON' : 'OFF' }}</span>
+                        </button>
+                    </div>
+                </div>
+            </div>
+
             <button
                 class="ns-icon-btn"
                 type="button"
                 :aria-label="theme.mode.value === 'dark' ? 'Switch to light' : 'Switch to dark'"
+                :title="theme.mode.value === 'dark' ? 'Mode Terang (SEES Daylight)' : 'Mode Gelap (Dark Hour)'"
                 @click="theme.toggle()"
             >
                 <Icon :name="theme.mode.value === 'dark' ? 'sun' : 'moon'" :size="16" />
@@ -143,6 +234,251 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.ns-topbar-c {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 58px;
+    padding: 8px 24px;
+    background: var(--surface);
+    backdrop-filter: blur(18px) saturate(150%);
+    -webkit-backdrop-filter: blur(18px) saturate(150%);
+    border-bottom: 1px solid var(--border);
+}
+
+.ns-top-left {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+}
+
+.ns-c-org {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 0;
+    line-height: 1.05;
+    min-width: 0;
+    overflow: hidden;
+}
+
+.ns-c-org-line {
+    font-family: var(--font-sans, 'IBM Plex Sans', sans-serif);
+    font-size: 0.72rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    line-height: 1.08;
+    color: var(--p3-text-accent, var(--accent));
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.ns-c-org-sub {
+    font-size: 0.9rem;
+    font-weight: 700;
+    line-height: 1.15;
+    margin-top: 1px;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.ns-topbar-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+}
+
+.ns-cmd-search-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    height: 36px;
+    padding: 0 11px;
+    border: 1px solid var(--control-border, var(--border));
+    border-radius: 6px;
+    background: var(--control-bg, var(--surface-2));
+    box-shadow: var(--control-shadow, none);
+    color: var(--text-2);
+    font: inherit;
+    font-size: 0.84rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: border-color 150ms ease, color 150ms ease, background 150ms ease;
+}
+
+.ns-cmd-search-btn:hover {
+    background: var(--control-hover, var(--surface-2));
+    border-color: var(--p3-cyan, var(--accent));
+    color: var(--text);
+}
+
+.ns-cmd-kbd {
+    padding: 1px 6px;
+    border-radius: 4px;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    color: var(--text-2);
+}
+
+.ns-pill-ctrl {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 36px;
+    padding: 0 10px;
+    border: 1px solid var(--control-border, var(--border));
+    border-radius: 6px;
+    background: var(--control-bg, var(--surface-2));
+    box-shadow: var(--control-shadow, none);
+    color: var(--text);
+    font-size: 0.8rem;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: border-color 150ms ease, background 150ms ease;
+}
+
+.ns-pill-ctrl:hover,
+.ns-pill-ctrl.is-open {
+    border-color: var(--p3-cyan, var(--accent));
+    background: var(--control-hover, var(--p3-cobalt-soft, var(--accent-soft)));
+}
+
+.ns-display-wrap {
+    position: relative;
+}
+
+.ns-display-btn {
+    min-width: 38px;
+    padding: 0 11px;
+}
+
+.ns-display-aa {
+    font-family: var(--font-display, 'Barlow Semi Condensed', sans-serif);
+    font-size: 0.96rem;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+}
+
+.ns-display-popover {
+    position: absolute;
+    top: calc(100% + 8px);
+    right: 0;
+    width: 230px;
+    padding: 12px;
+    border-radius: 8px;
+    background: var(--bg-2);
+    border: 1px solid var(--border);
+    border-top: 2px solid var(--p3-cyan, var(--accent));
+    box-shadow: 0 14px 36px -8px rgba(12, 27, 51, 0.28);
+    z-index: var(--z-dropdown, 1200);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.ns-display-section {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.ns-display-title {
+    font-size: 0.74rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-3);
+}
+
+.ns-display-seg {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 4px;
+    padding: 3px;
+    border-radius: 6px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+}
+
+.ns-display-seg-btn {
+    padding: 5px 6px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-2);
+    font-size: 0.78rem;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.ns-display-seg-btn.is-active {
+    background: var(--control-bg, var(--bg-2));
+    color: var(--text);
+    box-shadow: 0 1px 2px rgba(12, 27, 51, 0.14);
+}
+
+.ns-display-toggle-btn {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 7px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--control-border, var(--border));
+    background: var(--control-bg, var(--surface-2));
+    color: var(--text);
+    font-size: 0.82rem;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.ns-display-toggle-btn.is-on {
+    border-color: var(--p3-cyan, var(--accent));
+    background: var(--p3-cobalt-soft, var(--accent-soft));
+}
+
+.ns-display-state {
+    font-family: var(--font-mono, monospace);
+    font-size: 0.72rem;
+    font-weight: 700;
+    color: var(--p3-text-accent, var(--accent));
+}
+
+.ns-icon-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    border: 1px solid var(--control-border, var(--border));
+    border-radius: 6px;
+    background: var(--control-bg, var(--surface-2));
+    box-shadow: var(--control-shadow, none);
+    color: var(--text-2);
+    cursor: pointer;
+    transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+}
+
+.ns-icon-btn:hover,
+.ns-icon-btn.is-on {
+    background: var(--control-hover, var(--surface-2));
+    border-color: var(--p3-cyan, var(--accent));
+    color: var(--p3-text-accent, var(--accent));
+}
+
 .ns-hamburger {
     display: none;
     flex-direction: column;
@@ -151,16 +487,16 @@ onUnmounted(() => {
     width: 36px;
     height: 36px;
     padding: 8px;
-    background: transparent;
-    border: 1px solid var(--border);
-    border-radius: 8px;
+    background: var(--control-bg, transparent);
+    border: 1px solid var(--control-border, var(--border));
+    box-shadow: var(--control-shadow, none);
+    border-radius: 6px;
     cursor: pointer;
-    transition: background-color 0.2s ease, border-color 0.2s ease;
 }
 
 .ns-hamburger:hover {
-    background: var(--surface-2);
-    border-color: var(--text-3);
+    background: var(--control-hover, var(--surface-2));
+    border-color: var(--p3-cyan, var(--accent));
 }
 
 .ns-hamburger-line {
@@ -183,67 +519,28 @@ onUnmounted(() => {
     transform: translateY(-7px) rotate(-45deg);
 }
 
+@media (max-width: 1024px) {
+    .ns-cmd-search-text,
+    .ns-cmd-kbd {
+        display: none;
+    }
+}
+
 @media (max-width: 768px) {
+    .ns-topbar-c {
+        padding: 8px 14px;
+    }
+
     .ns-hamburger {
         display: flex;
     }
 
     .ns-c-org-line {
-        font-size: 10px;
+        font-size: 0.72rem;
     }
 
     .ns-c-org-sub {
-        display: none;
+        font-size: 0.78rem;
     }
-}
-
-.ns-topbar-actions {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex: 0 0 auto;
-}
-
-.ns-icon-btn {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 36px;
-    height: 36px;
-    padding: 0;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    background: var(--surface);
-    color: var(--text2);
-    cursor: pointer;
-    transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
-}
-
-.ns-icon-btn:hover {
-    border-color: var(--accent);
-    color: var(--text);
-}
-
-.ns-c-org {
-    flex: 1;
-    min-width: 0;
-    text-align: center;
-    overflow: hidden;
-}
-
-.ns-c-org-line {
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--text);
-    letter-spacing: 0.05em;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
-.ns-c-org-sub {
-    font-size: 11px;
-    color: var(--text-2);
-    margin-top: 2px;
 }
 </style>

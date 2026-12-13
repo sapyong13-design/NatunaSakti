@@ -37,7 +37,7 @@ button,
 input,
 select,
 textarea {
-    min-height: 36px;
+    min-height: 38px;
 }
 
 .ns-mono,
@@ -75,6 +75,15 @@ textarea {
     overflow-anchor: none;
 }
 
+html.ns-reduced-motion *,
+html.ns-reduced-motion *::before,
+html.ns-reduced-motion *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+    transition-duration: 0.001ms !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
     *,
     *::before,
@@ -95,47 +104,15 @@ textarea {
     }
 }
 
-@media (max-width: 768px) {
-
-    /* Sidebar: narrow icon-only on mobile */
-    .ns-sidebar:not(.is-collapsed) { width: 64px; }
-    .ns-sidebar:not(.is-mobile-open) .ns-brand-text,
-    .ns-sidebar:not(.is-mobile-open) .ns-nav-label,
-    .ns-sidebar:not(.is-mobile-open) .ns-nav-chevron,
-    .ns-sidebar:not(.is-mobile-open) .ns-nav-children {
-        display: none;
-    }
-
-    .ns-sidebar.is-mobile-open .ns-brand-text,
-    .ns-sidebar.is-mobile-open .ns-nav-label,
-    .ns-sidebar.is-mobile-open .ns-nav-chevron {
-        display: flex;
-    }
-
-    .ns-sidebar.is-mobile-open .ns-nav-children {
-        display: flex;
-    }
-
-    /* Topbar */
-    .ns-c-org-line { font-size: 11px; }
-    .ns-c-org-sub { display: none; }
-    .ns-topbar-actions .ns-live { display: none; }
-
-    /* Cards row stacks */
+@media (max-width: 1024px) {
+    .ns-page { padding: 16px 18px 28px; }
+    .ns-stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .ns-c-cards-row { grid-template-columns: 1fr; }
-
-    /* Toolbar wraps */
     .ns-toolbar { flex-wrap: wrap; gap: 8px; }
     .ns-toolbar-filters { width: 100%; flex-wrap: wrap; }
-
-    /* Stats strip wraps */
     .ns-c-page-stats-strip { flex-wrap: wrap; gap: 12px; }
     .ns-c-strip-divider { display: none; }
-
-    /* Detail panel full-width */
     .ns-detail-panel { width: 100% !important; max-width: 100%; }
-
-    /* Tables horizontal scroll */
     .ns-table-card { overflow-x: auto; }
     .ns-table-head, .ns-tr { min-width: 720px; }
     .ns-table-scroll,
@@ -145,9 +122,31 @@ textarea {
         scrollbar-gutter: stable;
         -webkit-overflow-scrolling: touch;
     }
-
-    /* PageHeader stacks */
     .ns-c-page-header { grid-template-columns: 1fr; gap: 12px; }
+}
+
+@media (max-width: 768px) {
+    .ns-app {
+        display: block;
+        height: auto;
+        min-height: 100vh;
+        overflow: visible;
+    }
+
+    .ns-main {
+        height: auto;
+        overflow: visible;
+    }
+
+    .ns-page {
+        padding: 14px 14px 28px;
+        overflow: visible;
+    }
+
+    /* Topbar */
+    .ns-c-org-line { font-size: 11px; }
+    .ns-c-org-sub { display: none; }
+    .ns-topbar-actions .ns-live { display: none; }
 }
 
 /* ============================================

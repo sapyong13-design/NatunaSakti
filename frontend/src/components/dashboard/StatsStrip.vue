@@ -1,4 +1,6 @@
 <script setup>
+import AnimatedNumber from '../sicepu/AnimatedNumber.vue'
+
 defineProps({
     stats: {
         type: Object,
@@ -11,27 +13,27 @@ defineProps({
     <div class="ns-c-page-stats-strip">
         <div class="ns-c-strip-item">
             <span class="ns-c-strip-label">Total</span>
-            <span class="ns-c-strip-value">{{ stats.total }}</span>
+            <span class="ns-c-strip-value"><AnimatedNumber :value="Number(stats.total) || 0" /></span>
         </div>
         <span class="ns-c-strip-divider" />
         <div class="ns-c-strip-item">
             <span class="ns-c-strip-label">Pidana</span>
-            <span class="ns-c-strip-value">{{ stats.pidana }}</span>
+            <span class="ns-c-strip-value"><AnimatedNumber :value="Number(stats.pidana) || 0" /></span>
         </div>
         <span class="ns-c-strip-divider" />
         <div class="ns-c-strip-item">
             <span class="ns-c-strip-label">Perdata</span>
-            <span class="ns-c-strip-value">{{ stats.perdata }}</span>
+            <span class="ns-c-strip-value"><AnimatedNumber :value="Number(stats.perdata) || 0" /></span>
         </div>
         <span class="ns-c-strip-divider" />
         <div class="ns-c-strip-item">
             <span class="ns-c-strip-label">Perikanan</span>
-            <span class="ns-c-strip-value">{{ stats.perikanan }}</span>
+            <span class="ns-c-strip-value"><AnimatedNumber :value="Number(stats.perikanan) || 0" /></span>
         </div>
         <span class="ns-c-strip-divider" />
         <div class="ns-c-strip-item">
             <span class="ns-c-strip-label">Aktif</span>
-            <span class="ns-c-strip-value">{{ stats.aktif }}</span>
+            <span class="ns-c-strip-value"><AnimatedNumber :value="Number(stats.aktif) || 0" /></span>
         </div>
     </div>
 </template>

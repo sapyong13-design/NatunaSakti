@@ -57,15 +57,15 @@ const classes = computed(() => [
     padding: 14px 16px;
     background: var(--bg-2);
     border: 1px solid var(--border);
-    border-radius: 10px;
-    box-shadow: 0 8px 24px -8px rgba(0,0,0,0.3);
-    animation: ns-toast-in 0.3s cubic-bezier(0.32, 0.72, 0, 1);
+    border-radius: 8px;
+    box-shadow: 0 12px 28px -8px rgba(2, 12, 32, 0.35);
+    animation: ns-toast-in 200ms cubic-bezier(0.16, 1, 0.3, 1);
     z-index: var(--z-toast, 1500);
 }
 
 .nsToast-enter-active,
 .nsToast-leave-active {
-    transition: opacity 0.3s ease, transform 0.3s ease;
+    transition: opacity 0.22s ease, transform 0.22s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .nsToast-enter-from,
@@ -77,7 +77,7 @@ const classes = computed(() => [
 @keyframes ns-toast-in {
     from {
         opacity: 0;
-        transform: translateX(40px) scale(0.95);
+        transform: translateX(24px) scale(0.97);
     }
     to {
         opacity: 1;
@@ -88,32 +88,35 @@ const classes = computed(() => [
 .ns-toast-icon {
     display: grid;
     place-items: center;
-    width: 24px;
-    height: 24px;
+    width: 26px;
+    height: 26px;
     flex-shrink: 0;
-    font-size: 14px;
-    border-radius: 6px;
+    font-family: var(--font-display, 'Barlow Semi Condensed', sans-serif);
+    font-size: 0.85rem;
+    font-weight: 800;
+    border-radius: 4px;
 }
 
 .ns-toast-message {
     flex: 1;
-    font-size: 13px;
-    line-height: 1.4;
+    font-size: 0.92rem;
+    font-weight: 500;
+    line-height: 1.45;
     color: var(--text);
 }
 
 .ns-toast-close {
     display: grid;
     place-items: center;
-    width: 24px;
-    height: 24px;
+    width: 26px;
+    height: 26px;
     flex-shrink: 0;
     border: none;
     background: transparent;
     color: var(--text-3);
-    border-radius: 6px;
+    border-radius: 4px;
     cursor: pointer;
-    font-size: 14px;
+    font-size: 0.92rem;
     transition: background-color 0.15s ease, color 0.15s ease;
 }
 

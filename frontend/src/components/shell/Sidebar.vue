@@ -18,9 +18,11 @@ const route = useRoute()
 const theme = useTheme()
 
 const brandLogoSrc = computed(() => {
-    const variant = theme.mode.value === 'dark' ? 'dark' : 'light'
+    const variant = 'dark'
     return `${import.meta.env.BASE_URL}brand-logo-horizontal-${variant}.svg?v=brand-2026`
 })
+
+const collapsedLogoSrc = `${import.meta.env.BASE_URL}brand-logo-icon.svg?v=brand-2026`
 
 function toggleGroup(id) {
     if (props.collapsed && !props.mobileOpen) {
@@ -45,7 +47,7 @@ function toggleGroup(id) {
         <div class="ns-brand">
             <img
                 class="ns-brand-logo"
-                :src="brandLogoSrc"
+                :src="collapsed && !mobileOpen ? collapsedLogoSrc : brandLogoSrc"
                 alt="Natuna Sakti"
                 width="768"
                 height="256"
@@ -53,50 +55,135 @@ function toggleGroup(id) {
         </div>
 
         <nav class="ns-nav" aria-label="Navigasi utama">
-            <SidebarEntry v-for="item in items" :key="item.id" :item="item" :active-path="route.path"
-                :expanded-groups="expandedGroups" :show-labels="!collapsed || mobileOpen"
-                @toggle-group="toggleGroup" @navigate="emit('close-mobile')" />
+            <template v-for="(item, idx) in items" :key="item.id">
+                <div
+                    v-if="(!collapsed || mobileOpen) && item.disabled && (idx === 0 || !items[idx - 1]?.disabled)"
+                    class="ns-nav-section-title"
+                >
+                    SEGERA HADIR
+                </div>
+                <SidebarEntry
+                    :item="item"
+                    :active-path="route.path"
+                    :expanded-groups="expandedGroups"
+                    :show-labels="!collapsed || mobileOpen"
+                    @toggle-group="toggleGroup"
+                    @navigate="emit('close-mobile')"
+                />
+            </template>
         </nav>
 
         <div class="ns-sidebar-footer">
-            <span class="ns-app-version" aria-label="Versi 0.1">v0.1</span>
+            <span class="ns-app-version" aria-label="Versi 0.2">v0.2</span>
             <button
                 type="button"
                 class="ns-collapse-btn"
-                :aria-label="collapsed ? 'Expand sidebar' : 'Collapse sidebar'"
+                :aria-label="collapsed ? 'Tampilkan label menu' : 'Sembunyikan menu ke ikon'"
+                :title="collapsed ? 'Tampilkan label menu' : 'Sembunyikan menu (ikon saja)'"
                 @click="emit('update:collapsed', !collapsed)"
             >
                 <Icon
                     name="chevronRight"
-                    :size="14"
+                    :size="15"
                     :style="collapsed ? '' : 'transform: rotate(180deg)'"
                 />
+                <span v-if="!collapsed || mobileOpen">Sembunyikan</span>
             </button>
         </div>
     </aside>
 </template>
 
 <style scoped>
-.ns-app-version { display: block; margin: 0 12px 8px; color: var(--text-2); font-size: .75rem; font-variant-numeric: tabular-nums; }
-.is-collapsed:not(.is-mobile-open) .ns-app-version { margin-inline: 0; text-align: center; }
+.ns-nav-section-title {
+    margin: 12px 10px 4px;
+    padding-top: 10px;
+    border-top: 1px solid rgba(148, 197, 255, 0.14);
+    font-size: 0.68rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    color: #6E87A8;
+    text-transform: uppercase;
+}
+
+.ns-sidebar-footer {
+    margin-top: auto;
+    padding-top: 10px;
+    border-top: 1px solid rgba(148, 197, 255, 0.16);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.ns-app-version {
+    color: #879DBB;
+    font-family: var(--font-mono, monospace);
+    font-size: 0.78rem;
+    font-variant-numeric: tabular-nums;
+    padding-left: 6px;
+}
+
+.is-collapsed:not(.is-mobile-open) .ns-sidebar-footer {
+    flex-direction: column;
+    justify-content: center;
+    gap: 6px;
+}
+
+.is-collapsed:not(.is-mobile-open) .ns-app-version {
+    padding-left: 0;
+    text-align: center;
+}
+
+.ns-collapse-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 34px;
+    padding: 4px 10px;
+    border: 1px solid rgba(148, 197, 255, 0.22);
+    border-radius: 6px;
+    background: rgba(56, 189, 248, 0.08);
+    color: #CBD8EB;
+    font: inherit;
+    font-size: 0.82rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: border-color 150ms ease, color 150ms ease, background 150ms ease;
+}
+
+.ns-collapse-btn:hover {
+    border-color: #38BDF8;
+    color: #FFFFFF;
+    background: rgba(56, 189, 248, 0.18);
+}
+
+.is-collapsed:not(.is-mobile-open) .ns-collapse-btn {
+    width: 38px;
+    padding: 0;
+}
 
 .ns-brand-logo {
     width: 182px;
     height: auto;
-    max-height: 56px;
+    max-height: 52px;
     flex: 0 1 182px;
     object-fit: contain;
     object-position: left center;
-    filter:
-        drop-shadow(0 0 2px rgba(255, 255, 255, 0.26))
-        drop-shadow(0 8px 12px rgba(0, 0, 0, 0.22));
+    filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.25));
+}
+
+.is-collapsed:not(.is-mobile-open) .ns-brand {
+    justify-content: center;
+    padding-inline: 0;
 }
 
 .is-collapsed:not(.is-mobile-open) .ns-brand-logo {
-    width: 42px;
-    height: 42px;
-    object-fit: cover;
-    object-position: left center;
+    width: 36px;
+    height: 36px;
+    flex: 0 0 36px;
+    object-fit: contain;
+    object-position: center;
 }
 
 /* Mobile backdrop (outside template) */
@@ -104,7 +191,7 @@ function toggleGroup(id) {
     position: fixed;
     inset: 0;
     z-index: var(--z-backdrop, 910);
-    background: rgba(0, 0, 0, 0.5);
+    background: rgba(6, 12, 24, 0.52);
     backdrop-filter: blur(4px);
 }
 
@@ -122,9 +209,9 @@ function toggleGroup(id) {
         left: 0;
         bottom: 0;
         z-index: var(--z-sidebar, 900);
-        width: 280px !important;
+        width: 272px !important;
         transform: translateX(-100%);
-        transition: transform 0.3s cubic-bezier(0.32, 0.72, 0, 1);
+        transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1);
     }
 
     .ns-sidebar.is-mobile-open {
@@ -132,13 +219,7 @@ function toggleGroup(id) {
     }
 
     .ns-sidebar.is-collapsed {
-        width: 280px !important;
-    }
-
-    .ns-sidebar.is-mobile-open .ns-brand-text,
-    .ns-sidebar.is-mobile-open .ns-nav-label,
-    .ns-sidebar.is-mobile-open .ns-nav-chevron {
-        display: flex;
+        width: 272px !important;
     }
 
     .ns-sidebar.is-mobile-open .ns-nav-item {
@@ -150,7 +231,7 @@ function toggleGroup(id) {
     }
 
     .ns-sidebar.is-mobile-open .ns-brand-logo {
-        width: 190px;
+        width: 186px;
         height: auto;
         object-fit: contain;
     }

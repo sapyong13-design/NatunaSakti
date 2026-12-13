@@ -44,6 +44,11 @@ const routes = [
         component: () => import('../views/MonitoringEisView.vue')
     },
     {
+        path: '/si-cepu',
+        name: 'SiCepu',
+        component: () => import('../views/SiCepuView.vue')
+    },
+    {
         path: '/monitor-sinkron',
         name: 'SyncMonitor',
         component: () => import('../views/SyncMonitorView.vue')

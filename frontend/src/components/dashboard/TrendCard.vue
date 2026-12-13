@@ -13,13 +13,24 @@ const emit = defineEmits(['period-click'])
 
 const hoveredBar = ref(null)
 const chartWidth = ref(550)
+const yearRange = ref('5y')
 const isDark = ref(document.documentElement.dataset.mode === 'dark')
 
 const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des']
 
+const canToggleRange = computed(() => props.mode === 'yearly' && props.data.length > 6)
+
+const displayedData = computed(() => {
+    if (canToggleRange.value && yearRange.value === '5y') {
+        return props.data.slice(-5)
+    }
+    return props.data
+})
+
 const totalStats = computed(() => {
-    if (!props.data.length) return { total: 0, pidana: 0, perdata: 0, perikanan: 0, trend: null, trendText: 'Belum ada pembanding' }
-    const stats = props.data.reduce((acc, item) => ({
+    const src = displayedData.value
+    if (!src.length) return { total: 0, pidana: 0, perdata: 0, perikanan: 0, trend: null, trendText: 'Belum ada pembanding' }
+    const stats = src.reduce((acc, item) => ({
         total: acc.total + (item.pidana || 0) + (item.perdata || 0) + (item.perikanan || 0),
         pidana: acc.pidana + (item.pidana || 0),
         perdata: acc.perdata + (item.perdata || 0),
@@ -27,7 +38,7 @@ const totalStats = computed(() => {
     }), { total: 0, pidana: 0, perdata: 0, perikanan: 0 })
 
     const countOf = (item) => (item?.pidana || 0) + (item?.perdata || 0) + (item?.perikanan || 0)
-    const nonZero = props.data.filter(item => countOf(item) > 0)
+    const nonZero = src.filter(item => countOf(item) > 0)
     let trend = null
     let trendText = 'Periode tunggal'
     if (nonZero.length >= 2) {
@@ -50,20 +61,21 @@ const chartTitle = computed(() => {
 })
 
 const chartData = computed(() => {
-    const maxTotal = Math.max(...props.data.map(d => (d.pidana || 0) + (d.perdata || 0)), 1)
-    return props.data.map((d, idx) => ({
+    const src = displayedData.value
+    const maxTotal = Math.max(...src.map(d => (d.pidana || 0) + (d.perdata || 0) + (d.perikanan || 0)), 1)
+    return src.map((d, idx) => ({
         ...d,
         label: props.mode === 'yearly'
             ? (d.year || String(d.label || ''))
             : (d.month || monthNames[idx] || ''),
-        intensity: ((d.pidana || 0) + (d.perdata || 0)) / maxTotal,
-        isPeak: (d.pidana || 0) + (d.perdata || 0) === maxTotal
+        intensity: ((d.pidana || 0) + (d.perdata || 0) + (d.perikanan || 0)) / maxTotal,
+        isPeak: (d.pidana || 0) + (d.perdata || 0) + (d.perikanan || 0) === maxTotal
     }))
 })
 
 const yearOrPeriodLabel = computed(() => {
     if (props.mode === 'yearly') {
-        return 'Semua Tahun'
+        return yearRange.value === '5y' && canToggleRange.value ? '5 Tahun Terakhir' : 'Semua Tahun'
     }
     return String(props.year)
 })
@@ -107,10 +119,30 @@ onMounted(() => {
             </div>
         </div>
 
-        <!-- Year/Period Badge -->
-        <div class="ns-trend-year-badge">
-            <span class="ns-trend-year-text">{{ yearOrPeriodLabel }}</span>
-            <span class="ns-trend-year-dot"></span>
+        <!-- Year/Period Badge + 5Y / All Toggle -->
+        <div class="ns-trend-top-controls">
+            <div v-if="canToggleRange" class="ns-trend-range-seg" role="group" aria-label="Rentang tahun grafik">
+                <button
+                    type="button"
+                    class="ns-trend-range-btn"
+                    :class="{ 'is-active': yearRange === '5y' }"
+                    @click="yearRange = '5y'"
+                >
+                    5 Tahun
+                </button>
+                <button
+                    type="button"
+                    class="ns-trend-range-btn"
+                    :class="{ 'is-active': yearRange === 'all' }"
+                    @click="yearRange = 'all'"
+                >
+                    Semua
+                </button>
+            </div>
+            <div class="ns-trend-year-badge">
+                <span class="ns-trend-year-text">{{ yearOrPeriodLabel }}</span>
+                <span class="ns-trend-year-dot"></span>
+            </div>
         </div>
 
         <!-- Chart Area -->
@@ -176,15 +208,16 @@ onMounted(() => {
 <style scoped>
 .ns-trend-card {
     position: relative;
-    background: var(--bg, #fff);
+    background: var(--bg-2, #fff);
     border: 1px solid var(--border);
-    border-radius: 16px;
+    border-radius: 8px;
+    box-shadow: var(--card-shadow, none);
     padding: 16px 18px;
-    transition: all 300ms ease;
+    transition: border-color 180ms ease, box-shadow 180ms ease;
 }
 
 [data-mode="dark"] .ns-trend-card {
-    background: var(--bg-dark, #1a1d23);
+    background: var(--bg-2, #0e192d);
 }
 
 .ns-trend-card-header {
@@ -201,49 +234,76 @@ onMounted(() => {
 }
 
 .ns-trend-eyebrow {
-    font-size: 10.5px;
-    font-weight: 600;
+    font-size: 0.78rem;
+    font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.08em;
-    color: var(--text3);
+    color: var(--p3-text-accent, var(--accent));
 }
 
 .ns-trend-title h3 {
-    font-size: 15px;
+    font-family: var(--font-display, 'Barlow Semi Condensed', sans-serif);
+    font-size: 1.15rem;
     font-weight: 700;
     color: var(--text);
     margin: 0;
 }
 
-.ns-trend-year-badge {
+.ns-trend-top-controls {
     position: absolute;
     top: 16px;
     right: 18px;
     display: flex;
     align-items: center;
+    gap: 8px;
+}
+
+.ns-trend-range-seg {
+    display: inline-flex;
+    padding: 2px;
+    border-radius: 5px;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    gap: 2px;
+}
+
+.ns-trend-range-btn {
+    padding: 3px 9px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-2);
+    font-size: 0.74rem;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.ns-trend-range-btn.is-active {
+    background: var(--control-bg, var(--bg-2));
+    color: var(--text);
+    box-shadow: 0 1px 2px rgba(12, 27, 51, 0.14);
+}
+
+.ns-trend-year-badge {
+    display: flex;
+    align-items: center;
     gap: 6px;
-    padding: 4px 8px;
-    background: var(--accentSoft);
-    border-radius: 6px;
+    padding: 4px 10px;
+    background: var(--accent-soft);
+    border-radius: 5px;
 }
 
 .ns-trend-year-text {
-    font-size: 10px;
-    font-weight: 600;
-    color: var(--accent);
+    font-size: 0.78rem;
+    font-weight: 700;
+    color: var(--p3-text-accent, var(--accent));
 }
 
 .ns-trend-year-dot {
-    width: 4px;
-    height: 4px;
+    width: 5px;
+    height: 5px;
     border-radius: 50%;
-    background: var(--accent);
-    animation: yearPulse 2s ease-in-out infinite;
-}
-
-@keyframes yearPulse {
-    0%, 100% { opacity: 1; }
-    50% { opacity: 0.4; }
+    background: var(--p3-cyan, var(--accent));
 }
 
 .ns-trend-chart-wrap {
@@ -263,8 +323,8 @@ onMounted(() => {
     align-items: center;
     gap: 12px;
     margin: -4px 0 10px;
-    color: var(--text2);
-    font-size: 11px;
+    color: var(--text-2);
+    font-size: 0.78rem;
     font-weight: 600;
 }
 
@@ -289,7 +349,7 @@ onMounted(() => {
 }
 
 .ns-trend-legend-dot.is-perikanan {
-    background: #0ea5e9;
+    background: var(--p3-text-accent, #0369a1);
 }
 
 .ns-trend-footer {
@@ -307,16 +367,17 @@ onMounted(() => {
 }
 
 .ns-trend-stat-value {
-    font-size: 18px;
+    font-family: var(--font-display, 'Barlow Semi Condensed', sans-serif);
+    font-size: 1.35rem;
     font-weight: 700;
     color: var(--text);
     line-height: 1;
 }
 
 .ns-trend-stat-label {
-    font-size: 10.5px;
-    font-weight: 500;
-    color: var(--text3);
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--text-3);
     text-transform: uppercase;
     letter-spacing: 0.03em;
 }
@@ -330,7 +391,7 @@ onMounted(() => {
 }
 
 .ns-trend-stat-perikanan .ns-trend-stat-value {
-    color: #0ea5e9;
+    color: var(--p3-text-accent, #0369a1);
 }
 
 .ns-trend-stat-spacer {
@@ -341,19 +402,19 @@ onMounted(() => {
     display: flex;
     align-items: center;
     gap: 4px;
-    padding: 4px 8px;
-    border-radius: 6px;
-    font-size: 10px;
-    font-weight: 500;
+    padding: 4px 10px;
+    border-radius: 5px;
+    font-size: 0.78rem;
+    font-weight: 600;
 }
 
 .ns-trend-trend.is-up {
-    background: var(--successSoft);
+    background: var(--success-soft);
     color: var(--success);
 }
 
 .ns-trend-trend.is-down {
-    background: var(--dangerSoft);
+    background: var(--danger-soft);
     color: var(--danger);
 }
 </style>

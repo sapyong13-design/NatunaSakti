@@ -136,7 +136,7 @@ function ariaSort(column) {
 <template>
     <section class="ns-register" :class="`is-density-${density}`" aria-label="Register perkara">
         <div class="ns-register-heading">
-            <div><strong>Register perkara</strong><span>{{ rows.length }} perkara pada halaman ini</span></div>
+            <div><strong>Register perkara</strong><span class="ns-register-pill">{{ rows.length }} perkara</span></div>
             <span class="ns-register-help">Pilih nomor untuk detail perkara</span>
         </div>
         <div class="ns-table-scroll" tabindex="0" role="region" aria-label="Tabel perkara, dapat digulir">
@@ -156,7 +156,17 @@ function ariaSort(column) {
                 <tbody>
                     <tr v-if="!rows.length"><td colspan="8" class="ns-empty-cell"><strong>Tidak ada perkara</strong><p>Coba ubah pencarian atau filter.</p></td></tr>
                     <template v-for="({ row, parties, primary }, idx) in tableRows" :key="row.id || row.nomor_perkara">
-                        <tr class="ns-data-row" :class="{ 'is-expanded': expandedNumber === row.nomor_perkara }" @contextmenu="handleContextMenu($event, row)">
+                        <tr
+                            class="ns-data-row"
+                            :class="{
+                                'is-expanded': expandedNumber === row.nomor_perkara,
+                                'is-overdue-row': isOverdue(row),
+                                'is-today-row': !isOverdue(row) && isTodayIso(row.next_sidang_tanggal) && row.sipp_status !== 'Minutasi',
+                                'is-done-row': String(row.sipp_status || '').toLowerCase() === 'minutasi'
+                            }"
+                            :style="{ '--row-idx': Math.min(idx, 7) }"
+                            @contextmenu="handleContextMenu($event, row)"
+                        >
                             <td class="ns-row-number">{{ idx + 1 + startIndex }}</td>
                             <td class="cell-number">
                                 <button class="ns-number" type="button" @click="emit('rowClick', row)" @mouseenter="handleMouseEnter($event, row)" @mouseleave="handleMouseLeave">{{ row.nomor_perkara }}</button>
@@ -184,7 +194,16 @@ function ariaSort(column) {
                             </td>
                             <td class="ns-days align-right" :class="{ 'is-overdue': isOverdue(row) }" data-label="Hari proses" :title="isOverdue(row) ? `${row.sipp_lama_proses} (Aktif > 150 hari / batas 5 bln SEMA 2/2014)` : (row.sipp_lama_proses || 'Belum tersedia')">{{ row.sipp_lama_proses?.replace(/\s*Hari/i, '') || '—' }}</td>
                             <td class="cell-anon align-center" data-label="Anonimisasi">
-                                <input v-if="['T', 'Y'].includes(row.sipp_pihak_dipublikasikan)" type="checkbox" :checked="row.sipp_pihak_dipublikasikan === 'T'" :aria-label="`Anonimisasi perkara ${row.nomor_perkara}`" :title="row.sipp_pihak_dipublikasikan === 'T' ? 'Anonimisasi: Ya' : 'Anonimisasi: Tidak'" disabled />
+                                <span
+                                    v-if="row.sipp_pihak_dipublikasikan === 'T'"
+                                    class="ns-anon-pill is-masked"
+                                    title="Anonimisasi: Ya (Disamarkan)"
+                                >Disamarkan</span>
+                                <span
+                                    v-else-if="row.sipp_pihak_dipublikasikan === 'Y'"
+                                    class="ns-anon-pill is-public"
+                                    title="Anonimisasi: Tidak (Publik)"
+                                >Publik</span>
                                 <span v-else class="ns-unknown" aria-label="Anonimisasi belum diketahui" title="Flag anonimisasi belum diisi pada SIPP">—</span>
                             </td>
                         </tr>
@@ -201,52 +220,64 @@ function ariaSort(column) {
                 </tbody>
             </table>
         </div>
-        <div class="ns-register-footer"><span>Nama sesuai DB SIPP lokal</span><span>Anon.: checklist flag publikasi · — belum diisi</span></div>
+        <div class="ns-register-footer"><span>Nama sesuai DB SIPP lokal · Garis kiri merah menandakan aktif &gt;150 hari, kuning sidang hari ini</span><span>Anon.: status publikasi pihak · — belum diisi</span></div>
         <ContextualActionMenu :show="contextMenu.show" :x="contextMenu.x" :y="contextMenu.y" :row="contextMenu.row" @close="contextMenu.show = false" @action="handleMenuAction"/>
         <JadwalQuickPreview :show="jadwalPreview.show" :x="jadwalPreview.x" :y="jadwalPreview.y" :row="jadwalPreview.row" @close="jadwalPreview.show = false"/>
     </section>
 </template>
 
 <style scoped>
-.ns-register { border: 1px solid var(--border); border-radius: 12px; overflow: hidden; background: var(--surface); }
-.ns-register-heading { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 16px 20px; border-bottom: 1px solid var(--border); }
-.ns-register-heading strong { font-size: 15px; color: var(--text); font-weight: 600; }
-.ns-register-heading div { display: flex; align-items: baseline; gap: 12px; }
-.ns-register-heading span, .ns-register-footer { font-size: 12px; color: var(--text-2); }
+.ns-register { border: 1px solid var(--border); border-top: 2px solid color-mix(in srgb, var(--p3-cyan, var(--accent)) 45%, var(--border)); border-radius: 12px; overflow: hidden; background: var(--bg2, var(--surface)); box-shadow: var(--card-shadow, none); }
+.ns-register-heading { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 14px 20px; border-bottom: 1px solid var(--border-soft, var(--border)); background: var(--surface-2); }
+.ns-register-heading strong { font-size: 1rem; color: var(--text); font-weight: 700; }
+.ns-register-heading div { display: flex; align-items: center; gap: 10px; }
+.ns-register-pill { display: inline-flex; align-items: center; padding: 2px 9px; border-radius: 999px; font-size: 0.76rem; font-weight: 700; background: var(--accent-soft); color: var(--p3-text-accent, var(--accent)); font-variant-numeric: tabular-nums; }
+.ns-register-heading span, .ns-register-footer { font-size: 0.8rem; color: var(--text-2); }
 .ns-table-scroll { overflow: auto; max-height: min(640px, 72vh); scrollbar-gutter: stable; scrollbar-color: var(--border) transparent; }
-.ns-data-table { width: 100%; min-width: 1000px; table-layout: fixed; border-spacing: 0; border-collapse: separate; font-size: 13px; line-height: 1.4; color: var(--text); }
-.col-no { width: 42px; }.col-number { width: 210px; }.col-party { width: auto; }.col-kind { width: 150px; }.col-date { width: 104px; }.col-status { width: 138px; }.col-days { width: 64px; }.col-anon { width: 56px; }
-.ns-data-table th { position: sticky; top: 0; z-index: 2; text-align: left; background: var(--bg-2); color: var(--text-2); font-size: 12px; font-weight: 600; padding: 12px; border-bottom: 1px solid var(--border); white-space: nowrap; }
-.ns-sort-btn { display: inline-flex; align-items: center; gap: 4px; border: 0; padding: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.ns-data-table { width: 100%; min-width: 1020px; table-layout: fixed; border-spacing: 0; border-collapse: separate; font-size: 0.92rem; line-height: 1.45; color: var(--text); }
+.col-no { width: 46px; }.col-number { width: 222px; }.col-party { width: auto; }.col-kind { width: 154px; }.col-date { width: 110px; }.col-status { width: 146px; }.col-days { width: 68px; }.col-anon { width: 98px; }
+.ns-data-table th { position: sticky; top: 0; z-index: 2; text-align: left; background: var(--bg-2); color: var(--text-2); font-size: 0.73rem; letter-spacing: 0.05em; text-transform: uppercase; font-weight: 700; padding: 11px 14px; border-bottom: 1.5px solid var(--border); white-space: nowrap; }
+.ns-data-table td { padding: 12px 14px; border-bottom: 1px solid var(--border-soft, var(--border)); vertical-align: middle; }
+.ns-data-table tbody tr:last-child td { border-bottom: 0; }
+.ns-sort-btn { display: inline-flex; align-items: center; gap: 4px; border: 0; padding: 0; background: none; color: inherit; font: inherit; text-transform: inherit; letter-spacing: inherit; cursor: pointer; }
 .ns-sort-btn.is-right { width: 100%; justify-content: flex-end; }
 .ns-sort-btn span { opacity: 0.45; font-size: 11px; }
 .ns-sort-btn.is-active, .ns-sort-btn:hover { color: var(--accent); }
 .ns-sort-btn.is-active span { opacity: 1; }
-.ns-next-hearing { display: block; margin-top: 4px; font-size: 11px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ns-next-hearing.is-today { color: var(--warning, #d97706); font-weight: 600; }
+.ns-next-hearing { display: block; margin-top: 4px; font-size: 0.78rem; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ns-next-hearing.is-today { color: var(--warn, #b45309); font-weight: 600; }
 .ns-days.is-overdue { color: var(--danger, #dc2626); font-weight: 700; }
-.ns-data-row { height: 64px; }
-.ns-data-row:hover { background: var(--surface-2); }
-.ns-data-row.is-expanded { background: var(--accentSoft); }
-.ns-row-number { color: var(--text-3); font-size: 12px; font-variant-numeric: tabular-nums; }
-.ns-number { display: block; border: 0; padding: 0; background: none; color: var(--text); font-family: "JetBrains Mono", monospace; font-size: 12px; font-weight: 600; text-align: left; cursor: pointer; white-space: nowrap; text-underline-offset: 3px; }
-.ns-number:hover { text-decoration: underline; color: var(--accent); }
-.ns-case-type { display: block; font-size: 11px; margin-top: 4px; color: var(--text-2); }
+.ns-data-row { height: 64px; animation: ns-p3-row-in 180ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both; animation-delay: calc(var(--row-idx, 0) * 18ms); transition: background-color 150ms var(--p3-ease, ease), box-shadow 150ms var(--p3-ease, ease); }
+.ns-data-row.is-overdue-row { box-shadow: inset 3px 0 0 var(--danger, #dc2626); }
+.ns-data-row.is-today-row { box-shadow: inset 3px 0 0 var(--warn, #d97706); }
+.ns-data-row.is-done-row { box-shadow: inset 3px 0 0 color-mix(in srgb, var(--success, #059669) 60%, transparent); }
+.ns-data-row:hover { background: var(--row-hover, var(--p3-cobalt-soft, var(--surface-2))); box-shadow: inset 4px 0 0 var(--p3-cyan, var(--accent)); }
+.ns-data-row:hover .ns-number { transform: translateX(2px); }
+.ns-data-row.is-expanded { background: var(--accentSoft); box-shadow: inset 4px 0 0 var(--p3-cyan, var(--accent)); }
+.ns-row-number { color: var(--text-3); font-size: 0.8rem; font-variant-numeric: tabular-nums; }
+.ns-number { display: block; border: 0; padding: 0; background: none; color: var(--text); font-family: var(--font-mono, "JetBrains Mono", monospace); font-size: 0.86rem; font-weight: 600; text-align: left; cursor: pointer; white-space: nowrap; text-underline-offset: 3px; transition: transform 150ms var(--p3-ease, ease), color 150ms var(--p3-ease, ease); }
+.ns-number:hover { text-decoration: underline; color: var(--p3-text-accent, var(--accent)); }
+.ns-anon-pill { display: inline-flex; align-items: center; justify-content: center; padding: 2px 8px; border-radius: 6px; font-size: 0.72rem; font-weight: 700; white-space: nowrap; letter-spacing: 0.01em; }
+.ns-anon-pill.is-masked { background: var(--info-soft); color: var(--p3-text-accent, var(--accent)); border: 1px solid color-mix(in srgb, var(--p3-cyan, var(--accent)) 35%, transparent); }
+.ns-anon-pill.is-public { background: var(--surface-2); color: var(--text-3); border: 1px solid var(--border-soft, var(--border)); }
+.ns-case-type { display: block; font-size: 0.78rem; margin-top: 4px; color: var(--text-2); font-weight: 600; }
 .type-pidana { color: #e49b8e; }.type-perdata { color: #8ec6a0; }.type-perikanan { color: #80c9ec; }
-:global([data-mode="light"]) .type-pidana { color: #963f32; }:global([data-mode="light"]) .type-perdata { color: #356040; }:global([data-mode="light"]) .type-perikanan { color: #226681; }
+[data-mode="light"] .type-pidana { color: #b91c1c; }
+[data-mode="light"] .type-perdata { color: #047857; }
+[data-mode="light"] .type-perikanan { color: #0369a1; }
 .ns-party-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
-.ns-party-button { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; min-height: 24px; border: 0; padding: 0; background: none; color: var(--text-2); font: inherit; font-size: 11px; text-align: left; cursor: pointer; }
+.ns-party-button { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; min-height: 24px; border: 0; padding: 0; background: none; color: var(--text-2); font: inherit; font-size: 0.78rem; text-align: left; cursor: pointer; }
 .ns-party-button > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ns-party-more { display: inline-flex; align-items: center; flex-shrink: 0; gap: 2px; color: var(--accent); }
-.ns-classification { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; color: var(--text-2); font-size: 12px; }
-.ns-date { font-size: 12px; color: var(--text-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ns-party-more { display: inline-flex; align-items: center; flex-shrink: 0; gap: 2px; color: var(--p3-text-accent, var(--accent)); }
+.ns-classification { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; color: var(--text-2); font-size: 0.8rem; }
+.ns-date { font-size: 0.82rem; color: var(--text-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ns-days { font-variant-numeric: tabular-nums; }
 .ns-data-table .align-right { text-align: right; }.ns-data-table .align-center { text-align: center; }
 .ns-data-table input[type="checkbox"] { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); vertical-align: middle; opacity: 1; }
 .ns-unknown, .ns-muted { color: var(--text-2); }
 .ns-data-table abbr { text-decoration: none; cursor: help; }
-.ns-expanded-row > td { padding: 0 20px 20px 54px; background: var(--accentSoft); }
-.ns-parties-detail { padding-top: 16px; }
+.ns-expanded-row > td { padding: 0 20px 20px 54px; background: var(--accentSoft); border-bottom: 1px solid var(--border-soft, var(--border)); }
+.ns-parties-detail { padding: 14px 0 0 14px; border-left: 3px solid var(--p3-cyan, var(--accent)); animation: ns-p3-expand-in 180ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both; }
 .ns-parties-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .ns-parties-heading strong { font-size: 13px; }
 .ns-close-parties { display: grid; place-items: center; width: 32px; height: 32px; background: none; border: 1px solid var(--border); border-radius: 6px; color: var(--text); cursor: pointer; }
@@ -255,7 +286,7 @@ function ariaSort(column) {
 .ns-parties-detail dd { margin: 0; color: var(--text); line-height: 1.6; white-space: pre-line; overflow-wrap: anywhere; }
 .ns-detail-link { display: inline-flex; align-items: center; gap: 8px; border: 0; padding: 4px 0; background: none; color: var(--accent); cursor: pointer; font: inherit; font-size: 12px; }
 .ns-register button:focus-visible, .ns-table-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 3px; }
-.ns-register-footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px 20px; padding: 12px 20px; }
+.ns-register-footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px 20px; padding: 11px 20px; background: var(--surface-2); border-top: 1px solid var(--border-soft, var(--border)); }
 .ns-mobile-hint { display: none; }
 .ns-empty-cell { padding: 48px 20px !important; text-align: center; }.ns-empty-cell p { color: var(--text-2); }
 .ns-sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

@@ -102,17 +102,19 @@ function getTimeAgo(isoDate) {
     width: 36px;
     height: 36px;
     padding: 0;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    background: var(--surface);
-    color: var(--text2);
+    border: 1px solid var(--control-border, var(--border));
+    border-radius: 6px;
+    background: var(--control-bg, var(--surface));
+    box-shadow: var(--control-shadow, none);
+    color: var(--text-2);
     cursor: pointer;
     transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
 }
 
 .ns-bell-btn:hover {
-    border-color: var(--accent);
-    color: var(--text);
+    background: var(--control-hover, var(--surface-2));
+    border-color: var(--p3-cyan, var(--accent));
+    color: var(--p3-text-accent, var(--accent));
 }
 
 .ns-badge {
@@ -147,10 +149,11 @@ function getTimeAgo(isoDate) {
     right: 0;
     width: min(320px, calc(100vw - 24px));
     max-height: 400px;
-    background: var(--bg, #fff);
+    background: var(--bg-2, #fff);
     border: 1px solid var(--border);
-    border-radius: 12px;
-    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.2);
+    border-top: 2px solid var(--p3-cyan, var(--accent));
+    border-radius: 10px;
+    box-shadow: 0 12px 32px rgba(2, 12, 32, 0.22);
     z-index: var(--z-dropdown, 1200);
     overflow: hidden;
 }
@@ -181,7 +184,7 @@ function getTimeAgo(isoDate) {
 }
 
 .ns-clear-btn:hover {
-    background: var(--accentSoft);
+    background: var(--accent-soft);
 }
 
 .ns-empty {
@@ -190,7 +193,7 @@ function getTimeAgo(isoDate) {
     align-items: center;
     gap: 8px;
     padding: 32px 16px;
-    color: var(--text3);
+    color: var(--text-3);
 }
 
 .ns-empty span {
@@ -207,13 +210,13 @@ function getTimeAgo(isoDate) {
     align-items: flex-start;
     gap: 10px;
     padding: 12px 16px;
-    border-bottom: 1px solid var(--borderSoft);
+    border-bottom: 1px solid var(--border-soft);
     cursor: pointer;
     transition: background-color 100ms ease;
 }
 
 .ns-item:hover {
-    background: var(--surface2);
+    background: var(--surface-2);
 }
 
 .ns-item:last-child {
@@ -226,7 +229,7 @@ function getTimeAgo(isoDate) {
     height: 28px;
     display: grid;
     place-items: center;
-    background: var(--accentSoft);
+    background: var(--accent-soft);
     color: var(--accent);
     border-radius: 8px;
 }
@@ -245,20 +248,20 @@ function getTimeAgo(isoDate) {
 
 .ns-item-meta {
     font-size: 11px;
-    color: var(--text3);
+    color: var(--text-3);
     display: flex;
     flex-wrap: wrap;
     gap: 4px;
 }
 
 .ns-item-pihak {
-    color: var(--text2);
+    color: var(--text-2);
 }
 
 .ns-item-time {
     flex-shrink: 0;
     font-size: 10px;
-    color: var(--text3);
+    color: var(--text-3);
     white-space: nowrap;
 }
 

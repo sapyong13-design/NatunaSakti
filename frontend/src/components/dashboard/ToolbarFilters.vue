@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, onMounted, onUnmounted } from 'vue'
 import Icon from '../Icon.vue'
 
 const props = defineProps({
@@ -16,8 +16,6 @@ const emit = defineEmits(['update:search', 'update:jenis', 'update:tahun', 'upda
 const openMenu = ref(null)
 const menuPositions = ref({})
 
-const isDark = computed(() => document.documentElement.dataset.mode === 'dark')
-const menuBgColor = computed(() => isDark.value ? '#1a1d23' : '#ffffff')
 const currentYear = new Date().getFullYear()
 
 function toggleMenu(name, event) {
@@ -160,7 +158,7 @@ onUnmounted(() => {
             id="filter-menu-jenis"
             class="ns-chip-menu-teleported"
             role="listbox"
-            :style="{ top: menuPositions.jenis?.top + 'px', left: menuPositions.jenis?.left + 'px', background: menuBgColor }"
+            :style="{ top: menuPositions.jenis?.top + 'px', left: menuPositions.jenis?.left + 'px' }"
         >
             <div
                 v-for="opt in jenisOptions"
@@ -185,7 +183,7 @@ onUnmounted(() => {
             id="filter-menu-tahun"
             class="ns-chip-menu-teleported"
             role="listbox"
-            :style="{ top: menuPositions.tahun?.top + 'px', left: menuPositions.tahun?.left + 'px', background: menuBgColor }"
+            :style="{ top: menuPositions.tahun?.top + 'px', left: menuPositions.tahun?.left + 'px' }"
         >
             <div
                 class="ns-chip-option"
@@ -223,7 +221,7 @@ onUnmounted(() => {
             id="filter-menu-status"
             class="ns-chip-menu-teleported"
             role="listbox"
-            :style="{ top: menuPositions.status?.top + 'px', left: menuPositions.status?.left + 'px', background: menuBgColor }"
+            :style="{ top: menuPositions.status?.top + 'px', left: menuPositions.status?.left + 'px' }"
         >
             <div
                 class="ns-chip-option"
@@ -291,70 +289,74 @@ onUnmounted(() => {
     top: 50%;
     display: grid;
     place-items: center;
-    color: var(--text3);
+    color: var(--text-3);
     transform: translateY(-50%);
     pointer-events: none;
 }
 
 .ns-search-input {
     width: 100%;
-    min-height: 36px;
+    min-height: 38px;
     padding: 8px 12px 8px 32px;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    background: var(--surface);
+    border: 1px solid var(--control-border, var(--border));
+    border-radius: 6px;
+    background: var(--control-bg, var(--surface));
+    box-shadow: var(--control-shadow, none);
     color: var(--text);
-    font-size: 13px;
-    line-height: 1.2;
+    font-size: 0.88rem;
+    line-height: 1.25;
     transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
 }
 
 .ns-search-input:focus-visible {
-    border-color: var(--accent);
-    box-shadow: 0 0 0 3px var(--accentSoft);
+    border-color: var(--p3-cyan, var(--accent));
+    box-shadow: 0 0 0 3px var(--accent-soft);
     outline: 0;
 }
 
 .ns-filter-chip {
     position: relative;
     flex: 0 0 auto;
-    min-width: 112px;
+    min-width: 118px;
 }
 
 .ns-chip-btn {
     display: flex;
     align-items: center;
     gap: 6px;
-    min-height: 36px;
+    min-height: 38px;
     width: 100%;
-    max-width: 150px;
-    padding: 7px 10px;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    background: var(--surface);
+    max-width: 165px;
+    padding: 7px 11px;
+    border: 1px solid var(--control-border, var(--border));
+    border-radius: 6px;
+    background: var(--control-bg, var(--surface));
+    box-shadow: var(--control-shadow, none);
+    color: var(--text);
     cursor: pointer;
     transition: background-color 150ms ease, border-color 150ms ease, box-shadow 150ms ease, color 150ms ease;
 }
 
 .ns-chip-btn:hover {
-    border-color: var(--accentSoft);
+    background: var(--control-hover, var(--surface));
+    border-color: var(--p3-cyan, var(--accent));
 }
 
 .ns-chip-btn.is-open {
-    border-color: var(--accent);
-    box-shadow: 0 0 0 3px var(--accentSoft);
+    border-color: var(--p3-cyan, var(--accent));
+    box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 .ns-chip-label {
-    color: var(--text3);
-    font-size: 12px;
-    font-weight: 400;
+    color: var(--text-3);
+    font-size: 0.8rem;
+    font-weight: 500;
 }
 
 .ns-chip-value {
     min-width: 0;
-    font-weight: 500;
-    font-size: 13px;
+    font-weight: 600;
+    font-size: 0.86rem;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -362,15 +364,17 @@ onUnmounted(() => {
 
 .ns-chip-menu-teleported {
     position: fixed;
-    min-width: 180px;
+    min-width: 185px;
     max-width: min(260px, calc(100vw - 20px));
+    background: var(--bg-2, #fff);
     border: 1px solid var(--border);
-    border-radius: 10px;
-    padding: 4px;
-    box-shadow: 0 8px 32px rgba(0,0,0,0.2);
+    border-top: 2px solid var(--p3-cyan, var(--accent));
+    border-radius: 8px;
+    padding: 5px;
+    box-shadow: 0 12px 32px rgba(2, 12, 32, 0.25);
     display: flex;
     flex-direction: column;
-    gap: 1px;
+    gap: 2px;
     z-index: var(--z-dropdown, 1200);
     max-height: 300px;
     overflow-y: auto;
@@ -403,18 +407,18 @@ onUnmounted(() => {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 7px 10px;
-    border-radius: 7px;
+    padding: 8px 11px;
+    border-radius: 5px;
     background: transparent;
     cursor: pointer;
-    font-size: 13px;
+    font-size: 0.88rem;
     color: var(--text);
     white-space: nowrap;
     user-select: none;
 }
 
 .ns-chip-option:hover {
-    background: var(--surface2);
+    background: var(--surface-2);
 }
 
 .ns-chip-option:focus-visible {
@@ -423,7 +427,7 @@ onUnmounted(() => {
 }
 
 .ns-chip-option.is-selected {
-    background: var(--accentSoft);
+    background: var(--accent-soft);
     color: var(--accent);
 }
 </style>

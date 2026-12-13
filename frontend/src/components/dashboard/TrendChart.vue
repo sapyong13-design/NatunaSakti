@@ -17,28 +17,46 @@ const tooltipStyle = computed(() => {
     if (!props.hovered || !chartRef.value) return {}
     const rect = chartRef.value.getBoundingClientRect()
     return {
-        left: `${rect.left + props.hovered.x + barWidth / 2}px`,
+        left: `${rect.left + props.hovered.x + barWidth.value / 2}px`,
         top: `${rect.top - 10}px`,
         transform: 'translateX(-50%)'
     }
 })
 
-const barWidth = 24
-const barGap = 8
-
+const leftPad = 36
+const rightPad = 12
 const max = computed(() => Math.max(...props.data.map(d => (d.pidana || 0) + (d.perdata || 0) + (d.perikanan || 0)), 1))
 
+const yTicks = computed(() => [
+    { value: max.value, y: 8 },
+    { value: Math.round(max.value / 2), y: Math.round(props.height / 2) },
+    { value: 0, y: props.height }
+])
+
+const barGeometry = computed(() => {
+    const count = Math.max(props.data.length, 1)
+    const usable = Math.max(200, props.width - leftPad - rightPad)
+    const step = usable / count
+    const bw = Math.max(18, Math.min(44, Math.floor(step * 0.68)))
+    const gap = Math.max(6, Math.min(20, Math.floor(step - bw)))
+    return { bw, gap }
+})
+
+const barWidth = computed(() => barGeometry.value.bw)
+
 const bars = computed(() => {
-    const totalBarsWidth = props.data.length * barWidth + (props.data.length - 1) * barGap
-    const startX = Math.max(12, (props.width - totalBarsWidth) / 2)
+    const bw = barGeometry.value.bw
+    const gap = barGeometry.value.gap
+    const totalBarsWidth = props.data.length * bw + Math.max(0, props.data.length - 1) * gap
+    const startX = leftPad + Math.max(6, (props.width - leftPad - rightPad - totalBarsWidth) / 2)
 
     return props.data.map((d, i) => {
         const total = (d.pidana || 0) + (d.perdata || 0) + (d.perikanan || 0)
-        const totalH = (total / max.value) * props.height
-        const pidH = ((d.pidana || 0) / max.value) * props.height
-        const perH = ((d.perdata || 0) / max.value) * props.height
-        const perikH = ((d.perikanan || 0) / max.value) * props.height
-        const x = startX + i * (barWidth + barGap)
+        const totalH = (total / max.value) * (props.height - 6)
+        const pidH = ((d.pidana || 0) / max.value) * (props.height - 6)
+        const perH = ((d.perdata || 0) / max.value) * (props.height - 6)
+        const perikH = ((d.perikanan || 0) / max.value) * (props.height - 6)
+        const x = startX + i * (bw + gap)
         const y = props.height - totalH
 
         return {
@@ -97,6 +115,28 @@ function getBarLabel(bar) {
                 </linearGradient>
             </defs>
 
+            <!-- Y-axis gridlines & labels -->
+            <g class="ns-y-grid">
+                <g v-for="t in yTicks" :key="t.y">
+                    <line
+                        :x1="leftPad"
+                        :x2="width - rightPad"
+                        :y1="t.y"
+                        :y2="t.y"
+                        stroke="var(--border)"
+                        stroke-opacity="0.7"
+                        :stroke-dasharray="t.value === 0 ? undefined : '3 3'"
+                    />
+                    <text
+                        :x="leftPad - 6"
+                        :y="t.y + 3"
+                        text-anchor="end"
+                        font-size="10"
+                        fill="var(--text-3)"
+                    >{{ t.value }}</text>
+                </g>
+            </g>
+
             <!-- Peak indicator background -->
             <rect
                 v-if="peakBar"
@@ -105,7 +145,7 @@ function getBarLabel(bar) {
                 :width="barWidth + 8"
                 :height="height"
                 fill="url(#gradPeak)"
-                rx="8"
+                rx="4"
             />
 
             <!-- Bars -->
@@ -131,7 +171,7 @@ function getBarLabel(bar) {
                     :y="b.y"
                     :width="barWidth"
                     :height="b.pidH"
-                    :rx="barWidth / 3"
+                    rx="2"
                     fill="var(--danger)"
                     :fill-opacity="0.5 + (b.intensity * 0.4)"
                     class="ns-bar-rect ns-bar-pidana"
@@ -144,7 +184,7 @@ function getBarLabel(bar) {
                     :y="b.y + b.pidH"
                     :width="barWidth"
                     :height="b.perH"
-                    :rx="barWidth / 3"
+                    rx="2"
                     fill="var(--success)"
                     :fill-opacity="0.5 + (b.intensity * 0.4)"
                     class="ns-bar-rect ns-bar-perdata"
@@ -157,7 +197,7 @@ function getBarLabel(bar) {
                     :y="b.y + b.pidH + b.perH"
                     :width="barWidth"
                     :height="b.perikH"
-                    :rx="barWidth / 3"
+                    rx="2"
                     fill="#0ea5e9"
                     :fill-opacity="0.5 + (b.intensity * 0.4)"
                     class="ns-bar-rect ns-bar-perikanan"

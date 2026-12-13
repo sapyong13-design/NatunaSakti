@@ -1,5 +1,21 @@
-/* Font lokal (self-hosted) — IBM Plex Sans + JetBrains Mono, subset latin.
-   Dimuat dari public/fonts agar aplikasi LAN tidak bergantung pada Google CDN. */
+/* Font lokal (self-hosted) — IBM Plex Sans + Barlow Semi Condensed + JetBrains Mono, subset latin.
+   Dimuat dari public/fonts agar aplikasi LAN tidak bergantung pada CDN. */
+
+@font-face {
+  font-family: 'Barlow Semi Condensed';
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url('/fonts/barlow-semi-condensed-600-latin.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Barlow Semi Condensed';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url('/fonts/barlow-semi-condensed-700-latin.woff2') format('woff2');
+}
 
 @font-face {
   font-family: 'IBM Plex Sans';
@@ -71,4 +87,15 @@
   font-weight: 700;
   font-display: swap;
   src: url('/fonts/jetbrains-mono-700-latin.woff2') format('woff2');
+}
+
+:root {
+  --font-display: 'Barlow Semi Condensed', 'IBM Plex Sans', system-ui, sans-serif;
+  --font-sans: 'IBM Plex Sans', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, Consolas, monospace;
+  --ns-font-scale: 1;
+}
+
+html {
+  font-size: calc(16px * var(--ns-font-scale, 1));
 }

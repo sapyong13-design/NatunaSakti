@@ -38,9 +38,46 @@ async function onTabKeydown(event, index) {
 </template>
 
 <style scoped>
-.dashboard-tab-list { display: flex; gap: 8px; margin-bottom: 20px; border-bottom: 1px solid var(--ns-border, #d8dee4); }
-.dashboard-tab-list button { font: inherit; font-weight: 600; color: inherit; background: transparent; border: 0; border-bottom: 3px solid transparent; padding: 12px 16px; cursor: pointer; }
-.dashboard-tab-list button[aria-selected="true"] { color: var(--accent, var(--ns-primary, #2563eb)); border-bottom-color: currentColor; }
-.dashboard-tab-list button:focus-visible, [role="tabpanel"]:focus-visible { outline: 2px solid var(--accent, var(--ns-primary, #2563eb)); outline-offset: 3px; }
+.dashboard-tab-list { display: flex; gap: 6px; margin-bottom: 20px; border-bottom: 2px solid var(--border); }
+.dashboard-tab-list button {
+    position: relative;
+    font-family: var(--font-display, 'Barlow Semi Condensed', 'IBM Plex Sans', sans-serif);
+    font-size: 1rem;
+    font-weight: 700;
+    color: var(--text-2);
+    background: transparent;
+    border: 0;
+    padding: 10px 20px;
+    cursor: pointer;
+    clip-path: polygon(9px 0, 100% 0, calc(100% - 9px) 100%, 0 100%);
+    transition: background 170ms var(--p3-ease, ease), color 170ms var(--p3-ease, ease), transform 140ms var(--p3-ease, ease);
+}
+.dashboard-tab-list button::after {
+    content: '';
+    position: absolute;
+    left: 10px;
+    right: 10px;
+    bottom: 0;
+    height: 2px;
+    background: var(--p3-cyan, #38bdf8);
+    transform: scaleX(0);
+    transform-origin: left center;
+    transition: transform 200ms var(--p3-ease, ease);
+}
+.dashboard-tab-list button:hover:not([aria-selected="true"]) {
+    background: var(--p3-cobalt-soft, var(--accent-soft));
+    color: var(--text);
+}
+.dashboard-tab-list button[aria-selected="true"] {
+    background: var(--p3-slash-grad, var(--accent));
+    color: #fff;
+}
+.dashboard-tab-list button[aria-selected="true"]::after {
+    transform: scaleX(1);
+}
+[role="tabpanel"]:not([hidden]) {
+    animation: ns-p3-tab-in 200ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both;
+}
+.dashboard-tab-list button:focus-visible, [role="tabpanel"]:focus-visible { outline: 2px solid var(--p3-cyan, var(--accent)); outline-offset: 3px; }
 [hidden] { display: none !important; }
 </style>

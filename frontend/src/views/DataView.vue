@@ -13,10 +13,10 @@ import QuickActions from '../components/dashboard/QuickActions.vue'
 import PerkaraTable from '../components/dashboard/PerkaraTable.vue'
 import KanbanBoard from '../components/dashboard/KanbanBoard.vue'
 import DetailPanel from '../components/dashboard/DetailPanel.vue'
-import Toast from '../components/dashboard/Toast.vue'
 import EmptyState from '../components/base/EmptyState.vue'
 import Toggles from '../components/dashboard/Toggles.vue'
 import Icon from '../components/Icon.vue'
+import { useToast } from '../composables/useToast'
 import { getPerkara, getPerkaraById, getSippStatus, getPerkaraTrendMonthly, getPerkaraTrendYearly } from '../lib/api'
 import { getOperationalTriageStats, isPerkaraAktif } from '../lib/perkaraStats'
 import {
@@ -39,13 +39,7 @@ const density = ref('default')
 const viewMode = ref('table') // table, kanban
 const route = useRoute()
 const router = useRouter()
-
-// Toast state
-const toast = ref({
-    show: false,
-    type: 'success',
-    message: ''
-})
+const globalToast = useToast()
 
 const defaultFilters = createDefaultFilters()
 const search = ref(defaultFilters.search)
@@ -268,8 +262,21 @@ const avgDaysByType = computed(() => {
     return {
         pidana: pidanaCount > 0 ? `${Math.round(pidanaTotal / pidanaCount)} Hari` : '-',
         perdata: perdataCount > 0 ? `${Math.round(perdataTotal / perdataCount)} Hari` : '-',
-        perikanan: perikananCount > 0 ? `${Math.round(perikananTotal / perikananCount)} Hari` : '-'
+        perikanan: perikananCount > 0 ? `${Math.round(perikananTotal / perikananCount)} Hari` : '-',
+        pidanaNum: pidanaCount > 0 ? Math.round(pidanaTotal / pidanaCount) : 0,
+        perdataNum: perdataCount > 0 ? Math.round(perdataTotal / perdataCount) : 0,
+        perikananNum: perikananCount > 0 ? Math.round(perikananTotal / perikananCount) : 0
     }
+})
+
+const avgBars = computed(() => {
+    const d = avgDaysByType.value
+    const maxDays = Math.max(d.pidanaNum, d.perdataNum, d.perikananNum, 1)
+    return [
+        { key: 'pidana', label: 'Pidana', value: d.pidana, pct: d.pidanaNum ? Math.max(12, Math.round((d.pidanaNum / maxDays) * 100)) : 0 },
+        { key: 'perdata', label: 'Perdata', value: d.perdata, pct: d.perdataNum ? Math.max(12, Math.round((d.perdataNum / maxDays) * 100)) : 0 },
+        { key: 'perikanan', label: 'Perikanan', value: d.perikanan, pct: d.perikananNum ? Math.max(12, Math.round((d.perikananNum / maxDays) * 100)) : 0 }
+    ]
 })
 
 const syncRate = computed(() => {
@@ -360,7 +367,7 @@ function onMonthClick(bar) {
 }
 
 function showToast(type, message) {
-    toast.value = { show: true, type, message }
+    globalToast.add({ type, message })
 }
 
 function handleRefresh() {
@@ -461,25 +468,23 @@ onMounted(() => {
             </div>
             <div class="ns-c-side-cards">
                 <div class="ns-c-avg-card" :class="{ 'is-dark': isDark }">
-                    <div class="ns-stat-label">Rata-rata 3 tahun</div>
-                    <div class="ns-c-avg-boxes">
-                        <div class="ns-c-avg-box ns-c-avg-pidana">
-                            <span class="ns-c-avg-value">{{ avgDaysByType.pidana }}</span>
-                            <span class="ns-c-avg-type">Pidana</span>
-                        </div>
-                        <div class="ns-c-avg-box ns-c-avg-perdata">
-                            <span class="ns-c-avg-value">{{ avgDaysByType.perdata }}</span>
-                            <span class="ns-c-avg-type">Perdata</span>
-                        </div>
-                        <div class="ns-c-avg-box ns-c-avg-perikanan">
-                            <span class="ns-c-avg-value">{{ avgDaysByType.perikanan }}</span>
-                            <span class="ns-c-avg-type">Perikanan</span>
+                    <div class="ns-c-avg-head">
+                        <span class="ns-stat-label">Rata-Rata Minutasi</span>
+                        <span class="ns-c-avg-tag">3 Tahun</span>
+                    </div>
+                    <div class="ns-c-avg-rows">
+                        <div v-for="item in avgBars" :key="item.key" class="ns-c-avg-row" :class="`ns-c-avg-${item.key}`">
+                            <span class="ns-c-avg-dot" aria-hidden="true"></span>
+                            <span class="ns-c-avg-type">{{ item.label }}</span>
+                            <div class="ns-c-avg-track" aria-hidden="true">
+                                <div class="ns-c-avg-fill" :style="{ width: `${item.pct}%` }"></div>
+                            </div>
+                            <span class="ns-c-avg-value">{{ item.value }}</span>
                         </div>
                     </div>
-                    <div class="ns-c-avg-sub">Minutasi</div>
                 </div>
                 <MiniStatCard
-                    label="Sync"
+                    label="Sinkronisasi SIPP"
                     :value="syncRate"
                     unit="%"
                     delta-text="Stabil"
@@ -568,6 +573,7 @@ onMounted(() => {
                 <span class="ns-attention-dot"></span>
                 <span class="ns-attention-label">{{ item.label }}</span>
                 <strong class="ns-attention-value">{{ item.value }}</strong>
+                <span v-if="item.clickable" class="ns-attention-cue" aria-hidden="true">{{ filterTriage === item.key ? '✕' : '›' }}</span>
             </component>
         </div>
         <div v-if="loadError" class="ns-dashboard-error" role="alert">
@@ -694,23 +700,22 @@ onMounted(() => {
             @close="closeCaseDetail"
             @deleted="onRowDeleted"
         />
-
-        <Toast
-            :show="toast.show"
-            :type="toast.type"
-            :message="toast.message"
-            @close="toast.show = false"
-        />
     </div>
 </template>
 
 <style scoped>
+.ns-dashboard-view {
+    width: 100%;
+    max-width: 1480px;
+    margin-inline: auto;
+}
+
 /* Cards Row Layout */
 .ns-c-cards-row {
     display: grid;
     grid-template-columns: 1fr auto;
     gap: 16px;
-    align-items: start;
+    align-items: stretch;
     margin-bottom: 12px;
 }
 
@@ -725,103 +730,125 @@ onMounted(() => {
     display: flex;
     flex-direction: column;
     gap: 12px;
-    width: 220px;
+    width: 288px;
     flex-shrink: 0;
 }
 
 .ns-c-avg-card {
-    flex-shrink: 0;
-    background: var(--bg, #fff);
-    border-radius: 10px;
-    padding: 12px 16px 16px;
+    flex: 1;
+    background: var(--bg-2, #fff);
+    border-radius: 12px;
+    padding: 14px 16px;
     border: 1px solid var(--border);
+    box-shadow: var(--card-shadow, none);
+    animation: ns-p3-card-in 210ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) 20ms both;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 12px;
 }
 
 .ns-c-avg-card.is-dark {
-    background: var(--bg-dark, #1a1d23);
+    background: var(--bg-2, #0e192d);
     border: 1px solid var(--border);
 }
 
-.ns-c-avg-boxes {
+.ns-c-avg-head {
     display: flex;
-    gap: 10px;
-    margin-top: 4px;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
 }
 
-.ns-c-avg-box {
-    flex: 1;
+.ns-c-avg-head .ns-stat-label {
+    font-size: 0.78rem;
+    font-weight: 700;
+    color: var(--text-2);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+}
+
+.ns-c-avg-tag {
+    padding: 2px 7px;
+    border-radius: 4px;
+    font-size: 0.72rem;
+    font-weight: 700;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    color: var(--text-3);
+}
+
+.ns-c-avg-rows {
     display: flex;
     flex-direction: column;
+    gap: 10px;
+}
+
+.ns-c-avg-row {
+    display: grid;
+    grid-template-columns: 8px 66px 1fr auto;
     align-items: center;
-    padding: 12px 8px;
-    border-radius: 10px;
+    gap: 8px;
 }
 
-.ns-c-avg-pidana {
-    background: var(--danger-soft, rgba(199, 91, 74, 0.12));
+.ns-c-avg-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
 }
 
-.ns-c-avg-pidana .ns-c-avg-value {
-    font-size: 20px;
+.ns-c-avg-type {
+    font-size: 0.82rem;
+    font-weight: 600;
+    color: var(--text-2);
+}
+
+.ns-c-avg-track {
+    height: 6px;
+    border-radius: 999px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    overflow: hidden;
+}
+
+.ns-c-avg-fill {
+    height: 100%;
+    border-radius: 999px;
+    transition: width 260ms ease;
+}
+
+.ns-c-avg-value {
+    font-family: var(--font-display, 'Barlow Semi Condensed', sans-serif);
+    font-size: 1.05rem;
     font-weight: 700;
-    color: var(--danger, #C75B4A);
+    font-variant-numeric: tabular-nums;
+    color: var(--text);
+    white-space: nowrap;
 }
 
-.ns-c-avg-pidana .ns-c-avg-type {
-    font-size: 10px;
-    color: var(--text2);
-    margin-top: 2px;
-}
+.ns-c-avg-pidana .ns-c-avg-dot,
+.ns-c-avg-pidana .ns-c-avg-fill { background: var(--danger, #B91C1C); }
+.ns-c-avg-pidana .ns-c-avg-value { color: var(--danger, #B91C1C); }
 
-.ns-c-avg-perdata {
-    background: var(--success-soft, rgba(74, 124, 89, 0.12));
-}
+.ns-c-avg-perdata .ns-c-avg-dot,
+.ns-c-avg-perdata .ns-c-avg-fill { background: var(--success, #047857); }
+.ns-c-avg-perdata .ns-c-avg-value { color: var(--success, #047857); }
 
-.ns-c-avg-perdata .ns-c-avg-value {
-    font-size: 20px;
-    font-weight: 700;
-    color: var(--success, #4A7C59);
-}
-
-.ns-c-avg-perdata .ns-c-avg-type {
-    font-size: 10px;
-    color: var(--text2);
-    margin-top: 2px;
-}
-
-.ns-c-avg-perikanan {
-    background: rgba(14, 165, 233, 0.12);
-}
-
-.ns-c-avg-perikanan .ns-c-avg-value {
-    font-size: 20px;
-    font-weight: 700;
-    color: #0ea5e9;
-}
-
-.ns-c-avg-perikanan .ns-c-avg-type {
-    font-size: 10px;
-    color: var(--text2);
-    margin-top: 2px;
-}
-
-.ns-c-avg-sub {
-    margin-top: 10px;
-    font-size: 10.5px;
-    color: var(--text3);
-    font-weight: 500;
-    text-align: center;
-}
+.ns-c-avg-perikanan .ns-c-avg-dot,
+.ns-c-avg-perikanan .ns-c-avg-fill { background: var(--p3-cyan, #0284C7); }
+.ns-c-avg-perikanan .ns-c-avg-value { color: var(--p3-text-accent, #0369a1); }
 
 .ns-toolbar {
     display: flex;
     align-items: center;
-    gap: 12px;
+    justify-content: space-between;
+    gap: 10px;
     margin-bottom: 12px;
-    padding: 8px;
+    padding: 10px 12px;
     background: var(--surface);
     border: 1px solid var(--border);
-    border-radius: 12px;
+    border-radius: 8px;
+    box-shadow: var(--card-shadow, none);
 }
 
 .ns-toolbar-action-row {
@@ -833,7 +860,7 @@ onMounted(() => {
     min-width: max-content;
 }
 
-@media (max-width: 1100px) {
+@media (max-width: 1240px) {
     .ns-toolbar {
         align-items: stretch;
         flex-direction: column;
@@ -968,21 +995,41 @@ onMounted(() => {
     align-items: center;
     gap: 8px;
     min-width: 0;
-    padding: 10px 12px;
+    padding: 10px 14px;
     background: var(--surface);
     border: 1px solid var(--border);
     border-radius: 10px;
+    box-shadow: var(--card-shadow, none);
+    animation: ns-p3-card-in 200ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both;
 }
+.ns-attention-item:nth-child(2) { animation-delay: 25ms; }
+.ns-attention-item:nth-child(3) { animation-delay: 50ms; }
 .ns-attention-item.is-clickable {
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
     cursor: pointer;
     text-align: left;
     font: inherit;
-    transition: border-color 150ms ease, background 150ms ease;
+    transition: border-color 150ms var(--p3-ease, ease), background 150ms var(--p3-ease, ease), box-shadow 150ms var(--p3-ease, ease), transform 150ms var(--p3-ease, ease);
 }
 .ns-attention-item.is-clickable:hover,
 .ns-attention-item.is-active {
-    border-color: var(--accent);
-    background: var(--accentSoft);
+    border-color: var(--p3-cyan, var(--accent));
+    background: var(--p3-cobalt-soft, var(--accentSoft));
+    box-shadow: inset 3px 0 0 var(--p3-cyan, var(--accent)), var(--card-shadow, none);
+}
+.ns-attention-item.is-clickable:hover {
+    transform: translateY(-1px);
+}
+.ns-attention-cue {
+    margin-left: 2px;
+    color: var(--text-3);
+    font-size: 0.9rem;
+    font-weight: 700;
+    line-height: 1;
+}
+.ns-attention-item.is-clickable:hover .ns-attention-cue,
+.ns-attention-item.is-active .ns-attention-cue {
+    color: var(--accent);
 }
 .ns-attention-item.is-info .ns-attention-dot {
     background: var(--info, #60a5fa);
@@ -1152,6 +1199,7 @@ onMounted(() => {
     background: var(--surface);
     border: 1px solid var(--border);
     border-radius: 8px;
+    box-shadow: var(--card-shadow, none);
     padding: 2px;
     flex-shrink: 0;
 }

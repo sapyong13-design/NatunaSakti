@@ -1,4 +1,4 @@
-# NatunaSakti v0.1
+# NatunaSakti v0.2
 
 NatunaSakti adalah aplikasi kerja internal untuk membantu Pengadilan Negeri Natuna memantau data perkara, jadwal sidang, putusan, laporan akurasi SIPP, dan administrasi kasir.
 
@@ -57,6 +57,14 @@ Filter **Ada ‘Tidak’** menampilkan indikator yang mempunyai angka ketidakses
 **Kelengkapan** dan **Kesesuaian** memakai pola rincian yang sama untuk pemeriksaan rujukan dokumen, laporan mediasi/diversi, relaas, kalender persidangan, anonimisasi, agenda, publikasi pihak (SK KMA 2-144/2022 berdasarkan tanggal pendaftaran), BHT, penahanan, sisa biaya, dan arsip. Untuk unggahan **Kelengkapan**, drawer menampilkan nama berkas dan memeriksa ekstensinya agar berkas non-PDF (`.docx`/`.doc`/`.rtf`) langsung terlihat pada banner peringatan maupun tiap baris tanpa mengubah angka `Sesuai`/`Tidak` EIS. Pemeriksaan hanya menyatakan data lokal memenuhi syarat yang bisa dibuktikan, misalnya rujukan dokumen ada atau sisa panjar sudah nol; isi dokumen dan dasar anonimisasi tidak disimpulkan; kohort anonimisasi memakai putusan bertanda tidak dipublikasikan atau perkara anak (wajib anonimisasi). Sinkronisasi SIPP Web dan Data Center MARI adalah penilaian tingkat satker, bukan daftar perkara, dan tidak lagi ditandai sebagai ketidaksamaan.
 
 **Verifikasi Dokumen Elektronik E-Litigasi** hanya menampilkan angka resmi. Badilum tidak menampilkan rincian entri pada indikator itu; hitungan bundel SIPP berdasarkan tanggal input tidak mereproduksi jumlah EIS Januari–Oktober 2026. Bundel tidak memuat tanggal verifikasi dan tidak ditampilkan sebagai daftar yang dinilai.
+
+### Si Cepu (Sistem Informasi Cek Entri dan Pengingat Urusan)
+
+Pilih **Monitoring → Si Cepu** untuk memantau kelengkapan input SIPP perkara yang bersidang hari ini (`H+0`) dan hari kerja sebelumnya (`H-1`). NatunaSakti menyinkronkan jadwal sidang beserta status entrinya dari SIPP setiap **10 menit** pada hari kerja (Senin–Jumat jam kerja, melewati hari libur nasional) dan dapat sekaligus memperbarui cache perkara penuh.
+
+- **Aturan pasca-sidang yang diperiksa:** penundaan/jadwal sidang berikutnya (`1×24 jam`), unggah Dokumen Elektronik BAS wajib `.pdf`, pencatatan saksi & tanya-jawab (bila agenda menyebut saksi), input & e-doc (`.pdf`/`.rtf`/`.doc`/`.docx`) tuntutan, putusan akhir + e-doc (`.pdf`/`.rtf`/`.doc`/`.docx`) + anonimisasi (bila agenda putusan/penetapan), serta relaas & court calendar pada sidang pertama.
+- **Audit Keseluruhan EIS (Kelompok A–E) & Statistik:** ikut disinkronkan otomatis setiap 10 menit bersama jadwal sidang melalui `--sicepu-full` — mencakup **A** (dakwaan/petitum `.pdf`/`.rtf`/`.doc`/`.docx`, publikasi pihak SK KMA 2-144, barang bukti opsional, nilai sengketa, penetapan hakim/PP/JS/PHS, kode satker), **B** (sidang terlewat belum ditunda, akumulasi BAS `.pdf` & saksi bulan berjalan, masa penahanan mendekati habis, mediasi/diversi), **C** (tenggat minutasi 7/14 hari, e-doc putusan & anonimisasi, agenda/tanggal sidang terakhir, BHT, sisa panjar, arsip >3 hari), **D** (tenggat banding, kasasi, & delegasi masuk), dan **E** (peringatan dini perkara mendekati batas 5 bulan), lengkap dengan tab **Statistik & Rekap** kelengkapan bulanan per petugas.
+- **Alarm WhatsApp Grup SATGAS SIPP, Bot 2-Arah & Kunci PIN Admin:** menggunakan koneksi self-hosted `@whiskeysockets/baileys` (sesi disimpan di luar Git pada `wa-auth/`). Di jam alarm yang diatur (default `14:30`, `16:00`, dan eskalasi H+1 `08:30 WIB`), bila masih ada entri belum lengkap, Si Cepu mengirim daftar perkara yang dikelompokkan per petugas sambil men-tag (`@mention`) Panitera Pengganti / Jurusita terkait, mengirim notifikasi **All-Clear** sekali jika seluruh temuan hari itu tuntas, dan mendukung perintah grup `!cepu` / `/cek` (jeda 60 detik). Pengaturan Bot WA, daftar kontak, dan kirim manual dapat dikunci dengan **PIN Admin** (`NATUNASAKTI_SICEPU_ADMIN_PIN` atau atur langsung dari UI).
 
 ### Monitoring Sinkron
 

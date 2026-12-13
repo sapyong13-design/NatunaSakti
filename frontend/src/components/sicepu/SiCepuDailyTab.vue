@@ -1,0 +1,396 @@
+<script setup>
+import { computed, ref } from 'vue'
+import AnimatedNumber from './AnimatedNumber.vue'
+import {
+    docTagClass,
+    extOf,
+    fileBaseName,
+    formatIsoDay,
+    shortenFindingMessage
+} from '../../lib/sicepuFormat'
+
+const props = defineProps({
+    overview: { type: Object, default: null },
+    snapshot: { type: Object, default: null },
+    summary: { type: Object, required: true },
+    auditSummary: { type: Object, default: () => ({ totalCases: 0, totalFindings: 0, criticalCount: 0 }) },
+    selectedDate: { type: String, default: '' },
+    ruleMeta: { type: Array, default: () => [] },
+    loading: { type: Boolean, default: false },
+    checking: { type: Boolean, default: false }
+})
+
+const emit = defineEmits(['switch-date', 'check-now', 'open-case', 'open-audit'])
+
+const prevWorkdayFindings = computed(() => Number(props.overview?.datesSummary?.prevWorkday?.caseWithFindings ?? 0))
+const auditCasesCount = computed(() => Number(props.auditSummary?.totalCases ?? 0))
+const isShowingPrevWorkday = computed(() => Boolean(props.overview?.prevWorkday && props.selectedDate === props.overview.prevWorkday))
+
+const statusFilter = ref('all')
+const ruleFilter = ref('all')
+const searchQuery = ref('')
+const expandedRows = ref(new Set())
+
+const ruleLabels = computed(() =>
+    Object.fromEntries((props.ruleMeta || []).map(r => [r.id, r.shortLabel || r.label]))
+)
+
+const statusRank = { findings: 0, upcoming: 1, clean: 2 }
+
+const filteredHearings = computed(() => {
+    const rows = props.snapshot?.hearings || []
+    const needle = searchQuery.value.trim().toLowerCase()
+    return rows
+        .filter(row => {
+            if (statusFilter.value === 'findings' && row.status !== 'findings') return false
+            if (statusFilter.value === 'clean' && row.status !== 'clean') return false
+            if (statusFilter.value === 'upcoming' && row.status !== 'upcoming') return false
+            if (ruleFilter.value !== 'all' && !row.findings?.some(f => f.ruleId === ruleFilter.value)) return false
+            if (!needle) return true
+            const staffNames = [
+                ...(row.staffSummary?.panitera || []),
+                ...(row.staffSummary?.jurusita || []),
+                ...(row.staffSummary?.hakim || [])
+            ].map(s => s.name.toLowerCase()).join(' ')
+            return (
+                String(row.nomor_perkara || '').toLowerCase().includes(needle) ||
+                String(row.agenda || '').toLowerCase().includes(needle) ||
+                staffNames.includes(needle)
+            )
+        })
+        .sort((a, b) => {
+            const ra = statusRank[a.status] ?? 9
+            const rb = statusRank[b.status] ?? 9
+            if (ra !== rb) return ra - rb
+            return String(a.jam_sidang_short || '').localeCompare(String(b.jam_sidang_short || ''))
+        })
+})
+
+function toggleDetails(sidangId) {
+    const next = new Set(expandedRows.value)
+    if (next.has(sidangId)) next.delete(sidangId)
+    else next.add(sidangId)
+    expandedRows.value = next
+}
+
+function isExpanded(sidangId) {
+    return expandedRows.value.has(sidangId)
+}
+
+const tableAnimKey = computed(() => `${props.selectedDate}-${statusFilter.value}-${ruleFilter.value}`)
+</script>
+
+<template>
+    <div class="sc-panel">
+        <div class="sc-toolbar">
+            <div class="sc-date-pills">
+                <button
+                    v-if="overview?.today"
+                    type="button"
+                    class="sc-pill"
+                    :class="{ 'is-active': selectedDate === overview.today }"
+                    @click="emit('switch-date', overview.today)"
+                >
+                    Hari Ini (H+0)
+                    <span class="sc-pill-count">{{ overview.datesSummary?.today?.caseWithFindings ?? 0 }}</span>
+                </button>
+                <button
+                    v-if="overview?.prevWorkday"
+                    type="button"
+                    class="sc-pill"
+                    :class="{ 'is-active': selectedDate === overview.prevWorkday }"
+                    @click="emit('switch-date', overview.prevWorkday)"
+                >
+                    H-1 Kerja
+                    <span class="sc-pill-count">{{ overview.datesSummary?.prevWorkday?.caseWithFindings ?? 0 }}</span>
+                </button>
+                <input
+                    :value="selectedDate"
+                    type="date"
+                    class="sc-input sc-date-input"
+                    aria-label="Pilih tanggal sidang"
+                    @change="emit('switch-date', $event.target.value)"
+                />
+            </div>
+            <div class="sc-filters">
+                <select v-model="statusFilter" class="sc-input" aria-label="Filter status">
+                    <option value="all">Semua Status</option>
+                    <option value="findings">Ada Temuan</option>
+                    <option value="clean">Sudah Lengkap</option>
+                    <option value="upcoming">Menunggu Jam Sidang</option>
+                </select>
+                <select v-model="ruleFilter" class="sc-input" aria-label="Filter jenis aturan">
+                    <option value="all">Semua Aturan EIS</option>
+                    <option v-for="rule in ruleMeta" :key="rule.id" :value="rule.id">
+                        {{ rule.shortLabel }}
+                    </option>
+                </select>
+                <input
+                    v-model="searchQuery"
+                    type="search"
+                    class="sc-input sc-search"
+                    placeholder="Cari perkara, agenda, atau PP…"
+                />
+            </div>
+        </div>
+
+        <div class="sc-kpi-grid">
+            <div class="sc-kpi">
+                <span class="sc-kpi-label">Sidang {{ formatIsoDay(selectedDate) }}</span>
+                <strong class="sc-kpi-value"><AnimatedNumber :value="summary.hearingCount" /></strong>
+                <span class="sc-kpi-sub">{{ summary.upcomingCount }} menunggu jam sidang</span>
+            </div>
+            <div class="sc-kpi">
+                <span class="sc-kpi-label">Entri Lengkap</span>
+                <strong class="sc-kpi-value is-success"><AnimatedNumber :value="summary.cleanCount" /></strong>
+                <span class="sc-kpi-sub">Dari {{ summary.activeHearingCount }} sidang selesai</span>
+            </div>
+            <div class="sc-kpi">
+                <span class="sc-kpi-label">Perkara Ada Temuan</span>
+                <strong class="sc-kpi-value" :class="{ 'is-danger': summary.caseWithFindings > 0 }">
+                    <AnimatedNumber :value="summary.caseWithFindings" />
+                </strong>
+                <span class="sc-kpi-sub">Target pengingat WA</span>
+            </div>
+            <div class="sc-kpi">
+                <span class="sc-kpi-label">Total Poin Temuan</span>
+                <strong class="sc-kpi-value" :class="{ 'is-warn': summary.findingCount > 0 }">
+                    <AnimatedNumber :value="summary.findingCount" />
+                </strong>
+                <span class="sc-kpi-sub">Sinkron otomatis tiap 10 menit</span>
+            </div>
+        </div>
+
+        <div
+            v-if="snapshot?.hasSnapshot && summary.activeHearingCount > 0 && summary.findingCount === 0"
+            class="sc-p3-clear-banner"
+        >
+            <span>Seluruh <strong>{{ summary.activeHearingCount }}</strong> sidang selesai pada {{ formatIsoDay(selectedDate) }} telah lengkap di SIPP.</span>
+            <span class="sc-p3-stamp is-clear is-sm">TUNTAS · 0 TEMUAN</span>
+        </div>
+
+        <div v-if="snapshot?.error" class="sc-alert is-danger">
+            Gagal membaca SIPP pada pemeriksaan terakhir: {{ snapshot.error }}
+        </div>
+
+        <div v-if="loading && !snapshot?.hasSnapshot" class="sc-skeleton-wrap" aria-label="Memuat data sidang">
+            <div v-for="i in 4" :key="i" class="sc-skeleton-row">
+                <span class="ns-shimmer sc-skel-cell" style="width: 76%"></span>
+                <span class="ns-shimmer sc-skel-cell" style="width: 90%"></span>
+                <span class="ns-shimmer sc-skel-cell" style="width: 68%"></span>
+                <span class="ns-shimmer sc-skel-cell" style="width: 72%"></span>
+            </div>
+        </div>
+
+        <div v-else-if="!snapshot?.hasSnapshot" class="sc-empty">
+            <p class="sc-empty-title">Belum ada jadwal sidang untuk {{ formatIsoDay(selectedDate) }}.</p>
+            <p v-if="prevWorkdayFindings > 0 || auditCasesCount > 0" class="sc-empty-sub">
+                Temuan yang perlu ditindaklanjuti tersedia pada hari kerja sebelumnya atau Audit EIS &amp; BHT.
+            </p>
+            <div class="sc-empty-actions">
+                <button
+                    v-if="overview?.prevWorkday && !isShowingPrevWorkday && prevWorkdayFindings > 0"
+                    type="button"
+                    class="sc-btn sc-btn-primary"
+                    @click="emit('switch-date', overview.prevWorkday)"
+                >
+                    Lihat Temuan H-1 Kerja ({{ prevWorkdayFindings }})
+                </button>
+                <button
+                    v-if="auditCasesCount > 0"
+                    type="button"
+                    class="sc-btn sc-btn-ghost"
+                    @click="emit('open-audit')"
+                >
+                    Buka Audit EIS &amp; BHT ({{ auditCasesCount }})
+                </button>
+                <button type="button" class="sc-btn sc-btn-ghost" :disabled="checking" @click="emit('check-now', false)">
+                    Ambil Data Sidang dari SIPP
+                </button>
+            </div>
+        </div>
+
+        <div v-else-if="filteredHearings.length === 0" class="sc-empty">
+            <p class="sc-empty-title">Tidak ada jadwal sidang yang cocok pada {{ formatIsoDay(selectedDate) }}.</p>
+            <div v-if="prevWorkdayFindings > 0 || auditCasesCount > 0" class="sc-empty-actions">
+                <button
+                    v-if="overview?.prevWorkday && !isShowingPrevWorkday && prevWorkdayFindings > 0"
+                    type="button"
+                    class="sc-btn sc-btn-primary"
+                    @click="emit('switch-date', overview.prevWorkday)"
+                >
+                    Lihat Temuan H-1 Kerja ({{ prevWorkdayFindings }})
+                </button>
+                <button
+                    v-if="auditCasesCount > 0"
+                    type="button"
+                    class="sc-btn sc-btn-ghost"
+                    @click="emit('open-audit')"
+                >
+                    Buka Audit EIS &amp; BHT ({{ auditCasesCount }})
+                </button>
+            </div>
+        </div>
+
+        <div v-else class="sc-table-wrap">
+            <table class="sc-table">
+                <thead>
+                    <tr>
+                        <th>Perkara &amp; Jadwal</th>
+                        <th>Agenda &amp; Dokumen</th>
+                        <th>Status &amp; Temuan EIS</th>
+                        <th>Petugas (@Tag WA)</th>
+                    </tr>
+                </thead>
+                <tbody :key="tableAnimKey">
+                    <tr
+                        v-for="(row, rowIdx) in filteredHearings"
+                        :key="row.sidang_id"
+                        class="sc-p3-row"
+                        :class="{
+                            'is-rail-danger': row.status === 'findings',
+                            'is-rail-success': row.status === 'clean',
+                            'is-rail-muted': row.status === 'upcoming'
+                        }"
+                        :style="{ '--row-idx': Math.min(rowIdx, 7) }"
+                    >
+                        <td>
+                            <button
+                                v-if="row.local_case_id"
+                                type="button"
+                                class="sc-link-btn"
+                                @click="emit('open-case', row.local_case_id)"
+                            >
+                                {{ row.nomor_perkara }}
+                            </button>
+                            <span v-else class="sc-mono">{{ row.nomor_perkara }}</span>
+                            <div class="sc-meta-line">
+                                Sidang ke-{{ row.urutan || '?' }}
+                                <template v-if="row.jam_sidang_short"> · {{ row.jam_sidang_short }} WIB</template>
+                                <template v-if="row.ruangan"> · {{ row.ruangan }}</template>
+                            </div>
+                        </td>
+                        <td>
+                            <div class="sc-agenda">{{ row.agenda || '—' }}</div>
+                            <div class="sc-doc-bar">
+                                <span class="sc-doc-chip" :title="row.edoc_bas ? fileBaseName(row.edoc_bas) : 'BAS belum diunggah'">
+                                    BAS:
+                                    <span v-if="extOf(row.edoc_bas)" class="sc-doc-tag" :class="docTagClass(row.edoc_bas)">
+                                        {{ extOf(row.edoc_bas).toUpperCase() }}
+                                    </span>
+                                    <span v-else class="sc-doc-empty">Belum ada</span>
+                                </span>
+                                <span v-if="row.tuntutan_dok" class="sc-doc-chip" :title="fileBaseName(row.tuntutan_dok)">
+                                    Tuntutan:
+                                    <span class="sc-doc-tag" :class="docTagClass(row.tuntutan_dok)">
+                                        {{ (extOf(row.tuntutan_dok) || 'FILE').toUpperCase() }}
+                                    </span>
+                                </span>
+                                <span v-if="row.putusan_amar_dok" class="sc-doc-chip" :title="fileBaseName(row.putusan_amar_dok)">
+                                    Putusan:
+                                    <span class="sc-doc-tag" :class="docTagClass(row.putusan_amar_dok)">
+                                        {{ (extOf(row.putusan_amar_dok) || 'FILE').toUpperCase() }}
+                                    </span>
+                                </span>
+                                <span v-if="row.putusan_anonim_dok" class="sc-doc-chip" :title="fileBaseName(row.putusan_anonim_dok)">
+                                    Anonim:
+                                    <span class="sc-doc-tag" :class="docTagClass(row.putusan_anonim_dok)">
+                                        {{ (extOf(row.putusan_anonim_dok) || 'FILE').toUpperCase() }}
+                                    </span>
+                                </span>
+                            </div>
+                            <div
+                                v-if="row.visibilityInfo?.actual === 'open' || row.visibilityInfo?.actual === 'closed' || row.pihak_dipublikasikan === 'T' || row.has_active_mediation || row.ditunda === 'Y' || row.next_hearing_date"
+                                class="sc-doc-tags-row"
+                            >
+                                <span
+                                    v-if="row.visibilityInfo?.actual === 'open' || row.visibilityInfo?.actual === 'closed'"
+                                    class="sc-info-pill"
+                                    :class="{ 'is-warn-pill': row.visibilityInfo && !row.visibilityInfo.ok }"
+                                >
+                                    {{ row.visibilityInfo.actual === 'open' ? 'Sidang Terbuka' : 'Sidang Tertutup' }}
+                                </span>
+                                <span v-if="row.pihak_dipublikasikan === 'T'" class="sc-info-pill">Disamarkan (T)</span>
+                                <span v-if="row.has_active_mediation" class="sc-info-pill">Mediasi aktif</span>
+                                <span v-if="row.ditunda === 'Y'" class="sc-info-pill">Ditunda</span>
+                                <span v-if="row.next_hearing_date" class="sc-meta-line">Tunda ke {{ row.next_hearing_date }}</span>
+                            </div>
+
+                            <button
+                                v-if="row.completed?.length || row.agendaAnalysis?.expectedRequirements?.length"
+                                type="button"
+                                class="sc-detail-toggle"
+                                @click="toggleDetails(row.sidang_id)"
+                            >
+                                <span>
+                                    {{ row.completed?.length || 0 }} selesai · {{ row.agendaAnalysis?.expectedRequirements?.length || 0 }} syarat EIS
+                                </span>
+                                <span>{{ isExpanded(row.sidang_id) ? '▴' : '▾' }}</span>
+                            </button>
+
+                            <Transition name="sc-p3-drawer">
+                                <div v-if="isExpanded(row.sidang_id)" class="sc-detail-drawer">
+                                    <div v-if="row.agendaAnalysis?.stageLabels?.length" class="sc-done-list">
+                                        <span v-for="stage in row.agendaAnalysis.stageLabels" :key="stage" class="sc-stage-pill">
+                                            {{ stage }}
+                                        </span>
+                                    </div>
+                                    <div v-if="row.agendaAnalysis?.expectedRequirements?.length" class="sc-meta-line">
+                                        <strong>Syarat EIS:</strong> {{ row.agendaAnalysis.expectedRequirements.map(r => r.label).join(' · ') }}
+                                    </div>
+                                    <div v-if="row.completed?.length" class="sc-done-list">
+                                        <span
+                                            v-for="done in row.completed"
+                                            :key="`${done.ruleId}-${done.label}`"
+                                            class="sc-done-pill"
+                                            :title="done.detail"
+                                        >
+                                            ✓ {{ done.label }}
+                                        </span>
+                                    </div>
+                                </div>
+                            </Transition>
+                        </td>
+                        <td>
+                            <div v-if="row.status === 'upcoming'" class="sc-badge is-muted">
+                                Menunggu jam sidang ({{ row.jam_sidang_short }} WIB)
+                            </div>
+                            <div v-else-if="row.status === 'clean'" class="sc-badge is-success">
+                                Lengkap (0 temuan)
+                            </div>
+                            <div v-else class="sc-findings-list">
+                                <div
+                                    v-for="(f, idx) in row.findings"
+                                    :key="idx"
+                                    class="sc-finding-item"
+                                    :title="f.message"
+                                >
+                                    <span class="sc-rule-tag" :class="{ 'is-warn': f.severity === 'warning' }">{{ ruleLabels[f.ruleId] || f.ruleId }}</span>
+                                    <span>{{ shortenFindingMessage(f.message) }}</span>
+                                </div>
+                            </div>
+                        </td>
+                        <td>
+                            <div class="sc-staff-col">
+                                <div v-for="p in row.staffSummary?.panitera || []" :key="`pp-${p.name}`" class="sc-staff-row">
+                                    <span class="sc-role-pill is-pp">PP</span>
+                                    <span class="sc-staff-name">{{ p.name }}</span>
+                                    <span class="sc-tag-state" :class="p.tagReady ? 'is-ok' : 'is-missing'">
+                                        {{ p.tagReady ? `@${p.phone}` : 'WA belum diisi' }}
+                                    </span>
+                                </div>
+                                <div v-for="j in row.staffSummary?.jurusita || []" :key="`js-${j.name}`" class="sc-staff-row">
+                                    <span class="sc-role-pill is-js">JS</span>
+                                    <span class="sc-staff-name">{{ j.name }}</span>
+                                    <span class="sc-tag-state" :class="j.tagReady ? 'is-ok' : 'is-missing'">
+                                        {{ j.tagReady ? `@${j.phone}` : 'WA belum diisi' }}
+                                    </span>
+                                </div>
+                            </div>
+                        </td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+</template>

@@ -46,6 +46,11 @@ const {
     buildMonthlyReportFilename,
     buildWeeklyReportFilename
 } = require('./lib/reportFilename');
+const WhatsAppService = require('./services/whatsappService');
+const SiCepuService = require('./services/sicepuService');
+const createSiCepuRouter = require('./routes/sicepu');
+const { isHoliday } = require('./lib/holidays');
+const { todayJakarta, currentTimeJakarta } = require('./lib/sicepuRules');
 
 const app = express();
 const PORT = Number(process.env.NATUNASAKTI_PORT || 3000);
@@ -53,6 +58,7 @@ const frontendDir = process.env.NATUNASAKTI_SERVE_UI === '1' ? path.resolve(__di
 const basePath = frontendDir ? (process.env.NATUNASAKTI_BASE_PATH || '') : '';
 const backgroundEnabled = process.env.NATUNASAKTI_BACKGROUND !== '0';
 const eisBackgroundEnabled = (process.env.NATUNASAKTI_EIS_BACKGROUND ?? process.env.NATUNASAKTI_BACKGROUND) !== '0';
+const sicepuEnabled = process.env.NATUNASAKTI_SICEPU_ENABLED !== '0';
 
 // Only the local Vite app and local CLI clients may access this API.
 const allowedOrigins = new Set(['http://127.0.0.1:5173', 'http://localhost:5173']);
@@ -213,6 +219,15 @@ const manualSync = process.platform === 'win32' && syncReports && process.env.SI
         ? require('../deploy/sync-nightly/centosClient.cjs')(process.env.SIPP_SYNC_TRIGGER_SOCKET)
         : null);
 app.use('/api/sync-monitor', require('./routes/syncMonitor')(syncReports, manualSync, { allowedOrigins }));
+const whatsappService = new WhatsAppService({
+    authDir: path.join(dataDir, 'wa-auth')
+});
+const sicepuService = new SiCepuService({
+    db,
+    whatsappService,
+    getLastSyncAt: () => db.prepare('SELECT MAX(sipp_last_sync) AS last_sync FROM perkara').get()?.last_sync || null
+});
+whatsappService.setIncomingMessageHandler(payload => sicepuService.handleIncomingCommand(payload));
 console.log('[SIPP] Service initialized');
 
 // Make db and sippService available to routes
@@ -810,6 +825,7 @@ app.get('/api/immediate-test', (req, res) => {
 
 // SIPP Router - MUST come before /api/perkara/:id
 app.use('/api/perkara/sipp', sippRoutes);
+app.use('/api/sicepu', createSiCepuRouter(sicepuService, whatsappService, runFullSync));
 
 // Inline SIPP status endpoint
 app.get('/api/perkara/sipp/status', (req, res) => {
@@ -1333,7 +1349,7 @@ app.get('/api/laporan/mingguan/:jenis', (req, res) => {
 
 if (frontendDir) {
     app.use(express.static(frontendDir));
-    app.get(/^\/(?:data|monitor-sinkron|monitoring-eis|bulanan(?:\/[^/]+)?|mingguan(?:\/[^/]+)?|kasir(?:\/[^/]+)?)\/?$/, (req, res) => {
+    app.get(/^\/(?:data|monitor-sinkron|monitoring-eis|si-cepu|bulanan(?:\/[^/]+)?|mingguan(?:\/[^/]+)?|kasir(?:\/[^/]+)?)\/?$/, (req, res) => {
         res.sendFile(path.join(frontendDir, 'index.html'));
     });
 }
@@ -1374,9 +1390,48 @@ function refreshMonthlyEis() {
 }
 if (eisBackgroundEnabled) cron.schedule('0 * * * *', refreshMonthlyEis, { timezone: 'Asia/Jakarta' });
 
+if (sicepuEnabled) {
+    cron.schedule('*/10 * * * 1-5', async () => {
+        try {
+            const now = new Date();
+            const config = sicepuService.getConfig();
+            if (!config.enabled) return;
+            const today = todayJakarta(now);
+            if (isHoliday(today)) return;
+            const hhmm = currentTimeJakarta(now);
+            if (hhmm < config.work_start_hour || hhmm > config.work_end_hour) return;
+
+            await sicepuService.runCheck({ trigger: 'cron', now });
+            if (config.sync_full_cache) {
+                const syncResult = await runFullSync();
+                if (!syncResult) console.log('[SiCepu-Cron] Melewati sinkron penuh: sedang berjalan');
+            }
+        } catch (error) {
+            console.error('[SiCepu-Cron] Gagal sinkron 10 menit:', error.message);
+        }
+    }, { timezone: 'Asia/Jakarta' });
+
+    cron.schedule('* * * * 1-5', async () => {
+        try {
+            const now = new Date();
+            if (isHoliday(todayJakarta(now))) return;
+            await sicepuService.checkScheduledSlots(now);
+        } catch (error) {
+            console.error('[SiCepu-Alarm] Gagal evaluasi jadwal alarm:', error.message);
+        }
+    }, { timezone: 'Asia/Jakarta' });
+
+    console.log('[SiCepu] Scheduler aktif: cek SIPP tiap 10 menit & evaluasi alarm tiap menit (Senin-Jumat WIB)');
+}
+
 // Start server
 app.listen(PORT, '127.0.0.1', () => {
     console.log(`Server running on http://127.0.0.1:${PORT}`);
     console.log(`Database: ${dbPath}`);
     if (eisBackgroundEnabled) refreshMonthlyEis();
+    if (sicepuEnabled) {
+        whatsappService.autoResumeIfAuthenticated().catch(error => {
+            console.error('[SiCepu-WA] Auto-resume gagal:', error.message);
+        });
+    }
 });

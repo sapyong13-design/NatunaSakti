@@ -124,7 +124,7 @@ def audit_bounds(period, cutoff=None):
         end = min(end, limit)
     return start.isoformat(), end.isoformat()
 
-def read_snapshot(nomor=None, schema_only=False, audit=None, compliance=None):
+def read_snapshot(nomor=None, schema_only=False, audit=None, compliance=None, sicepu=None):
     config = credentials()
     ssh = None
     db = None
@@ -166,6 +166,24 @@ def read_snapshot(nomor=None, schema_only=False, audit=None, compliance=None):
                 return result
             if audit is not None:
                 rows = read_eis_audit(cursor, *audit)
+                db.rollback()
+                return rows
+            if sicepu is not None:
+                from sicepu_sipp import read_sicepu_audit, read_sicepu_check, read_sicepu_staff
+                action, payload = sicepu
+                if action == 'check':
+                    rows = read_sicepu_check(cursor, payload)
+                elif action == 'audit':
+                    rows = read_sicepu_audit(cursor, payload)
+                elif action == 'full':
+                    rows = {
+                        'check': read_sicepu_check(cursor, payload),
+                        'audit': read_sicepu_audit(cursor, payload[0]),
+                    }
+                elif action == 'staff':
+                    rows = read_sicepu_staff(cursor)
+                else:
+                    raise ValueError('Unsupported Si Cepu action')
                 db.rollback()
                 return rows
             if schema_only:
@@ -231,6 +249,20 @@ if __name__ == "__main__":
             cutoff = sys.argv[4] if len(sys.argv) == 5 else None
             json.dump(read_snapshot(compliance=(rule, *audit_bounds(sys.argv[3], cutoff))),
                       sys.stdout, ensure_ascii=False, default=encode)
+            sys.exit(0)
+        if sys.argv[1:] == ['--sicepu-staff']:
+            json.dump(read_snapshot(sicepu=('staff', None)), sys.stdout, ensure_ascii=False, default=encode)
+            sys.exit(0)
+        if len(sys.argv) in (3, 4) and sys.argv[1] == '--sicepu-check':
+            dates = sys.argv[2:]
+            json.dump(read_snapshot(sicepu=('check', dates)), sys.stdout, ensure_ascii=False, default=encode)
+            sys.exit(0)
+        if len(sys.argv) == 3 and sys.argv[1] == '--sicepu-audit':
+            json.dump(read_snapshot(sicepu=('audit', sys.argv[2])), sys.stdout, ensure_ascii=False, default=encode)
+            sys.exit(0)
+        if len(sys.argv) in (3, 4) and sys.argv[1] == '--sicepu-full':
+            dates = sys.argv[2:]
+            json.dump(read_snapshot(sicepu=('full', dates)), sys.stdout, ensure_ascii=False, default=encode)
             sys.exit(0)
         if sys.argv[1:]:
             raise ValueError('Unsupported argument')

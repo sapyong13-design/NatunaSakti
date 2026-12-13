@@ -52,11 +52,11 @@ const config = computed(() => {
     align-items: center;
     gap: 6px;
     padding: 5px 11px;
-    border-radius: 7px;
-    font-size: 11px;
+    border-radius: 5px;
+    font-size: 0.78rem;
     font-weight: 600;
     text-transform: uppercase;
-    letter-spacing: 0.05em;
+    letter-spacing: 0.04em;
     white-space: nowrap;
     position: relative;
     overflow: hidden;
@@ -88,13 +88,7 @@ const config = computed(() => {
 }
 
 .ns-status-pulse {
-    position: absolute;
-    left: 6px;
-    width: 5px;
-    height: 5px;
-    border-radius: 50%;
-    background: var(--warn, #f59e0b);
-    animation: pulse-ring 2s cubic-bezier(0.215, 0.61, 0.355, 1) infinite;
+    display: none;
 }
 
 @keyframes pulse-ring {
@@ -119,8 +113,8 @@ const config = computed(() => {
 
 .ns-status-badge.ns-status-sm {
     padding: 4px 9px;
-    font-size: 10px;
-    max-width: 116px;
+    font-size: 0.76rem;
+    max-width: 130px;
 }
 
 .ns-status-dot {
@@ -137,63 +131,59 @@ const config = computed(() => {
 }
 
 .ns-status-success {
-    background: linear-gradient(135deg, rgba(74,124,89,0.15) 0%, rgba(74,124,89,0.08) 100%);
-    color: var(--success, #4A7C59);
-    border: 1px solid rgba(74,124,89,0.2);
+    background: var(--success-soft, rgba(5, 150, 105, 0.12));
+    color: var(--success, #047857);
+    border: 1px solid color-mix(in srgb, var(--success) 32%, transparent);
 }
 
 .ns-status-success::before {
-    background: linear-gradient(90deg, transparent, rgba(74,124,89,0.2), transparent);
+    display: none;
 }
 
 .ns-status-success .ns-status-dot {
-    background: var(--success, #4A7C59);
-    box-shadow: 0 0 6px rgba(74,124,89,0.4);
+    background: var(--success, #047857);
 }
 
 .ns-status-warning {
-    background: linear-gradient(135deg, rgba(184,134,11,0.15) 0%, rgba(184,134,11,0.08) 100%);
-    color: var(--warn, #B8860B);
-    border: 1px solid rgba(184,134,11,0.2);
+    background: var(--warn-soft, rgba(217, 119, 6, 0.13));
+    color: var(--warn, #B45309);
+    border: 1px solid color-mix(in srgb, var(--warn) 34%, transparent);
 }
 
 .ns-status-warning::before {
-    background: linear-gradient(90deg, transparent, rgba(184,134,11,0.2), transparent);
+    display: none;
 }
 
 .ns-status-warning .ns-status-dot {
-    background: var(--warn, #B8860B);
-    box-shadow: 0 0 6px rgba(184,134,11,0.4);
+    background: var(--warn, #B45309);
 }
 
 .ns-status-danger {
-    background: linear-gradient(135deg, rgba(199,91,74,0.15) 0%, rgba(199,91,74,0.08) 100%);
-    color: var(--danger, #C75B4A);
-    border: 1px solid rgba(199,91,74,0.2);
+    background: var(--danger-soft, rgba(220, 38, 38, 0.11));
+    color: var(--danger, #B91C1C);
+    border: 1px solid color-mix(in srgb, var(--danger) 32%, transparent);
 }
 
 .ns-status-danger::before {
-    background: linear-gradient(90deg, transparent, rgba(199,91,74,0.2), transparent);
+    display: none;
 }
 
 .ns-status-danger .ns-status-dot {
-    background: var(--danger, #C75B4A);
-    box-shadow: 0 0 6px rgba(199,91,74,0.4);
+    background: var(--danger, #B91C1C);
 }
 
 .ns-status-info {
-    background: linear-gradient(135deg, rgba(74,28,27,0.12) 0%, rgba(74,28,27,0.06) 100%);
-    color: var(--accent, #4A1C1B);
-    border: 1px solid rgba(74,28,27,0.15);
+    background: var(--accent-soft, rgba(14, 165, 233, 0.13));
+    color: var(--p3-text-accent, var(--accent));
+    border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
 }
 
 .ns-status-info::before {
-    background: linear-gradient(90deg, transparent, rgba(74,28,27,0.15), transparent);
+    display: none;
 }
 
 .ns-status-info .ns-status-dot {
-    background: var(--accent, #4A1C1B);
-    box-shadow: 0 0 6px rgba(74,28,27,0.3);
+    background: var(--p3-text-accent, var(--accent));
 }
 
 .ns-status-default {

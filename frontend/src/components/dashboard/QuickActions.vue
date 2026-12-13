@@ -12,7 +12,6 @@ const rippleStates = ref({})
 const actionMessage = ref('')
 
 const actions = [
-    { key: 'refresh', icon: 'refresh', label: 'Refresh' },
     { key: 'export', icon: 'download', label: 'Export CSV' },
 ]
 
