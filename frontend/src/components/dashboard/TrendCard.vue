@@ -57,7 +57,7 @@ const totalStats = computed(() => {
     return { ...stats, trend, trendText }
 })
 const chartTitle = computed(() => {
-    return props.mode === 'yearly' ? 'Trend Pendaftaran (Tahunan)' : 'Trend Pendaftaran (Bulanan)'
+    return props.mode === 'yearly' ? 'Tren Pendaftaran (Tahunan)' : 'Tren Pendaftaran (Bulanan)'
 })
 
 const chartData = computed(() => {
@@ -139,7 +139,7 @@ onMounted(() => {
                     Semua
                 </button>
             </div>
-            <div class="ns-trend-year-badge">
+            <div v-if="!canToggleRange" class="ns-trend-year-badge">
                 <span class="ns-trend-year-text">{{ yearOrPeriodLabel }}</span>
                 <span class="ns-trend-year-dot"></span>
             </div>
@@ -176,19 +176,19 @@ onMounted(() => {
         <!-- Stats Footer -->
         <div class="ns-trend-footer">
             <div class="ns-trend-stat">
-                <span class="ns-trend-stat-value">{{ totalStats.total }}</span>
+                <span class="ns-trend-stat-value">{{ totalStats.total.toLocaleString('id-ID') }}</span>
                 <span class="ns-trend-stat-label">Total</span>
             </div>
             <div class="ns-trend-stat ns-trend-stat-pidana">
-                <span class="ns-trend-stat-value">{{ totalStats.pidana }}</span>
+                <span class="ns-trend-stat-value">{{ totalStats.pidana.toLocaleString('id-ID') }}</span>
                 <span class="ns-trend-stat-label">Pidana</span>
             </div>
             <div class="ns-trend-stat ns-trend-stat-perdata">
-                <span class="ns-trend-stat-value">{{ totalStats.perdata }}</span>
+                <span class="ns-trend-stat-value">{{ totalStats.perdata.toLocaleString('id-ID') }}</span>
                 <span class="ns-trend-stat-label">Perdata</span>
             </div>
             <div class="ns-trend-stat ns-trend-stat-perikanan">
-                <span class="ns-trend-stat-value">{{ totalStats.perikanan }}</span>
+                <span class="ns-trend-stat-value">{{ totalStats.perikanan.toLocaleString('id-ID') }}</span>
                 <span class="ns-trend-stat-label">Perikanan</span>
             </div>
             <div class="ns-trend-stat-spacer"></div>
@@ -242,7 +242,7 @@ onMounted(() => {
 }
 
 .ns-trend-title h3 {
-    font-family: var(--font-display, 'Barlow Semi Condensed', sans-serif);
+    font-family: var(--font-display);
     font-size: 1.15rem;
     font-weight: 700;
     color: var(--text);
@@ -367,7 +367,7 @@ onMounted(() => {
 }
 
 .ns-trend-stat-value {
-    font-family: var(--font-display, 'Barlow Semi Condensed', sans-serif);
+    font-family: var(--font-display);
     font-size: 1.35rem;
     font-weight: 700;
     color: var(--text);

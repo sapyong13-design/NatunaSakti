@@ -128,7 +128,7 @@ function jenisColor(jenis) {
     border-radius: 12px;
     font-size: 11px;
     color: var(--text-2);
-    font-family: "JetBrains Mono", monospace;
+    font-family: var(--font-mono);
 }
 
 .ns-kanban-cards {
@@ -174,11 +174,11 @@ function jenisColor(jenis) {
 .ns-kanban-lama {
     font-size: 11px;
     color: var(--text-3);
-    font-family: "JetBrains Mono", monospace;
+    font-family: var(--font-mono);
 }
 
 .ns-kanban-nomor {
-    font-family: "JetBrains Mono", monospace;
+    font-family: var(--font-mono);
     font-size: 12px;
     font-weight: 600;
     color: var(--text);

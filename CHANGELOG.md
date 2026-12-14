@@ -1,5 +1,24 @@
 # Changelog NatunaSakti
 
+## v0.2.2 (14 Desember 2026)
+
+Rilis **NatunaSakti v0.2.2** menyatukan siklus auto-sinkron SIPP 10 menit lintas modul, memperbaiki logika aturan sifat sidang KDRT di Si Cepu, meluncurkan rebranding logo & tipografi modern **Geist**, serta merombak antarmuka catatan rilis dan efisiensi navigasi harian.
+
+- **Auto-Sinkron Terpadu 10 Menit (Dashboard, Monitoring EIS, & Si Cepu):** Penjadwal backend (`*/10 * * * *` WIB) kini memperbarui Si Cepu, cache penuh SIPP untuk Dashboard/Leaderboard, dan snapshot Monitoring EIS Badilum dalam satu siklus terkoordinasi tanpa menimpa proses *Monitoring Sinkron* manual. Frontend otomatis menyegarkan data tiap perubahan sinkronisasi tanpa reload manual.
+- **Perbaikan Logika Sifat Sidang KDRT (Si Cepu):**
+  - Pemeriksaan perkara KDRT umum (non-seksual) kini menerima status **Terbuka** maupun **Tertutup** sesuai penetapan Majelis Hakim (tidak lagi menghasilkan temuan palsu).
+  - KDRT dengan unsur kekerasan seksual / TPKS / kesusilaan / anak tetap wajib **Tertutup** saat pemeriksaan.
+  - Sidang pembacaan putusan akhir tetap **wajib Terbuka untuk Umum** untuk semua perkara, dan kewajiban anonimisasi pihak (`pihak_dipublikasikan = 'T'`) sesuai SK KMA 2-144/2022 tetap berlaku.
+- **Rebranding Logo & Tipografi Modern (`Geist` & `Geist Mono`):** Pembaruan logo **Natuna SAKTI** resolusi tinggi (varian permukaan gelap, terang, dan ikon sidebar/favicon) serta font variable WOFF2 self-hosted agar angka, nomor perkara, dan daftar temuan lebih nyaman dibaca.
+- **Overhaul Modal Catatan Rilis & Tentang Aplikasi:** Header hero memakai logo resmi, rilis terbaru terbuka penuh sementara versi lama (`v0.2`, `v0.1`) dapat dilipat-buka, tab **Ringkasan Fitur & Info** berikon, serta footer permanen **Dibuat oleh Faris · © 2026 Pengadilan Negeri Natuna Kelas II**.
+- **Penyempurnaan UI & Efisiensi Lintas Modul:**
+  - Sidebar ringkas kini menampilkan pil versi yang rata tengah dengan tombol buka serta tooltip instan saat kursor diarahkan ke ikon.
+  - Konsolidasi kontrol Dashboard ke menu `Tampilan` & `Ekspor`, kartu **Rasio Minutasi**, sorotan baris aktif + tombol salin nomor perkara 1-klik, dan status pill `Disamarkan (T)` / `Publik (Y)` pada panel detail.
+  - Pengelompokan temuan berulang per perkara (`×N sidang`) di Audit EIS, tombol `+ Isi WA` langsung ke pegawai terkait, filter `Belum ada WA`, toggle switch modern, serta tata letak 2-baris mini-card **Slot Jam Alarm WhatsApp**.
+  - Perbaikan ikon & klik-langsung di **Notifikasi Perkara Baru**, daftar **Pintasan Cepat** bawaan di `Ctrl+K`, pengelompokan label file (`PDF`/`DOCX`/`RTF`) di drawer Monitoring EIS, serta peralihan Mode Terang ↔ Gelap yang instan (`120ms`).
+
+---
+
 ## v0.2.1 (14 Desember 2026)
 
 Rilis pemeliharaan & akurasi **v0.2.1** memperbaiki pembacaan SIPP live pada Si Cepu, memperjelas pelacakan temuan BAS & MIS di drawer Monitoring EIS, serta menambahkan jendela catatan rilis interaktif di aplikasi.
@@ -14,7 +33,7 @@ Rilis pemeliharaan & akurasi **v0.2.1** memperbaiki pembacaan SIPP live pada Si 
 
 ## v0.2 (13 Desember 2026)
 
-Rilis **NatunaSakti v0.2** menghadirkan modul pemantauan kepatuhan SIPP real-time **Si Cepu**, integrasi notifikasi & bot WhatsApp dua arah, pengingat BHT terjadwal, serta perombakan menyeluruh antarmuka dan tabel bergaya **Persona 3 Reload (P3R)**.
+Rilis **NatunaSakti v0.2** menghadirkan modul pemantauan kepatuhan SIPP real-time **Si Cepu**, integrasi notifikasi & bot WhatsApp dua arah, pengingat BHT terjadwal, serta perombakan menyeluruh antarmuka dan tata letak tabel modern.
 
 ### 1. Si Cepu — Sistem Informasi Cek Entri & Pengingat Urusan
 - **Sinkronisasi Otomatis Tiap 10 Menit:** Membaca jadwal sidang hari berjalan & hari kerja sebelumnya (melewati akhir pekan serta hari libur nasional/cuti bersama SKB 3 Menteri terbaru), lengkap dengan klasifikasi agenda sidang toleran salah ketik (*typo-tolerant*).
@@ -29,17 +48,17 @@ Rilis **NatunaSakti v0.2** menghadirkan modul pemantauan kepatuhan SIPP real-tim
   - Pengingat WA otomatis maupun pratinjau manual (`Cek SIPP Sekarang`, `Pratinjau & Kirim WA`), ringkasan *All-Clear*, mention petugas PP/JS (`@tag`), serta perintah bot dua arah (`!cepu`, `!cepu bht`, `!cepu saya`, dll.).
   - Pengaturan bot & kontak WA dilindungi PIN Admin, serta statistik kepatuhan harian + grafik tren 14 hari terakhir.
 
-### 2. Antarmuka Persona 3 Reload (P3R) & Light Mode Anti-Silau
+### 2. Redesign Antarmuka Modern & Light Mode Anti-Silau
 - **Dual Tema Konsisten:**
-  - **Light Mode — SEES Daylight Split-Chrome:** Sidebar permanen Deep SEES Navy (`#0C1B33`) berpadu dengan kanvas slate-mist anti-silau (`#D5DFED`), TopBar porcelain, kartu `#FAFCFF`, dan aksen Cobalt/Sky P3R (`#1D4ED8` / `#0284C7`).
-  - **Dark Mode — Dark Hour Midnight:** Latar navy gelap berlapis aksen Electric Sky (`#38BDF8`) & Cobalt (`#3B82F6`).
-- **Navigasi Kiri & TopBar Ringkas:** Sidebar kiri yang dapat dilipat ke mode ikon, pengelompokan modul yang belum siap (*Monitoring MIS*, *Laporan Kepaniteraan*, *Kasir*) di bawah bagian **SEGERA HADIR**, identitas **MAHKAMAH AGUNG RI / Pengadilan Negeri Natuna Kelas II** yang rapat tanpa tombol garis 3 desktop, serta menu **`Aa`** untuk skala teks (`Normal` / `Besar`) dan sakelar **`Efek Gerak P3R`**.
-- **Sistem Tipografi & Dokumentasi:** Penambahan font self-hosted `Barlow Semi Condensed` (`600`/`700`) bersama `IBM Plex Sans` dan `JetBrains Mono`, serta panduan desain resmi di `DESIGN.md`.
+  - **Light Mode (Anti-Silau):** Sidebar permanen Navy Gelap (`#0C1B33`) berpadu dengan kanvas slate-mist anti-silau (`#D5DFED`), TopBar bersih, kartu `#FAFCFF`, dan aksen Cobalt/Sky (`#1D4ED8` / `#0284C7`).
+  - **Dark Mode (Kontras Tinggi):** Latar navy gelap berlapis aksen Electric Sky (`#38BDF8`) & Cobalt (`#3B82F6`).
+- **Navigasi Kiri & TopBar Ringkas:** Sidebar kiri yang dapat dilipat ke mode ikon, pengelompokan modul yang belum siap (*Monitoring MIS*, *Laporan Kepaniteraan*, *Kasir*) di bawah bagian **SEGERA HADIR**, identitas **MAHKAMAH AGUNG RI / Pengadilan Negeri Natuna Kelas II** yang rapat tanpa tombol garis 3 desktop, serta menu **`Aa`** untuk skala teks (`Normal` / `Besar`) dan sakelar **`Animasi Antarmuka`**.
+- **Sistem Tipografi & Dokumentasi:** Pembaruan tipografi modern `Geist` & `Geist Mono`, serta panduan desain resmi di `DESIGN.md`.
 
-### 3. Overhaul Tabel Modern & Animasi P3R
+### 3. Overhaul Tabel Modern & Animasi Halus
 - **Desain Tabel Modern & Garis Hairline:** Kontainer seragam ber-radius `12px`, batas atas aksen cyan, header sticky micro-uppercase, garis pemisah baris lembut, dan pergantian checkbox `Anon.` bawaan menjadi pill **`Disamarkan` / `Publik`**.
 - **Eliminasi Kotak Ganda & Status Rail `3px`:** Metrik *Jumlah / Sesuai / Tidak* di Monitoring EIS digabung menjadi 1 strip terpadu, chip dokumen Si Cepu dirangkum dalam bar segmen rapi, dan setiap baris memiliki *status rail* kiri (`--danger`, `--warn`, `--success`) untuk pemindaian cepat.
-- **Animasi P3R Cepat & Responsif:** Transisi halaman & tab diagonal *cut-in* (`clip-path`), *stagger* baris tabel, *kinetic row beam* saat hover, kilatan *diagonal sheen* pada tombol primer, ekspansi detail halus, serta angka KPI bergulir (`AnimatedNumber`) dan cincin skor EIS. Seluruh animasi menghormati sakelar `Efek Gerak P3R` dan preferensi OS `prefers-reduced-motion`.
+- **Animasi Cepat & Responsif:** Transisi halaman & tab yang mulus, *stagger* baris tabel, sorotan kiri saat hover, kilatan halus pada tombol primer, ekspansi detail lancar, serta angka KPI bergulir (`AnimatedNumber`) dan cincin skor EIS. Seluruh animasi menghormati sakelar `Animasi Antarmuka` dan preferensi OS `prefers-reduced-motion`.
 
 ---
 

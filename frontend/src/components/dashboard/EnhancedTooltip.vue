@@ -113,7 +113,7 @@ const latestJadwal = computed(() => {
 }
 
 .ns-tooltip-jenis {
-    font-size: 10px;
+    font-size: 0.75rem;
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.05em;
@@ -123,7 +123,7 @@ const latestJadwal = computed(() => {
 }
 
 .ns-tooltip-nomor {
-    font-family: "JetBrains Mono", monospace;
+    font-family: var(--font-mono);
     font-size: 12px;
     font-weight: 600;
     color: var(--text);
@@ -143,8 +143,8 @@ const latestJadwal = computed(() => {
 }
 
 .ns-tooltip-label {
-    font-size: 10px;
-    color: var(--text-3);
+    font-size: 0.75rem;
+    color: var(--text-2);
     font-weight: 500;
     text-transform: uppercase;
     letter-spacing: 0.05em;
@@ -174,8 +174,8 @@ const latestJadwal = computed(() => {
 }
 
 .ns-tooltip-item-label {
-    font-size: 10px;
-    color: var(--text-3);
+    font-size: 0.75rem;
+    color: var(--text-2);
     font-weight: 500;
 }
 
@@ -183,7 +183,7 @@ const latestJadwal = computed(() => {
     font-size: 12px;
     font-weight: 500;
     color: var(--text);
-    font-family: "JetBrains Mono", monospace;
+    font-family: var(--font-mono);
 }
 
 .ns-tooltip-latest {
@@ -196,14 +196,14 @@ const latestJadwal = computed(() => {
 }
 
 .ns-tooltip-latest-label {
-    font-size: 10px;
-    color: var(--text-3);
+    font-size: 0.75rem;
+    color: var(--text-2);
     font-weight: 500;
 }
 
 .ns-tooltip-latest-value {
-    font-size: 11px;
-    font-weight: 500;
+    font-size: 0.78rem;
+    font-weight: 600;
     color: var(--accent);
 }
 

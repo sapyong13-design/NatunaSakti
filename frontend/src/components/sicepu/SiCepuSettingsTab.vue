@@ -1,5 +1,5 @@
 <script setup>
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, nextTick, reactive, ref, watch } from 'vue'
 import Icon from '../Icon.vue'
 import { formatTimestamp, roleLabel } from '../../lib/sicepuFormat'
 import { useToast } from '../../composables/useToast'
@@ -25,7 +25,8 @@ const props = defineProps({
     sendBusy: { type: Boolean, default: false },
     ruleMeta: { type: Array, default: () => [] },
     auditCategories: { type: Array, default: () => [] },
-    auditRuleMeta: { type: Array, default: () => [] }
+    auditRuleMeta: { type: Array, default: () => [] },
+    contactFocusRequest: { type: Object, default: null }
 })
 
 const emit = defineEmits([
@@ -82,14 +83,38 @@ watch(
 
 const contactRoleFilter = ref('all')
 const contactSearch = ref('')
+const onlyMissingPhone = ref(false)
+const showManualContactForm = ref(false)
+const contactSearchInputRef = ref(null)
+
+watch(
+    () => props.contactFocusRequest,
+    async req => {
+        if (!req || req.query == null) return
+        subTab.value = 'kontak'
+        contactRoleFilter.value = 'all'
+        onlyMissingPhone.value = false
+        contactSearch.value = req.query
+        await nextTick()
+        contactSearchInputRef.value?.focus()
+    },
+    { immediate: true }
+)
 const newContact = reactive({ role: 'panitera', sipp_name: '', sipp_nip: '', phone: '' })
 const newSlot = reactive({ time: '15:30', label: 'Pengingat Sore', scope: 'today', enabled: true })
 const expandedLogId = ref(null)
+
+const missingPhoneCount = computed(() => (props.contacts || []).filter(c => !String(c.phone || '').trim()).length)
+
+function isContactDirty(contact) {
+    return String(props.contactDrafts?.[contact.id] ?? '').trim() !== String(contact.phone || '').trim()
+}
 
 const filteredContacts = computed(() => {
     const needle = contactSearch.value.trim().toLowerCase()
     return (props.contacts || []).filter(c => {
         if (contactRoleFilter.value !== 'all' && c.role !== contactRoleFilter.value) return false
+        if (onlyMissingPhone.value && String(c.phone || '').trim()) return false
         if (!needle) return true
         return (
             String(c.sipp_name || '').toLowerCase().includes(needle) ||
@@ -261,7 +286,8 @@ function toggleCategoryAuditRules(categoryId, value) {
         </div>
 
         <!-- SUBTAB 1: WHATSAPP & GRUP -->
-        <div v-if="subTab === 'whatsapp'" class="sc-two-col">
+        <Transition name="sc-p3-wipe" mode="out-in">
+        <div v-if="subTab === 'whatsapp'" key="whatsapp" class="sc-two-col">
             <section class="sc-card">
                 <h2 class="sc-card-title">Koneksi WhatsApp (Self-Hosted)</h2>
                 <div class="sc-wa-box">
@@ -356,18 +382,36 @@ function toggleCategoryAuditRules(categoryId, value) {
         </div>
 
         <!-- SUBTAB 2: KONTAK PEGAWAI -->
-        <div v-else-if="subTab === 'kontak'" class="sc-panel">
+        <div v-else-if="subTab === 'kontak'" key="kontak" class="sc-panel">
             <div class="sc-toolbar">
-                <button
-                    type="button"
-                    class="sc-btn sc-btn-primary"
-                    :disabled="syncStaffBusy || adminWriteLocked"
-                    @click="emit('sync-staff')"
-                >
-                    <Icon name="sync" :size="15" />
-                    <span>{{ syncStaffBusy ? 'Mengambil dari SIPP…' : 'Ambil Pegawai dari SIPP' }}</span>
-                </button>
+                <div class="sc-btn-row">
+                    <button
+                        type="button"
+                        class="sc-btn sc-btn-primary"
+                        :disabled="syncStaffBusy || adminWriteLocked"
+                        @click="emit('sync-staff')"
+                    >
+                        <Icon name="sync" :size="15" />
+                        <span>{{ syncStaffBusy ? 'Mengambil dari SIPP…' : 'Ambil Pegawai dari SIPP' }}</span>
+                    </button>
+                    <button
+                        type="button"
+                        class="sc-btn sc-btn-ghost"
+                        :aria-expanded="showManualContactForm"
+                        @click="showManualContactForm = !showManualContactForm"
+                    >
+                        {{ showManualContactForm ? 'Tutup Form Manual' : '+ Tambah Manual' }}
+                    </button>
+                </div>
                 <div class="sc-filters">
+                    <button
+                        type="button"
+                        class="sc-pill"
+                        :class="{ 'is-active': onlyMissingPhone }"
+                        @click="onlyMissingPhone = !onlyMissingPhone"
+                    >
+                        Belum ada WA ({{ missingPhoneCount }})
+                    </button>
                     <select v-model="contactRoleFilter" class="sc-input" aria-label="Filter peran pegawai">
                         <option value="all">Semua Peran</option>
                         <option value="panitera">Panitera Pengganti</option>
@@ -375,6 +419,7 @@ function toggleCategoryAuditRules(categoryId, value) {
                         <option value="hakim">Hakim</option>
                     </select>
                     <input
+                        ref="contactSearchInputRef"
                         v-model="contactSearch"
                         type="search"
                         class="sc-input sc-search"
@@ -383,22 +428,24 @@ function toggleCategoryAuditRules(categoryId, value) {
                 </div>
             </div>
 
-            <div class="sc-card">
-                <h3 class="sc-card-subtitle">Tambah Kontak Manual</h3>
-                <div class="sc-inline-form">
-                    <select v-model="newContact.role" class="sc-input" aria-label="Peran kontak baru">
-                        <option value="panitera">Panitera Pengganti</option>
-                        <option value="jurusita">Jurusita</option>
-                        <option value="hakim">Hakim</option>
-                    </select>
-                    <input v-model="newContact.sipp_name" type="text" class="sc-input" placeholder="Nama sesuai SIPP" />
-                    <input v-model="newContact.sipp_nip" type="text" class="sc-input" placeholder="NIP (opsional)" />
-                    <input v-model="newContact.phone" type="text" class="sc-input" placeholder="0812xxxx" />
-                    <button type="button" class="sc-btn sc-btn-primary" :disabled="adminWriteLocked" @click="submitCreateContact">
-                        Tambah
-                    </button>
+            <Transition name="sc-p3-drawer">
+                <div v-if="showManualContactForm" class="sc-card">
+                    <h3 class="sc-card-subtitle">Tambah Kontak Manual</h3>
+                    <div class="sc-inline-form">
+                        <select v-model="newContact.role" class="sc-input" aria-label="Peran kontak baru">
+                            <option value="panitera">Panitera Pengganti</option>
+                            <option value="jurusita">Jurusita</option>
+                            <option value="hakim">Hakim</option>
+                        </select>
+                        <input v-model="newContact.sipp_name" type="text" class="sc-input" placeholder="Nama sesuai SIPP" />
+                        <input v-model="newContact.sipp_nip" type="text" class="sc-input" placeholder="NIP (opsional)" />
+                        <input v-model="newContact.phone" type="text" class="sc-input" placeholder="0812xxxx" />
+                        <button type="button" class="sc-btn sc-btn-primary" :disabled="adminWriteLocked" @click="submitCreateContact">
+                            Tambah
+                        </button>
+                    </div>
                 </div>
-            </div>
+            </Transition>
 
             <div class="sc-table-wrap">
                 <table class="sc-table">
@@ -428,22 +475,28 @@ function toggleCategoryAuditRules(categoryId, value) {
                                 />
                             </td>
                             <td>
-                                <input
-                                    type="checkbox"
-                                    :checked="Boolean(c.active)"
-                                    :disabled="adminWriteLocked"
-                                    @change="emit('toggle-contact-active', c)"
-                                />
+                                <label class="sc-toggle is-sm" :aria-label="`Aktif tag ${c.sipp_name}`">
+                                    <input
+                                        type="checkbox"
+                                        class="sc-toggle-input"
+                                        :checked="Boolean(c.active)"
+                                        :disabled="adminWriteLocked"
+                                        @change="emit('toggle-contact-active', c)"
+                                    />
+                                    <span class="sc-toggle-track" aria-hidden="true"><span class="sc-toggle-knob" /></span>
+                                </label>
                             </td>
                             <td>
                                 <div class="sc-btn-row">
                                     <button
                                         type="button"
-                                        class="sc-btn sc-btn-sm sc-btn-primary"
+                                        class="sc-btn sc-btn-sm"
+                                        :class="isContactDirty(c) ? 'sc-btn-primary is-dirty' : 'sc-btn-ghost'"
                                         :disabled="savingContactId === c.id || adminWriteLocked"
                                         @click="emit('save-contact', { contact: c, phone: contactDrafts[c.id] ?? '' })"
                                     >
-                                        Simpan
+                                        <span v-if="isContactDirty(c)" class="sc-dirty-dot" aria-hidden="true" />
+                                        <span>{{ savingContactId === c.id ? 'Menyimpan…' : 'Simpan' }}</span>
                                     </button>
                                     <button
                                         type="button"
@@ -462,39 +515,78 @@ function toggleCategoryAuditRules(categoryId, value) {
         </div>
 
         <!-- SUBTAB 3: JADWAL & RIWAYAT -->
-        <div v-else-if="subTab === 'jadwal' && localConfig" class="sc-panel">
+        <div v-else-if="subTab === 'jadwal' && localConfig" key="jadwal" class="sc-panel">
             <div class="sc-two-col">
                 <section class="sc-card">
                     <h2 class="sc-card-title">Pengaturan Sinkron &amp; Alarm</h2>
-                    <div class="sc-switch-list">
-                        <label class="sc-switch">
-                            <input v-model="localConfig.enabled" type="checkbox" />
-                            <span>Aktifkan Sinkron Si Cepu Tiap 10 Menit (Senin–Jumat)</span>
-                        </label>
-                        <label class="sc-switch">
-                            <input v-model="localConfig.sync_full_cache" type="checkbox" />
-                            <span>Ikut Perbarui Cache Penuh NatunaSakti</span>
-                        </label>
-                        <label class="sc-switch">
-                            <input v-model="localConfig.auto_send_enabled" type="checkbox" />
-                            <span>Aktifkan Alarm WhatsApp Otomatis</span>
-                        </label>
-                        <label class="sc-switch">
-                            <input v-model="localConfig.only_after_hearing_time" type="checkbox" />
-                            <span>Hanya ingatkan setelah jam mulai sidang lewat</span>
-                        </label>
-                        <label class="sc-switch">
-                            <input v-model="localConfig.send_clean_summary" type="checkbox" />
-                            <span>Tetap kirim ringkasan ke grup meski 0 temuan</span>
-                        </label>
-                        <label class="sc-switch">
-                            <input v-model="localConfig.notify_all_clear" type="checkbox" />
-                            <span>Kirim notifikasi All-Clear otomatis saat temuan tuntas</span>
-                        </label>
-                        <label class="sc-switch">
-                            <input v-model="localConfig.bot_commands_enabled" type="checkbox" />
-                            <span>Aktifkan perintah bot WA (!cepu, !cepu saya, !cepu bht, !cepu sore, !cepu audit)</span>
-                        </label>
+                    <div class="sc-switch-group">
+                        <div class="sc-switch-group-title">Sinkronisasi SIPP</div>
+                        <div class="sc-toggle-list">
+                            <label class="sc-toggle-row">
+                                <span class="sc-toggle-text">Sinkron Si Cepu tiap 10 menit (Senin–Jumat)</span>
+                                <span class="sc-toggle">
+                                    <input v-model="localConfig.enabled" type="checkbox" class="sc-toggle-input" />
+                                    <span class="sc-toggle-track" aria-hidden="true"><span class="sc-toggle-knob" /></span>
+                                </span>
+                            </label>
+                            <label class="sc-toggle-row">
+                                <span class="sc-toggle-text">Ikut perbarui cache penuh Dashboard &amp; EIS (sinkron 10 menit)</span>
+                                <span class="sc-toggle">
+                                    <input v-model="localConfig.sync_full_cache" type="checkbox" class="sc-toggle-input" />
+                                    <span class="sc-toggle-track" aria-hidden="true"><span class="sc-toggle-knob" /></span>
+                                </span>
+                            </label>
+                        </div>
+                    </div>
+
+                    <div class="sc-switch-group">
+                        <div class="sc-switch-group-title">Notifikasi &amp; Bot WA</div>
+                        <div class="sc-toggle-list">
+                            <label class="sc-toggle-row">
+                                <span class="sc-toggle-text">Alarm WhatsApp otomatis</span>
+                                <span class="sc-toggle">
+                                    <input v-model="localConfig.auto_send_enabled" type="checkbox" class="sc-toggle-input" />
+                                    <span class="sc-toggle-track" aria-hidden="true"><span class="sc-toggle-knob" /></span>
+                                </span>
+                            </label>
+                            <label class="sc-toggle-row">
+                                <span class="sc-toggle-text">Hanya ingatkan setelah jam mulai sidang lewat</span>
+                                <span class="sc-toggle">
+                                    <input v-model="localConfig.only_after_hearing_time" type="checkbox" class="sc-toggle-input" />
+                                    <span class="sc-toggle-track" aria-hidden="true"><span class="sc-toggle-knob" /></span>
+                                </span>
+                            </label>
+                            <label class="sc-toggle-row">
+                                <span class="sc-toggle-text">Tetap kirim ringkasan ke grup meski 0 temuan</span>
+                                <span class="sc-toggle">
+                                    <input v-model="localConfig.send_clean_summary" type="checkbox" class="sc-toggle-input" />
+                                    <span class="sc-toggle-track" aria-hidden="true"><span class="sc-toggle-knob" /></span>
+                                </span>
+                            </label>
+                            <label class="sc-toggle-row">
+                                <span class="sc-toggle-text">Notifikasi All-Clear otomatis saat temuan tuntas</span>
+                                <span class="sc-toggle">
+                                    <input v-model="localConfig.notify_all_clear" type="checkbox" class="sc-toggle-input" />
+                                    <span class="sc-toggle-track" aria-hidden="true"><span class="sc-toggle-knob" /></span>
+                                </span>
+                            </label>
+                            <label class="sc-toggle-row">
+                                <div class="sc-toggle-text">
+                                    <span>Aktifkan perintah bot WhatsApp</span>
+                                    <div class="sc-cmd-chips">
+                                        <code class="sc-cmd-chip">!cepu</code>
+                                        <code class="sc-cmd-chip">!cepu saya</code>
+                                        <code class="sc-cmd-chip">!cepu bht</code>
+                                        <code class="sc-cmd-chip">!cepu sore</code>
+                                        <code class="sc-cmd-chip">!cepu audit</code>
+                                    </div>
+                                </div>
+                                <span class="sc-toggle">
+                                    <input v-model="localConfig.bot_commands_enabled" type="checkbox" class="sc-toggle-input" />
+                                    <span class="sc-toggle-track" aria-hidden="true"><span class="sc-toggle-knob" /></span>
+                                </span>
+                            </label>
+                        </div>
                     </div>
 
                     <div class="sc-two-col sc-mt">
@@ -603,34 +695,45 @@ function toggleCategoryAuditRules(categoryId, value) {
                     </p>
 
                     <div class="sc-slot-list">
-                        <div v-for="(slot, idx) in localConfig.slots" :key="slot.id" class="sc-slot-row">
-                            <input v-model="slot.enabled" type="checkbox" />
-                            <input v-model="slot.time" type="time" class="sc-input sc-time-input" />
-                            <input v-model="slot.label" type="text" class="sc-input" placeholder="Label slot" />
-                            <select v-model="slot.scope" class="sc-input">
-                                <option value="bht_morning">BHT &amp; Unggah Pagi (08:00)</option>
-                                <option value="sidang_and_bht">Sidang &amp; BHT Sore (15:00)</option>
-                                <option value="today">Sidang Hari Ini (H+0)</option>
-                                <option value="prev_workday">Sidang H-1 Kerja</option>
-                                <option value="audit_all">Audit Keseluruhan EIS</option>
-                                <option value="combined">Gabungan (Sidang + Audit Kritis)</option>
-                            </select>
-                            <button type="button" class="sc-btn sc-btn-sm sc-btn-ghost" @click="removeSlot(idx)">Hapus</button>
+                        <div v-for="(slot, idx) in localConfig.slots" :key="slot.id" class="sc-slot-card">
+                            <div class="sc-slot-top">
+                                <label class="sc-toggle is-sm" :aria-label="`Aktifkan slot ${slot.label || slot.time}`">
+                                    <input v-model="slot.enabled" type="checkbox" class="sc-toggle-input" />
+                                    <span class="sc-toggle-track" aria-hidden="true"><span class="sc-toggle-knob" /></span>
+                                </label>
+                                <input v-model="slot.time" type="time" class="sc-input sc-time-input" aria-label="Jam alarm" />
+                                <input v-model="slot.label" type="text" class="sc-input sc-slot-label-input" placeholder="Label slot" aria-label="Label slot" />
+                            </div>
+                            <div class="sc-slot-bottom">
+                                <select v-model="slot.scope" class="sc-input sc-slot-scope-select" aria-label="Cakupan alarm">
+                                    <option value="bht_morning">BHT &amp; Unggah Pagi (08:00)</option>
+                                    <option value="sidang_and_bht">Sidang &amp; BHT Sore (15:00)</option>
+                                    <option value="today">Sidang Hari Ini (H+0)</option>
+                                    <option value="prev_workday">Sidang H-1 Kerja</option>
+                                    <option value="audit_all">Audit Keseluruhan EIS</option>
+                                    <option value="combined">Gabungan (Sidang + Audit Kritis)</option>
+                                </select>
+                                <button type="button" class="sc-btn sc-btn-sm sc-btn-ghost" @click="removeSlot(idx)">Hapus</button>
+                            </div>
                         </div>
                     </div>
 
-                    <div class="sc-inline-form sc-mt">
-                        <input v-model="newSlot.time" type="time" class="sc-input sc-time-input" />
-                        <input v-model="newSlot.label" type="text" class="sc-input" placeholder="Label slot baru" />
-                        <select v-model="newSlot.scope" class="sc-input">
-                            <option value="bht_morning">BHT &amp; Unggah Pagi (08:00)</option>
-                            <option value="sidang_and_bht">Sidang &amp; BHT Sore (15:00)</option>
-                            <option value="today">Hari Ini (H+0)</option>
-                            <option value="prev_workday">H-1 Kerja</option>
-                            <option value="audit_all">Audit Keseluruhan EIS</option>
-                            <option value="combined">Gabungan (Sidang + Audit Kritis)</option>
-                        </select>
-                        <button type="button" class="sc-btn sc-btn-ghost" @click="addSlot">+ Tambah Slot</button>
+                    <div class="sc-slot-card is-add-box sc-mt">
+                        <div class="sc-slot-top">
+                            <input v-model="newSlot.time" type="time" class="sc-input sc-time-input" aria-label="Jam slot baru" />
+                            <input v-model="newSlot.label" type="text" class="sc-input sc-slot-label-input" placeholder="Label slot baru" aria-label="Label slot baru" />
+                        </div>
+                        <div class="sc-slot-bottom">
+                            <select v-model="newSlot.scope" class="sc-input sc-slot-scope-select" aria-label="Cakupan slot baru">
+                                <option value="bht_morning">BHT &amp; Unggah Pagi (08:00)</option>
+                                <option value="sidang_and_bht">Sidang &amp; BHT Sore (15:00)</option>
+                                <option value="today">Hari Ini (H+0)</option>
+                                <option value="prev_workday">H-1 Kerja</option>
+                                <option value="audit_all">Audit Keseluruhan EIS</option>
+                                <option value="combined">Gabungan (Sidang + Audit Kritis)</option>
+                            </select>
+                            <button type="button" class="sc-btn sc-btn-sm sc-btn-ghost" @click="addSlot">+ Tambah Slot</button>
+                        </div>
                     </div>
 
                     <div class="sc-btn-row sc-mt">
@@ -707,5 +810,6 @@ function toggleCategoryAuditRules(categoryId, value) {
                 </div>
             </section>
         </div>
+        </Transition>
     </div>
 </template>

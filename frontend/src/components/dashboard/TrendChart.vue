@@ -165,6 +165,7 @@ function getBarLabel(bar) {
                 @keydown.enter.prevent="handleClick(b, $event)"
                 @keydown.space.prevent="handleClick(b, $event)"
             >
+                <g class="ns-bar-stack" :style="{ '--bar-idx': Math.min(b.index, 12) }">
                 <!-- Pidana bar -->
                 <rect
                     :x="b.x"
@@ -203,6 +204,7 @@ function getBarLabel(bar) {
                     class="ns-bar-rect ns-bar-perikanan"
                     :class="{ 'is-hovered': hovered?.index === b.index }"
                 />
+                </g>
 
                 <!-- Peak crown -->
                 <g v-if="b.isPeak && hovered?.index !== b.index" class="ns-peak-crown">
@@ -271,6 +273,30 @@ function getBarLabel(bar) {
 
 .ns-bar-group {
     cursor: pointer;
+}
+
+.ns-bar-stack {
+    transform-box: fill-box;
+    transform-origin: center bottom;
+    animation: ns-chart-rise 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    animation-delay: calc(var(--bar-idx, 0) * 28ms);
+}
+
+@keyframes ns-chart-rise {
+    from {
+        transform: scaleY(0);
+        opacity: 0.45;
+    }
+    to {
+        transform: scaleY(1);
+        opacity: 1;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .ns-bar-stack {
+        animation: none;
+    }
 }
 
 .ns-bar-rect {

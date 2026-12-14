@@ -135,16 +135,16 @@ const menuStyle = computed(() => {
 
 .ns-context-menu-nomor {
     display: block;
-    font-family: "JetBrains Mono", monospace;
-    font-size: 11px;
+    font-family: var(--font-mono);
+    font-size: 0.8rem;
     font-weight: 600;
     color: var(--text);
 }
 
 .ns-context-menu-jenis {
     display: block;
-    font-size: 10px;
-    color: var(--text3);
+    font-size: 0.78rem;
+    color: var(--text-2);
     margin-top: 2px;
     font-weight: 500;
 }

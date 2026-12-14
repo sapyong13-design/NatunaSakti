@@ -1,6 +1,8 @@
 <script setup>
 import { ref, watch, computed, nextTick } from 'vue'
 import Icon from '../Icon.vue'
+import { useTheme } from '../../composables/useTheme'
+import { useCopyText } from '../../composables/useCopyText'
 import { getJadwalSidang, refreshJadwal, getPutusanPerkara, refreshPutusan, deletePerkara } from '../../lib/api'
 import { parseDateIndo, formatDateIndo } from '../../lib/date'
 import { buildPutusanDisplay } from '../../lib/putusanDisplay'
@@ -12,10 +14,13 @@ const props = defineProps({
 
 const emit = defineEmits(['close', 'deleted'])
 
+const { copiedKey, copyText } = useCopyText()
+
 const jadwal = ref([])
 const putusan = ref(null)
 const activeTab = ref('jadwal')
-const isDark = computed(() => document.documentElement.dataset.mode === 'dark')
+const theme = useTheme()
+const isDark = computed(() => theme.mode.value === 'dark')
 const loadingJadwal = ref(false)
 const loadingPutusan = ref(false)
 const refreshing = ref(false)
@@ -271,10 +276,27 @@ watch(() => props.open, async (open) => {
                 tabindex="-1"
                 @keydown.escape="closePanel"
             >
-                <header class="ns-detail-head" :style="{ background: getJenisPerkaraGradient(row.jenis_perkara) }">
+                <header class="ns-detail-head">
                     <div>
-                        <div class="ns-detail-eyebrow">{{ row.jenis_perkara }}</div>
-                        <h2 class="ns-detail-title ns-mono">{{ row.nomor_perkara }}</h2>
+                        <div class="ns-detail-eyebrow">
+                            <span class="ns-detail-type-pill" :class="`is-${String(row.jenis_perkara || '').toLowerCase()}`">
+                                {{ row.jenis_perkara || 'Perkara' }}
+                            </span>
+                        </div>
+                        <div class="ns-detail-title-row">
+                            <h2 class="ns-detail-title ns-mono">{{ row.nomor_perkara }}</h2>
+                            <button
+                                v-if="row.nomor_perkara"
+                                type="button"
+                                class="ns-detail-copy-btn"
+                                :class="{ 'is-copied': copiedKey === `dp-${row.id || row.nomor_perkara}` }"
+                                :title="`Salin ${row.nomor_perkara}`"
+                                :aria-label="`Salin nomor perkara ${row.nomor_perkara}`"
+                                @click="copyText(row.nomor_perkara, `dp-${row.id || row.nomor_perkara}`)"
+                            >
+                                <Icon :name="copiedKey === `dp-${row.id || row.nomor_perkara}` ? 'check' : 'copy'" :size="13" />
+                            </button>
+                        </div>
                         <div class="ns-detail-pihak">{{ row.para_pihak || '—' }}</div>
                     </div>
                     <button class="ns-icon-btn ns-icon-btn-light" type="button" @click="closePanel" aria-label="Tutup detail perkara">
@@ -322,14 +344,15 @@ watch(() => props.open, async (open) => {
                             <div class="ns-detail-field">
                                 <div class="ns-detail-field-label">Anonimisasi</div>
                                 <div class="ns-detail-field-value">
-                                    <input
-                                        v-if="row.sipp_pihak_dipublikasikan === 'T' || row.sipp_pihak_dipublikasikan === 'Y'"
-                                        type="checkbox"
-                                        :checked="row.sipp_pihak_dipublikasikan === 'T'"
-                                        aria-label="Anonimisasi"
-                                        disabled
-                                    />
-                                    <span v-else>Belum diketahui</span>
+                                    <span v-if="row.sipp_pihak_dipublikasikan === 'T'" class="ns-anon-pill is-masked">
+                                        Disamarkan (T)
+                                    </span>
+                                    <span v-else-if="row.sipp_pihak_dipublikasikan === 'Y'" class="ns-anon-pill is-public">
+                                        Publik (Y)
+                                    </span>
+                                    <span v-else class="ns-anon-pill is-unknown">
+                                        Belum diisi
+                                    </span>
                                 </div>
                             </div>
                         </div>
@@ -360,7 +383,8 @@ watch(() => props.open, async (open) => {
                         </button>
                     </div>
 
-                    <div v-if="activeTab === 'jadwal'" class="ns-detail-section ns-jadwal-section">
+                    <Transition name="ns-detail-wipe" mode="out-in">
+                    <div v-if="activeTab === 'jadwal'" key="detail-jadwal" class="ns-detail-section ns-jadwal-section">
                         <div class="ns-detail-section-title">Jadwal Sidang</div>
 
                         <!-- Progress Bar -->
@@ -410,7 +434,7 @@ watch(() => props.open, async (open) => {
                                         'is-postponed': j.alasanDitunda && j.alasanDitunda !== '0'
                                     }"
                                     :style="{
-                                        animationDelay: `${j.originalIndex * 50}ms`
+                                        '--card-idx': Math.min(j.originalIndex, 7)
                                     }"
                                 >
                                     <div class="ns-jadwal-date-tile">
@@ -481,6 +505,7 @@ watch(() => props.open, async (open) => {
                                     v-for="(j, i) in jadwalTanpaTanggal"
                                     :key="'no-date-' + i"
                                     class="ns-jadwal-card"
+                                    :style="{ '--card-idx': Math.min(i, 7) }"
                                     :class="{
                                         'is-postponed': j.alasanDitunda && j.alasanDitunda !== '0'
                                     }"
@@ -519,7 +544,7 @@ watch(() => props.open, async (open) => {
                         </div>
                     </div>
 
-                    <div v-else class="ns-detail-section ns-jadwal-section ns-putusan-section">
+                    <div v-else key="detail-putusan" class="ns-detail-section ns-jadwal-section ns-putusan-section">
                         <div class="ns-detail-section-title">Putusan</div>
 
                         <div v-if="loadingPutusan" class="ns-jadwal-loading">
@@ -553,6 +578,7 @@ watch(() => props.open, async (open) => {
 
                         </div>
                     </div>
+                    </Transition>
                 </div>
 
                 <div class="ns-detail-actions">
@@ -576,21 +602,39 @@ watch(() => props.open, async (open) => {
 </template>
 
 <style scoped>
-.ns-backdrop-enter-active,
+.ns-backdrop-enter-active {
+    transition: opacity 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
 .ns-backdrop-leave-active {
-    transition: opacity 200ms ease;
+    transition: opacity 170ms ease-in;
 }
 .ns-backdrop-enter-from,
 .ns-backdrop-leave-to {
     opacity: 0;
 }
-.ns-panel-enter-active,
+.ns-panel-enter-active {
+    transition: transform 250ms cubic-bezier(0.22, 1, 0.36, 1);
+}
 .ns-panel-leave-active {
-    transition: transform 320ms cubic-bezier(0.32, 0.72, 0, 1);
+    transition: transform 180ms ease-in;
 }
 .ns-panel-enter-from,
 .ns-panel-leave-to {
     transform: translateX(100%);
+}
+.ns-detail-wipe-enter-active {
+    transition: opacity 180ms cubic-bezier(0.22, 1, 0.36, 1), transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.ns-detail-wipe-leave-active {
+    transition: opacity 100ms ease-in, transform 100ms ease-in;
+}
+.ns-detail-wipe-enter-from {
+    opacity: 0;
+    transform: translateX(10px);
+}
+.ns-detail-wipe-leave-to {
+    opacity: 0;
+    transform: translateX(-8px);
 }
 
 /* Staggered content animations */
@@ -673,10 +717,10 @@ watch(() => props.open, async (open) => {
 }
 
 .ns-progress-value {
-    font-size: 11px;
+    font-size: 0.78rem;
     font-weight: 500;
     color: var(--text-2);
-    font-family: "JetBrains Mono", monospace;
+    font-family: var(--font-mono);
 }
 
 [data-mode="dark"] .ns-progress-value {
@@ -751,11 +795,11 @@ watch(() => props.open, async (open) => {
     gap: 8px;
     margin: 10px 0 2px 0;
     padding: 3px 10px;
-    font-size: 11px;
+    font-size: 0.78rem;
     font-weight: 700;
-    color: #64748b;
+    color: var(--text-2);
     text-transform: uppercase;
-    letter-spacing: 0.1em;
+    letter-spacing: 0.08em;
     background: transparent;
     border-radius: 6px;
 }
@@ -794,8 +838,20 @@ watch(() => props.open, async (open) => {
     border-left: 3px solid var(--border);
     /* CSS containment - isolates repaints */
     contain: layout style paint;
-    /* Simplified animation */
-    animation: fadeInSlide 0.15s ease-out backwards;
+    /* Staggered card slide-up */
+    animation: ns-p3-card-up 200ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both;
+    animation-delay: calc(var(--card-idx, 0) * 28ms);
+}
+
+@keyframes ns-p3-card-up {
+    from {
+        opacity: 0;
+        transform: translateY(8px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
 }
 
 [data-mode="light"] .ns-jadwal-card {
@@ -980,8 +1036,8 @@ watch(() => props.open, async (open) => {
     grid-area: year;
     justify-self: end;
     align-self: start;
-    font-size: 11.5px;
-    color: #64748b;
+    font-size: 0.78rem;
+    color: var(--text-2);
     font-weight: 700;
     font-variant-numeric: tabular-nums;
 }
@@ -1007,7 +1063,7 @@ watch(() => props.open, async (open) => {
     gap: 4px;
     padding: 4px 8px;
     border-radius: 6px;
-    font-size: 11px;
+    font-size: 0.75rem;
     font-weight: 600;
     letter-spacing: 0.03em;
     text-transform: uppercase;
@@ -1414,34 +1470,146 @@ watch(() => props.open, async (open) => {
 }
 
 .ns-detail-head {
+    position: relative;
+    overflow: hidden;
     display: flex;
     justify-content: space-between;
     align-items: flex-start;
     gap: 16px;
     padding: 20px;
-    padding-bottom: 20px;
-    border-bottom: 1px solid transparent;
+    background: linear-gradient(135deg, #0b1930 0%, #10254a 58%, #163a72 100%);
+    border-bottom: 2px solid var(--p3-cyan, #38bdf8);
+}
+
+.ns-detail-head::after {
+    content: '';
+    position: absolute;
+    top: -18px;
+    right: 54px;
+    width: 110px;
+    height: 160%;
+    background: linear-gradient(160deg, rgba(56, 189, 248, 0.14), transparent 72%);
+    clip-path: polygon(36% 0, 100% 0, 64% 100%, 0% 100%);
+    pointer-events: none;
 }
 
 .ns-detail-head > div {
+    position: relative;
+    z-index: 1;
     flex: 1;
     min-width: 0;
 }
 
 .ns-detail-eyebrow {
-    font-size: 11px;
+    margin-bottom: 8px;
+}
+
+.ns-detail-type-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 9px;
+    border-radius: 6px;
+    font-size: 0.78rem;
     font-weight: 700;
-    color: rgba(255, 255, 255, 0.9);
+    letter-spacing: 0.04em;
     text-transform: uppercase;
-    letter-spacing: 0.1em;
-    margin-bottom: 6px;
+    background: rgba(56, 189, 248, 0.18);
+    border: 1px solid rgba(125, 211, 252, 0.4);
+    color: #E0F2FE;
+}
+
+.ns-detail-type-pill.is-pidana {
+    background: rgba(248, 113, 113, 0.22);
+    border-color: rgba(248, 113, 113, 0.45);
+    color: #FEE2E2;
+}
+
+.ns-detail-type-pill.is-perdata {
+    background: rgba(52, 211, 153, 0.2);
+    border-color: rgba(52, 211, 153, 0.45);
+    color: #D1FAE5;
+}
+
+.ns-detail-type-pill.is-perikanan {
+    background: rgba(56, 189, 248, 0.22);
+    border-color: rgba(56, 189, 248, 0.48);
+    color: #E0F2FE;
+}
+
+.ns-detail-title-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0 0 8px;
 }
 
 .ns-detail-title {
-    font-size: 18.5px;
-    font-weight: 800;
+    font-family: var(--font-mono);
+    font-size: 1.18rem;
+    font-weight: 700;
+    letter-spacing: -0.01em;
     color: #ffffff;
-    margin: 0 0 8px;
+    margin: 0;
+}
+
+.ns-detail-copy-btn {
+    display: inline-grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    min-height: 0;
+    padding: 0;
+    border-radius: 6px;
+    border: 1px solid rgba(148, 197, 255, 0.32);
+    background: rgba(255, 255, 255, 0.12);
+    color: rgba(255, 255, 255, 0.9);
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background 140ms ease, border-color 140ms ease, transform 120ms ease;
+}
+
+.ns-detail-copy-btn:hover {
+    background: rgba(56, 189, 248, 0.28);
+    border-color: rgba(56, 189, 248, 0.7);
+    color: #ffffff;
+}
+
+.ns-detail-copy-btn.is-copied {
+    background: rgba(16, 185, 129, 0.28);
+    border-color: rgba(52, 211, 153, 0.75);
+    color: #d1fae5;
+}
+
+.ns-detail-copy-btn:active {
+    transform: scale(0.92);
+}
+
+.ns-anon-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 9px;
+    border-radius: 6px;
+    font-size: 0.78rem;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+}
+
+.ns-anon-pill.is-masked {
+    background: var(--info-soft);
+    color: var(--p3-text-accent, var(--accent));
+    border: 1px solid color-mix(in srgb, var(--p3-cyan, var(--accent)) 38%, transparent);
+}
+
+.ns-anon-pill.is-public {
+    background: var(--surface-2);
+    color: var(--text-2);
+    border: 1px solid var(--border);
+}
+
+.ns-anon-pill.is-unknown {
+    background: var(--warn-soft);
+    color: var(--warn);
+    border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent);
 }
 
 .ns-detail-pihak {
@@ -1452,16 +1620,18 @@ watch(() => props.open, async (open) => {
     overflow-wrap: anywhere;
 }
 
-/* Light icon button for colored header */
-.ns-icon-btn-light {
-    color: rgba(255, 255, 255, 0.9);
-    background: rgba(255, 255, 255, 0.15);
-    border: none;
+/* Light icon button for dark-navy header (higher specificity than .ns-icon-btn) */
+.ns-icon-btn.ns-icon-btn-light {
+    color: rgba(255, 255, 255, 0.94);
+    background: rgba(255, 255, 255, 0.14);
+    border: 1px solid rgba(148, 197, 255, 0.25);
+    min-height: 0;
 }
 
-.ns-icon-btn-light:hover {
+.ns-icon-btn.ns-icon-btn-light:hover {
     color: #ffffff;
-    background: rgba(255, 255, 255, 0.25);
+    background: rgba(56, 189, 248, 0.28);
+    border-color: rgba(56, 189, 248, 0.6);
 }
 
 .ns-detail-body {
@@ -1542,7 +1712,7 @@ watch(() => props.open, async (open) => {
 }
 
 .ns-putusan-section .ns-detail-field-label {
-    font-size: 11.5px;
+    font-size: 0.78rem;
 }
 
 .ns-putusan-section .ns-detail-field-value {
@@ -1580,12 +1750,12 @@ watch(() => props.open, async (open) => {
 
 [data-mode="light"] .ns-jadwal-section {
     background: rgba(255, 255, 255, 0.98);
-    border-bottom-color: var(--text);
+    border-bottom-color: var(--border);
 }
 
 [data-mode="dark"] .ns-jadwal-section {
-    background: rgba(26, 29, 35, 0.98);
-    border-bottom-color: #2d3748;
+    background: rgba(14, 25, 45, 0.96);
+    border-bottom-color: rgba(148, 197, 255, 0.16);
     box-shadow: 0 4px 20px rgba(0, 0, 0, 0.5);
 }
 
@@ -1665,7 +1835,7 @@ watch(() => props.open, async (open) => {
 }
 
 .ns-detail-field-label {
-    font-size: 11.5px;
+    font-size: 0.78rem;
     font-weight: 600;
     color: var(--text-2);
     text-transform: uppercase;

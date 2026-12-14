@@ -167,8 +167,9 @@ onUnmounted(() => {
 
 <template>
     <div class="ns-sync-wrapper">
-        <!-- Status Card -->
+        <!-- Live Progress / Complete / Error Status Card -->
         <div
+            v-if="syncing || syncComplete || progress.error"
             class="ns-sync-status"
             :class="{ 'is-syncing': syncing, 'is-complete': syncComplete, 'is-error': progress.error }"
             :title="syncing ? progress.message : `Terakhir ${lastSync}`"
@@ -176,17 +177,9 @@ onUnmounted(() => {
             aria-live="polite"
             aria-atomic="true"
         >
-            <!-- Circular Progress -->
             <div class="ns-sync-circle">
                 <svg class="ns-sync-ring" viewBox="0 0 32 32">
-                    <circle
-                        class="ns-sync-ring-bg"
-                        cx="16"
-                        cy="16"
-                        r="14"
-                        fill="none"
-                        stroke-width="2.5"
-                    />
+                    <circle class="ns-sync-ring-bg" cx="16" cy="16" r="14" fill="none" stroke-width="2.5" />
                     <circle
                         class="ns-sync-ring-progress"
                         :class="{ 'is-animated': syncing }"
@@ -201,17 +194,16 @@ onUnmounted(() => {
                 </svg>
                 <div class="ns-sync-icon">
                     <Icon
-                        :name="progress.error ? 'alert' : syncing ? 'sync' : syncComplete ? 'check' : 'activity'"
-                        :size="syncing ? 14 : 16"
+                        :name="progress.error ? 'alert' : syncing ? 'sync' : 'check'"
+                        :size="14"
                         :class="{ 'is-spinning': syncing }"
                     />
                 </div>
             </div>
 
-            <!-- Status Info -->
             <div class="ns-sync-info">
                 <div class="ns-sync-label">
-                    {{ progress.error ? 'Gagal' : syncing ? 'Sync…' : syncComplete ? 'Selesai' : 'SIPP' }}
+                    {{ progress.error ? 'Gagal' : syncing ? 'Sinkron…' : 'Selesai' }}
                 </div>
                 <div class="ns-sync-detail">
                     {{ syncDetail }}
@@ -221,18 +213,29 @@ onUnmounted(() => {
                 </div>
             </div>
 
-            <!-- Sync Button -->
             <button
                 class="ns-sync-btn"
                 type="button"
                 :disabled="syncing"
-                aria-label="Sinkronkan SIPP"
-                title="Sinkronkan SIPP"
+                aria-label="Sinkronkan ulang SIPP"
+                title="Sinkronkan ulang SIPP"
                 @click="handleSync"
             >
                 <Icon name="refresh" :size="12" />
             </button>
         </div>
+
+        <!-- Clean Idle Trigger Button (no duplicate timestamp box) -->
+        <button
+            v-else
+            type="button"
+            class="ns-sync-idle-btn"
+            :title="`Sinkron terakhir ${lastSync} · Klik untuk sinkron SIPP`"
+            @click="handleSync"
+        >
+            <Icon name="refresh" :size="14" />
+            <span>Sinkron SIPP</span>
+        </button>
     </div>
 </template>
 
@@ -241,6 +244,36 @@ onUnmounted(() => {
     display: flex;
     align-items: center;
     flex-shrink: 0;
+}
+
+.ns-sync-idle-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-height: 0;
+    height: 36px;
+    padding: 0 13px;
+    border-radius: 8px;
+    border: 1px solid var(--control-border, var(--border));
+    background: var(--control-bg, var(--bg-2));
+    box-shadow: var(--control-shadow, none);
+    color: var(--text);
+    font: inherit;
+    font-size: 0.84rem;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: border-color 150ms var(--p3-ease, ease), color 150ms var(--p3-ease, ease), background 150ms var(--p3-ease, ease);
+}
+
+.ns-sync-idle-btn:hover {
+    border-color: var(--p3-cyan, var(--accent));
+    background: var(--control-hover, var(--accentSoft));
+    color: var(--accent);
+}
+
+.ns-sync-idle-btn:active {
+    transform: scale(0.98);
 }
 
 .ns-sync-status {

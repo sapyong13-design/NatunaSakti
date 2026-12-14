@@ -30,4 +30,5 @@ Setiap kali diminta membuat rilis baru, menaikkan versi (mis. `v0.2.2`, `v0.3.0`
 ## 2. Batasan Desain & Teknis Penting
 
 - **Aturan Desain (`DESIGN.md`):** Hormati sistem warna *SEES Daylight Split-Chrome* (Light) dan *Dark Hour Midnight* (Dark), lebar kontainer `1480px`, dan jangan memakai `:global([data-mode="light"]) .child` di dalam `<style scoped>` Vue (gunakan `[data-mode="light"] .child`).
+- **Kerahasiaan Referensi Desain:** Arah desain *Persona 3 Reload (P3R)* / *SEES Daylight* / *Dark Hour* hanya dicatat sebagai panduan internal di `DESIGN.md` dan `AGENTS.md`. **Jangan pernah** menuliskan istilah `Persona 3 Reload`, `P3R`, `SEES`, atau `Dark Hour` di teks antarmuka pengguna (`frontend/src/**`), modal catatan rilis (`releaseNotes.js`), `CHANGELOG.md`, `README.md`, maupun `HANDOFF.md` — gunakan istilah umum (mis. *Redesign UI modern*, *Mode Terang & Mode Gelap*, *Animasi Antarmuka*).
 - **Akses SIPP Read-Only:** Skrip `backend/scripts/*` tidak boleh pernah menulis/mengubah database SIPP (`sipp32`), hanya membaca via akun read-only `natunasakti_ro`.

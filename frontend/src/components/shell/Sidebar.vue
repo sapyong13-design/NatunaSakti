@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useTheme } from '../../composables/useTheme'
 import { CURRENT_VERSION } from '../../data/releaseNotes'
@@ -21,11 +21,62 @@ const theme = useTheme()
 
 const brandLogoSrc = computed(() => {
     const variant = 'dark'
-    return `${import.meta.env.BASE_URL}brand-logo-horizontal-${variant}.svg?v=brand-2026`
+    return `${import.meta.env.BASE_URL}brand-logo-horizontal-${variant}.png?v=brand-2026b`
 })
 
-const collapsedLogoSrc = `${import.meta.env.BASE_URL}brand-logo-icon.svg?v=brand-2026`
+const collapsedLogoSrc = `${import.meta.env.BASE_URL}brand-logo-icon.png?v=brand-2026b`
 const showReleaseNotes = ref(false)
+const navRef = ref(null)
+const navSlider = ref({ top: 0, height: 0, visible: false })
+let navResizeObserver = null
+
+async function syncNavSlider() {
+    await nextTick()
+    const navEl = navRef.value
+    if (!navEl) {
+        navSlider.value = { top: 0, height: 0, visible: false }
+        return
+    }
+    const leaf = navEl.querySelector('.ns-nav-item.is-active:not(.ns-nav-branch)')
+    const target = leaf || navEl.querySelector('.ns-nav-item.is-active')
+    if (!target) {
+        navSlider.value = { top: 0, height: 0, visible: false }
+        return
+    }
+    const navRect = navEl.getBoundingClientRect()
+    const targetRect = target.getBoundingClientRect()
+    const pad = 7
+    const top = Math.max(0, targetRect.top - navRect.top + navEl.scrollTop + pad)
+    const height = Math.max(16, targetRect.height - pad * 2)
+    navSlider.value = { top, height, visible: true }
+}
+
+const navSliderStyle = computed(() => ({
+    transform: `translateY(${navSlider.value.top}px)`,
+    height: `${navSlider.value.height}px`,
+    opacity: navSlider.value.visible ? 1 : 0
+}))
+
+watch(
+    [() => route.path, () => props.collapsed, () => props.mobileOpen, () => props.expandedGroups],
+    () => { void syncNavSlider() },
+    { deep: true }
+)
+
+onMounted(() => {
+    void syncNavSlider()
+    if (typeof document !== 'undefined' && document.fonts?.ready) {
+        document.fonts.ready.then(() => { void syncNavSlider() }).catch(() => {})
+    }
+    if (typeof ResizeObserver !== 'undefined' && navRef.value) {
+        navResizeObserver = new ResizeObserver(() => { void syncNavSlider() })
+        navResizeObserver.observe(navRef.value)
+    }
+})
+
+onBeforeUnmount(() => {
+    navResizeObserver?.disconnect()
+})
 
 function toggleGroup(id) {
     if (props.collapsed && !props.mobileOpen) {
@@ -52,12 +103,13 @@ function toggleGroup(id) {
                 class="ns-brand-logo"
                 :src="collapsed && !mobileOpen ? collapsedLogoSrc : brandLogoSrc"
                 alt="Natuna Sakti"
-                width="768"
-                height="256"
+                width="900"
+                height="372"
             />
         </div>
 
-        <nav class="ns-nav" aria-label="Navigasi utama">
+        <nav ref="navRef" class="ns-nav" aria-label="Navigasi utama">
+            <span class="ns-nav-slider" :style="navSliderStyle" aria-hidden="true" />
             <template v-for="(item, idx) in items" :key="item.id">
                 <div
                     v-if="(!collapsed || mobileOpen) && item.disabled && (idx === 0 || !items[idx - 1]?.disabled)"
@@ -84,7 +136,8 @@ function toggleGroup(id) {
                 :title="`Versi ${CURRENT_VERSION} · Klik untuk lihat catatan rilis`"
                 @click="showReleaseNotes = true"
             >
-                {{ CURRENT_VERSION }}
+                <span class="ns-ver-dot" aria-hidden="true" />
+                <span>{{ CURRENT_VERSION }}</span>
             </button>
             <button
                 type="button"
@@ -107,6 +160,19 @@ function toggleGroup(id) {
 </template>
 
 <style scoped>
+.ns-nav-slider {
+    position: absolute;
+    left: 2px;
+    top: 0;
+    width: 3px;
+    border-radius: 3px;
+    background: #38BDF8;
+    box-shadow: 0 0 10px rgba(56, 189, 248, 0.72);
+    pointer-events: none;
+    z-index: 4;
+    transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), height 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease;
+}
+
 .ns-nav-section-title {
     margin: 12px 10px 4px;
     padding-top: 10px;
@@ -129,23 +195,37 @@ function toggleGroup(id) {
 }
 
 .ns-app-version {
-    color: #9CB2D1;
-    background: transparent;
-    border: 1px solid transparent;
-    border-radius: 6px;
-    font-family: var(--font-mono, monospace);
-    font-size: 0.78rem;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 32px;
+    min-height: 0;
+    color: #CBD8EB;
+    background: rgba(56, 189, 248, 0.08);
+    border: 1px solid rgba(148, 197, 255, 0.22);
+    border-radius: 8px;
+    font-family: var(--font-mono);
+    font-size: 0.76rem;
     font-weight: 600;
     font-variant-numeric: tabular-nums;
-    padding: 4px 8px;
+    padding: 0 9px;
     cursor: pointer;
     transition: border-color 150ms ease, color 150ms ease, background 150ms ease;
 }
 
+.ns-ver-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: #38BDF8;
+    box-shadow: 0 0 6px rgba(56, 189, 248, 0.65);
+    flex-shrink: 0;
+}
+
 .ns-app-version:hover {
     color: #FFFFFF;
-    border-color: rgba(56, 189, 248, 0.45);
-    background: rgba(56, 189, 248, 0.14);
+    border-color: #38BDF8;
+    background: rgba(56, 189, 248, 0.18);
 }
 
 .is-collapsed:not(.is-mobile-open) .ns-sidebar-footer {
@@ -155,8 +235,19 @@ function toggleGroup(id) {
 }
 
 .is-collapsed:not(.is-mobile-open) .ns-app-version {
-    padding: 4px 6px;
+    width: 48px;
+    height: 28px;
+    min-height: 0;
+    padding: 0;
+    justify-content: center;
+    font-size: 0.68rem;
+    letter-spacing: -0.02em;
+    border-radius: 6px;
     text-align: center;
+}
+
+.is-collapsed:not(.is-mobile-open) .ns-ver-dot {
+    display: none;
 }
 
 .ns-collapse-btn {
@@ -164,8 +255,9 @@ function toggleGroup(id) {
     align-items: center;
     justify-content: center;
     gap: 6px;
-    min-height: 34px;
-    padding: 4px 10px;
+    height: 34px;
+    min-height: 0;
+    padding: 0 10px;
     border: 1px solid rgba(148, 197, 255, 0.22);
     border-radius: 6px;
     background: rgba(56, 189, 248, 0.08);
@@ -184,18 +276,20 @@ function toggleGroup(id) {
 }
 
 .is-collapsed:not(.is-mobile-open) .ns-collapse-btn {
-    width: 38px;
+    width: 48px;
+    height: 34px;
+    min-height: 0;
     padding: 0;
 }
 
 .ns-brand-logo {
-    width: 182px;
+    width: 204px;
     height: auto;
-    max-height: 52px;
-    flex: 0 1 182px;
+    max-height: 84px;
+    flex: 0 1 204px;
     object-fit: contain;
     object-position: left center;
-    filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.25));
+    filter: drop-shadow(0 4px 12px rgba(0, 0, 0, 0.34));
 }
 
 .is-collapsed:not(.is-mobile-open) .ns-brand {
@@ -204,9 +298,9 @@ function toggleGroup(id) {
 }
 
 .is-collapsed:not(.is-mobile-open) .ns-brand-logo {
-    width: 36px;
-    height: 36px;
-    flex: 0 0 36px;
+    width: 42px;
+    height: 42px;
+    flex: 0 0 42px;
     object-fit: contain;
     object-position: center;
 }
@@ -256,8 +350,9 @@ function toggleGroup(id) {
     }
 
     .ns-sidebar.is-mobile-open .ns-brand-logo {
-        width: 186px;
+        width: 204px;
         height: auto;
+        max-height: 84px;
         object-fit: contain;
     }
 }

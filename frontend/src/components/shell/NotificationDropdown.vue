@@ -1,5 +1,6 @@
 <script setup>
-import { ref, computed } from 'vue'
+import { ref, onMounted, onBeforeUnmount } from 'vue'
+import { useRouter } from 'vue-router'
 import Icon from '../Icon.vue'
 
 const props = defineProps({
@@ -8,11 +9,28 @@ const props = defineProps({
 
 const emit = defineEmits(['close', 'clear'])
 
+const router = useRouter()
 const open = ref(false)
 
-function toggle() {
-    open.value = !open.value
+function openItem(item) {
+    open.value = false
+    emit('close')
+    if (item?.id) {
+        router.push({ name: 'Data', query: { perkara: item.id } })
+    } else if (item?.nomor_perkara) {
+        router.push({ name: 'Data', query: { q: item.nomor_perkara } })
+    }
 }
+
+function onKeydown(e) {
+    if (e.key === 'Escape' && open.value) {
+        open.value = false
+        emit('close')
+    }
+}
+
+onMounted(() => window.addEventListener('keydown', onKeydown))
+onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
 function getTimeAgo(isoDate) {
     if (!isoDate) return ''
@@ -42,48 +60,52 @@ function getTimeAgo(isoDate) {
             <span v-if="items.length" class="ns-badge">{{ items.length > 99 ? '99+' : items.length }}</span>
         </button>
 
-        <div v-if="open" class="ns-dropdown">
-            <div class="ns-dropdown-header">
-                <span class="ns-dropdown-title">Perkara Baru</span>
-                <button
-                    v-if="items.length"
-                    class="ns-clear-btn"
-                    type="button"
-                    @click="emit('clear')"
-                >
-                    Hapus semua
-                </button>
-            </div>
+        <Transition name="ns-pop">
+            <div v-if="open" class="ns-dropdown">
+                <div class="ns-dropdown-header">
+                    <span class="ns-dropdown-title">Perkara Baru</span>
+                    <button
+                        v-if="items.length"
+                        class="ns-clear-btn"
+                        type="button"
+                        @click="emit('clear')"
+                    >
+                        Hapus semua
+                    </button>
+                </div>
 
-            <div v-if="!items.length" class="ns-empty">
-                <Icon name="inbox" :size="24" />
-                <span>Tidak ada notifikasi</span>
-            </div>
+                <div v-if="!items.length" class="ns-empty">
+                    <Icon name="inbox" :size="24" />
+                    <span>Tidak ada notifikasi</span>
+                </div>
 
-            <div v-else class="ns-list">
-                <div
-                    v-for="item in items"
-                    :key="item.nomor_perkara"
-                    class="ns-item"
-                >
-                    <div class="ns-item-icon">
-                        <Icon name="document" :size="14" />
-                    </div>
-                    <div class="ns-item-content">
-                        <div class="ns-item-title">{{ item.nomor_perkara }}</div>
-                        <div class="ns-item-meta">
-                            <span>{{ item.jenis_perkara }}</span>
-                            <span v-if="item.para_pihak" class="ns-item-pihak">
-                                &middot; {{ item.para_pihak.slice(0, 30) }}{{ item.para_pihak.length > 30 ? '…' : '' }}
-                            </span>
+                <div v-else class="ns-list">
+                    <button
+                        v-for="item in items"
+                        :key="item.nomor_perkara"
+                        type="button"
+                        class="ns-item"
+                        @click="openItem(item)"
+                    >
+                        <div class="ns-item-icon">
+                            <Icon name="document" :size="14" />
                         </div>
-                    </div>
-                    <div class="ns-item-time">
-                        {{ getTimeAgo(item.created_at) }}
-                    </div>
+                        <div class="ns-item-content">
+                            <div class="ns-item-title">{{ item.nomor_perkara }}</div>
+                            <div class="ns-item-meta">
+                                <span>{{ item.jenis_perkara }}</span>
+                                <span v-if="item.para_pihak" class="ns-item-pihak">
+                                    &middot; {{ item.para_pihak.slice(0, 30) }}{{ item.para_pihak.length > 30 ? '…' : '' }}
+                                </span>
+                            </div>
+                        </div>
+                        <div class="ns-item-time">
+                            {{ getTimeAgo(item.created_at) }}
+                        </div>
+                    </button>
                 </div>
             </div>
-        </div>
+        </Transition>
 
         <div v-if="open" class="ns-backdrop" @click="open = false" />
     </div>
@@ -103,7 +125,7 @@ function getTimeAgo(isoDate) {
     height: 36px;
     padding: 0;
     border: 1px solid var(--control-border, var(--border));
-    border-radius: 6px;
+    border-radius: 8px;
     background: var(--control-bg, var(--surface));
     box-shadow: var(--control-shadow, none);
     color: var(--text-2);
@@ -135,12 +157,12 @@ function getTimeAgo(isoDate) {
 }
 
 [data-mode="dark"] .ns-badge {
-    border-color: var(--bg-dark, #1a1d23);
+    border-color: var(--bg, #070E1A);
 }
 
 [data-mode="dark"] .ns-dropdown {
-    background: var(--bg-dark, #1a1d23);
-    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
+    background: var(--bg-2, #0E192D);
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.5);
 }
 
 .ns-dropdown {
@@ -152,8 +174,8 @@ function getTimeAgo(isoDate) {
     background: var(--bg-2, #fff);
     border: 1px solid var(--border);
     border-top: 2px solid var(--p3-cyan, var(--accent));
-    border-radius: 10px;
-    box-shadow: 0 12px 32px rgba(2, 12, 32, 0.22);
+    border-radius: 12px;
+    box-shadow: 0 14px 36px rgba(2, 12, 32, 0.24);
     z-index: var(--z-dropdown, 1200);
     overflow: hidden;
 }
@@ -174,6 +196,7 @@ function getTimeAgo(isoDate) {
 
 .ns-clear-btn {
     padding: 4px 8px;
+    min-height: 0;
     border: none;
     background: transparent;
     color: var(--accent);
@@ -209,8 +232,14 @@ function getTimeAgo(isoDate) {
     display: flex;
     align-items: flex-start;
     gap: 10px;
+    width: 100%;
+    min-height: 0;
     padding: 12px 16px;
+    border: 0;
     border-bottom: 1px solid var(--border-soft);
+    background: transparent;
+    text-align: left;
+    font: inherit;
     cursor: pointer;
     transition: background-color 100ms ease;
 }

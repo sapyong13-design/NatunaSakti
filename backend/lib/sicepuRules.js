@@ -57,7 +57,7 @@ const RULE_META = [
         label: 'Sifat Sidang (Terbuka / Tertutup)',
         shortLabel: 'Sifat Sidang',
         defaultRole: 'panitera',
-        description: 'Pemeriksaan perkara anak/perceraian/kesusilaan wajib Tertutup, perkara umum wajib Terbuka, dan sidang terakhir/putusan akhir wajib Terbuka untuk Umum.'
+        description: 'Pemeriksaan perkara anak/perceraian/kesusilaan/kekerasan seksual wajib Tertutup, perkara KDRT non-seksual mengikuti ketetapan Majelis (Terbuka/Tertutup), perkara umum wajib Terbuka, dan sidang terakhir/putusan akhir wajib Terbuka untuk Umum.'
     },
     {
         id: 'anonymization',
@@ -331,18 +331,28 @@ function classifyCaseConfidentiality(row = {}) {
     const jenis = String(row.jenis_perkara_nama || '').trim();
     const alurId = Number(row.alur_perkara_id);
     const flag = String(row.pihak_dipublikasikan || '').trim().toUpperCase();
+    const combinedCaseText = [jenis, row.klasifikasi_perkara, row.keterangan_sidang, row.agenda]
+        .filter(Boolean)
+        .join(' ');
+    const hasSexualOrChildElement = /(?:kekerasan\s+seksual|\btpks\b|kesusilaan|asusila|pencabulan|pemerkosaan|pornografi|perlindungan\s+anak|\bpidana\s+anak\b)/i.test(combinedCaseText);
 
     let reason = null;
+    let allowsFlexibleExamination = false;
     if (alurId === 118 || /-Anak\//i.test(nomor)) {
         reason = 'Perkara Anak (SPPA)';
     } else if (/perlindungan\s+anak|\banak\s+berhadapan|\banak\s+sebagai|\bkekerasan\s+terhadap\s+anak|\bpidana\s+anak\b/i.test(jenis)) {
         reason = 'Perlindungan Anak';
     } else if (/perceraian|\bcerai\b/i.test(jenis)) {
         reason = 'Perceraian';
-    } else if (/pornografi|kesusilaan|asusila|pencabulan|pemerkosaan|kekerasan\s+seksual/i.test(jenis)) {
+    } else if (/pornografi|kesusilaan|asusila|pencabulan|pemerkosaan|kekerasan\s+seksual|\btpks\b/i.test(jenis)) {
         reason = 'Kesusilaan / Pornografi';
     } else if (/kekerasan\s+dalam\s+rumah\s+tangga|\bkdrt\b/i.test(jenis)) {
-        reason = 'KDRT';
+        if (hasSexualOrChildElement) {
+            reason = 'KDRT (Unsur Kekerasan Seksual / Anak)';
+        } else {
+            reason = 'KDRT';
+            allowsFlexibleExamination = true;
+        }
     } else if (/perdagangan\s+orang|\btppo\b/i.test(jenis)) {
         reason = 'TPPO';
     }
@@ -350,13 +360,14 @@ function classifyCaseConfidentiality(row = {}) {
     const isMandatoryConfidential = Boolean(reason);
     const isMarkedHidden = flag === 'T';
     const requiresAnonymization = isMandatoryConfidential || isMarkedHidden;
-    const requiresClosedExamination = isMandatoryConfidential || isMarkedHidden;
+    const requiresClosedExamination = allowsFlexibleExamination ? false : (isMandatoryConfidential || isMarkedHidden);
 
     return {
         isMandatoryConfidential,
         isMarkedHidden,
         requiresAnonymization,
         requiresClosedExamination,
+        allowsFlexibleExamination,
         reason: reason || (isMarkedHidden ? 'Ditandai Tidak Dipublikasikan (T)' : null)
     };
 }
@@ -418,11 +429,15 @@ function evaluateHearingVisibility(row = {}, { agendaAnalysis = null, isFinalVer
     });
 
     const isPutusanSela = Boolean(agendaAnalysis?.flags?.isPutusanSela && !isFinalVerdict);
-    const expected = isFinalVerdict || isPutusanSela
+    const expected = isFinalVerdict
         ? 'open'
-        : conf.requiresClosedExamination
-            ? 'closed'
-            : 'open';
+        : isPutusanSela
+            ? (conf.allowsFlexibleExamination ? 'either' : 'open')
+            : conf.allowsFlexibleExamination
+                ? 'either'
+                : conf.requiresClosedExamination
+                    ? 'closed'
+                    : 'open';
 
     if (actual === 'unknown') {
         return {
@@ -500,6 +515,18 @@ function evaluateHearingVisibility(row = {}, { agendaAnalysis = null, isFinalVer
                 message: 'Sifat sidang pada putusan sela belum diisi di SIPP.'
             };
         }
+        if (conf.allowsFlexibleExamination) {
+            return {
+                ok: true,
+                skipped: false,
+                actual,
+                source,
+                expected: 'either',
+                confidentiality: conf,
+                completedLabel: 'Sidang Tertutup (Putusan Sela · KDRT)',
+                completedDetail: 'Sifat sidang KDRT tercatat Tertutup untuk Umum.'
+            };
+        }
         if (!conf.requiresClosedExamination) {
             return {
                 ok: false,
@@ -522,6 +549,44 @@ function evaluateHearingVisibility(row = {}, { agendaAnalysis = null, isFinalVer
             confidentiality: conf,
             completedLabel: 'Sidang Tertutup (Sesuai)',
             completedDetail: 'Sifat sidang tercatat Tertutup untuk Umum.'
+        };
+    }
+
+    if (conf.allowsFlexibleExamination) {
+        if (actual === 'missing') {
+            return {
+                ok: false,
+                skipped: false,
+                severity: 'warning',
+                dueLabel: 'Sifat kosong',
+                actual,
+                source,
+                expected: 'either',
+                confidentiality: conf,
+                message: 'Sifat sidang belum diisi di SIPP — perkara KDRT diisi Terbuka atau Tertutup sesuai penetapan Majelis Hakim.'
+            };
+        }
+        if (actual === 'closed') {
+            return {
+                ok: true,
+                skipped: false,
+                actual,
+                source,
+                expected: 'either',
+                confidentiality: conf,
+                completedLabel: 'Sidang Tertutup (KDRT)',
+                completedDetail: 'Sifat sidang pemeriksaan KDRT tercatat Tertutup untuk Umum (sesuai penetapan Majelis / unsur kekerasan seksual).'
+            };
+        }
+        return {
+            ok: true,
+            skipped: false,
+            actual,
+            source,
+            expected: 'either',
+            confidentiality: conf,
+            completedLabel: 'Sidang Terbuka (KDRT)',
+            completedDetail: 'Sifat sidang pemeriksaan KDRT tercatat Terbuka untuk Umum (sesuai penetapan Majelis tanpa unsur kekerasan seksual).'
         };
     }
 
@@ -845,7 +910,9 @@ function evaluateHearing(hearing, enabledRules = DEFAULT_RULES, context = {}) {
         isCivil,
         alurPerkaraId: hearing.alur_perkara_id,
         ditunda: hearing.ditunda,
-        requiresAnonymization
+        requiresAnonymization,
+        requiresClosedExamination: confidentialityInfo.requiresClosedExamination,
+        allowsFlexibleExamination: confidentialityInfo.allowsFlexibleExamination
     });
     const upcoming = isUpcomingHearing(hearing, context);
     const findings = [];

@@ -276,7 +276,7 @@ function fmtDisplay(iso) {
 /* Day-of-week header - readable */
 .ns-cal-dow {
     text-align: center;
-    font-family: 'IBM Plex Sans', sans-serif;
+    font-family: var(--font-sans);
     font-size: 11px;
     font-weight: 600;
     color: var(--text);

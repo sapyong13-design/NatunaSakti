@@ -87,7 +87,7 @@ const AUDIT_RULE_META = [
     { id: 'court_calendar_bulan_ini', categoryId: 'B_sidang', label: 'E-Doc Court Calendar', role: 'panitera', description: 'Rencana persidangan (non-praperadilan) wajib disertai e-doc Court Calendar.' },
     { id: 'penahanan_kritis', categoryId: 'B_sidang', label: 'Masa Penahanan Mendekati Habis', role: 'panitera', description: 'Penahanan PN aktif tanpa tanggal selesai, kadaluarsa, atau tersisa <= 10 hari.' },
     { id: 'mediasi_diversi', categoryId: 'B_sidang', label: 'Laporan Mediasi & Diversi', role: 'panitera', description: 'Perkara mediasi perdata / diversi yang belum memiliki tanggal laporan mediator/hakim.' },
-    { id: 'sifat_sidang_bulan_ini', categoryId: 'B_sidang', label: 'Sifat Sidang Terbuka / Tertutup', role: 'panitera', description: 'Pemeriksaan perkara anak/perceraian/kesusilaan/KDRT wajib Tertutup, perkara umum wajib Terbuka, dan pembacaan putusan wajib Terbuka untuk Umum.' },
+    { id: 'sifat_sidang_bulan_ini', categoryId: 'B_sidang', label: 'Sifat Sidang Terbuka / Tertutup', role: 'panitera', description: 'Pemeriksaan perkara anak/perceraian/kesusilaan/kekerasan seksual wajib Tertutup, perkara KDRT non-seksual boleh Terbuka atau Tertutup (sesuai Majelis), perkara umum wajib Terbuka, dan pembacaan putusan wajib Terbuka untuk Umum.' },
 
     // C
     { id: 'minutasi_tenggat', categoryId: 'C_putusan', label: 'Ketepatan Minutasi (7/14 Hari)', role: 'panitera', description: 'Batas minutasi 7 hari (pidana) / 14 hari (perdata) sejak putus.' },
@@ -597,13 +597,16 @@ function evaluateComprehensiveAudit(rawAudit, enabledRules = DEFAULT_AUDIT_RULES
             }
         }
 
+        const conf = classifyCaseConfidentiality(row);
         const agendaInfo = classifyAgenda(row.agenda, {
             urutan: row.urutan,
             isCriminal: isCriminalCase(row.nomor_perkara, row.alur_perkara_id),
             isCivil: isCivilCase(row.nomor_perkara),
             alurPerkaraId: row.alur_perkara_id,
             ditunda: row.ditunda,
-            requiresAnonymization: classifyCaseConfidentiality(row).requiresAnonymization
+            requiresAnonymization: conf.requiresAnonymization,
+            requiresClosedExamination: conf.requiresClosedExamination,
+            allowsFlexibleExamination: conf.allowsFlexibleExamination
         });
         const isFinalVerdict = Boolean(
             (row.putusan_tanggal && row.putusan_tanggal === row.tanggal_sidang) ||

@@ -1,6 +1,7 @@
 <script setup>
 import { ref, computed, onUnmounted } from 'vue'
 import { formatDateIndoShort } from '../../lib/date'
+import { useCopyText } from '../../composables/useCopyText'
 import StatusBadge from './StatusBadge.vue'
 import ContextualActionMenu from './ContextualActionMenu.vue'
 import JadwalQuickPreview from './JadwalQuickPreview.vue'
@@ -10,12 +11,19 @@ const props = defineProps({
     rows: { type: Array, required: true },
     startIndex: { type: Number, default: 0 },
     upcomingPerkaraNumbers: { type: Array, default: () => [] },
+    selectedId: { type: [Number, String], default: null },
     density: { type: String, default: 'default' },
     sortBy: { type: String, default: 'register' },
     sortDir: { type: String, default: 'desc' }
 })
 
+function isSelectedRow(row) {
+    if (props.selectedId == null || !row) return false
+    return row.id === props.selectedId || row.nomor_perkara === props.selectedId
+}
+
 const emit = defineEmits(['rowClick', 'menuAction', 'sort'])
+const { copiedKey, copyText } = useCopyText()
 // Context menu state
 const contextMenu = ref({
     show: false,
@@ -137,7 +145,6 @@ function ariaSort(column) {
     <section class="ns-register" :class="`is-density-${density}`" aria-label="Register perkara">
         <div class="ns-register-heading">
             <div><strong>Register perkara</strong><span class="ns-register-pill">{{ rows.length }} perkara</span></div>
-            <span class="ns-register-help">Pilih nomor untuk detail perkara</span>
         </div>
         <div class="ns-table-scroll" tabindex="0" role="region" aria-label="Tabel perkara, dapat digulir">
             <table class="ns-data-table">
@@ -160,6 +167,7 @@ function ariaSort(column) {
                             class="ns-data-row"
                             :class="{
                                 'is-expanded': expandedNumber === row.nomor_perkara,
+                                'is-selected': isSelectedRow(row),
                                 'is-overdue-row': isOverdue(row),
                                 'is-today-row': !isOverdue(row) && isTodayIso(row.next_sidang_tanggal) && row.sipp_status !== 'Minutasi',
                                 'is-done-row': String(row.sipp_status || '').toLowerCase() === 'minutasi'
@@ -169,7 +177,20 @@ function ariaSort(column) {
                         >
                             <td class="ns-row-number">{{ idx + 1 + startIndex }}</td>
                             <td class="cell-number">
-                                <button class="ns-number" type="button" @click="emit('rowClick', row)" @mouseenter="handleMouseEnter($event, row)" @mouseleave="handleMouseLeave">{{ row.nomor_perkara }}</button>
+                                <div class="ns-number-head">
+                                    <button class="ns-number" type="button" @click="emit('rowClick', row)" @mouseenter="handleMouseEnter($event, row)" @mouseleave="handleMouseLeave">{{ row.nomor_perkara }}</button>
+                                    <button
+                                        v-if="row.nomor_perkara"
+                                        type="button"
+                                        class="ns-copy-btn"
+                                        :class="{ 'is-copied': copiedKey === `tbl-${row.id || row.nomor_perkara}` }"
+                                        :title="`Salin ${row.nomor_perkara}`"
+                                        :aria-label="`Salin nomor perkara ${row.nomor_perkara}`"
+                                        @click.stop="copyText(row.nomor_perkara, `tbl-${row.id || row.nomor_perkara}`)"
+                                    >
+                                        <Icon :name="copiedKey === `tbl-${row.id || row.nomor_perkara}` ? 'check' : 'copy'" :size="12" />
+                                    </button>
+                                </div>
                                 <span class="ns-case-type" :class="`type-${row.jenis_perkara?.toLowerCase()}`">{{ row.jenis_perkara }}</span>
                             </td>
                             <td class="cell-party">
@@ -220,7 +241,7 @@ function ariaSort(column) {
                 </tbody>
             </table>
         </div>
-        <div class="ns-register-footer"><span>Nama sesuai DB SIPP lokal · Garis kiri merah menandakan aktif &gt;150 hari, kuning sidang hari ini</span><span>Anon.: status publikasi pihak · — belum diisi</span></div>
+        <div class="ns-register-footer"><span>Merah: aktif &gt;150 hari · Kuning: sidang hari ini · — : belum diisi</span></div>
         <ContextualActionMenu :show="contextMenu.show" :x="contextMenu.x" :y="contextMenu.y" :row="contextMenu.row" @close="contextMenu.show = false" @action="handleMenuAction"/>
         <JadwalQuickPreview :show="jadwalPreview.show" :x="jadwalPreview.x" :y="jadwalPreview.y" :row="jadwalPreview.row" @close="jadwalPreview.show = false"/>
     </section>
@@ -232,11 +253,12 @@ function ariaSort(column) {
 .ns-register-heading strong { font-size: 1rem; color: var(--text); font-weight: 700; }
 .ns-register-heading div { display: flex; align-items: center; gap: 10px; }
 .ns-register-pill { display: inline-flex; align-items: center; padding: 2px 9px; border-radius: 999px; font-size: 0.76rem; font-weight: 700; background: var(--accent-soft); color: var(--p3-text-accent, var(--accent)); font-variant-numeric: tabular-nums; }
-.ns-register-heading span, .ns-register-footer { font-size: 0.8rem; color: var(--text-2); }
+.ns-register-heading span, .ns-register-footer { font-size: 0.8125rem; color: var(--text-2); }
 .ns-table-scroll { overflow: auto; max-height: min(640px, 72vh); scrollbar-gutter: stable; scrollbar-color: var(--border) transparent; }
-.ns-data-table { width: 100%; min-width: 1020px; table-layout: fixed; border-spacing: 0; border-collapse: separate; font-size: 0.92rem; line-height: 1.45; color: var(--text); }
-.col-no { width: 46px; }.col-number { width: 222px; }.col-party { width: auto; }.col-kind { width: 154px; }.col-date { width: 110px; }.col-status { width: 146px; }.col-days { width: 68px; }.col-anon { width: 98px; }
-.ns-data-table th { position: sticky; top: 0; z-index: 2; text-align: left; background: var(--bg-2); color: var(--text-2); font-size: 0.73rem; letter-spacing: 0.05em; text-transform: uppercase; font-weight: 700; padding: 11px 14px; border-bottom: 1.5px solid var(--border); white-space: nowrap; }
+.ns-data-table { width: 100%; min-width: 1020px; table-layout: fixed; border-spacing: 0; border-collapse: separate; font-size: 0.92rem; line-height: 1.45; color: var(--text); font-variant-numeric: tabular-nums; }
+.col-no { width: 46px; }.col-number { width: 236px; }.col-party { width: auto; }.col-kind { width: 154px; }.col-date { width: 110px; }.col-status { width: 146px; }.col-days { width: 68px; }.col-anon { width: 98px; }
+.ns-data-table th { position: sticky; top: 0; z-index: 3; text-align: left; background: color-mix(in srgb, var(--bg-2) 92%, var(--surface-2)); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); color: var(--text-2); font-size: 0.78rem; letter-spacing: 0.045em; text-transform: uppercase; font-weight: 700; padding: 11px 14px; box-shadow: inset 0 -1.5px 0 var(--border), 0 4px 12px -6px rgba(12, 27, 51, 0.14); white-space: nowrap; }
+[data-mode="light"] .ns-data-table th { background: rgba(242, 246, 252, 0.94); }
 .ns-data-table td { padding: 12px 14px; border-bottom: 1px solid var(--border-soft, var(--border)); vertical-align: middle; }
 .ns-data-table tbody tr:last-child td { border-bottom: 0; }
 .ns-sort-btn { display: inline-flex; align-items: center; gap: 4px; border: 0; padding: 0; background: none; color: inherit; font: inherit; text-transform: inherit; letter-spacing: inherit; cursor: pointer; }
@@ -254,8 +276,16 @@ function ariaSort(column) {
 .ns-data-row:hover { background: var(--row-hover, var(--p3-cobalt-soft, var(--surface-2))); box-shadow: inset 4px 0 0 var(--p3-cyan, var(--accent)); }
 .ns-data-row:hover .ns-number { transform: translateX(2px); }
 .ns-data-row.is-expanded { background: var(--accentSoft); box-shadow: inset 4px 0 0 var(--p3-cyan, var(--accent)); }
+.ns-data-row.is-selected { background: var(--p3-cobalt-soft, var(--accent-soft)); box-shadow: inset 4px 0 0 var(--p3-cyan, var(--accent)); }
+.ns-data-row.is-selected .ns-number { color: var(--p3-text-accent, var(--accent)); }
 .ns-row-number { color: var(--text-3); font-size: 0.8rem; font-variant-numeric: tabular-nums; }
-.ns-number { display: block; border: 0; padding: 0; background: none; color: var(--text); font-family: var(--font-mono, "JetBrains Mono", monospace); font-size: 0.86rem; font-weight: 600; text-align: left; cursor: pointer; white-space: nowrap; text-underline-offset: 3px; transition: transform 150ms var(--p3-ease, ease), color 150ms var(--p3-ease, ease); }
+.ns-number-head { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; }
+.ns-number { display: block; border: 0; padding: 0; background: none; color: var(--text); font-family: var(--font-mono); font-size: 0.85rem; font-weight: 600; letter-spacing: -0.01em; text-align: left; cursor: pointer; white-space: nowrap; text-underline-offset: 3px; transition: transform 150ms var(--p3-ease, ease), color 150ms var(--p3-ease, ease); }
+.ns-copy-btn { display: inline-grid; place-items: center; width: 24px; height: 24px; min-height: 0; padding: 0; border-radius: 5px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text-2); cursor: pointer; flex-shrink: 0; opacity: 0; transition: opacity 140ms var(--p3-ease, ease), border-color 140ms var(--p3-ease, ease), color 140ms var(--p3-ease, ease), background 140ms var(--p3-ease, ease), transform 140ms var(--p3-ease, ease); }
+.ns-data-row:hover .ns-copy-btn, .ns-copy-btn:focus-visible, .ns-copy-btn.is-copied { opacity: 1; }
+.ns-copy-btn:hover { border-color: var(--p3-cyan, var(--accent)); color: var(--accent); background: var(--p3-cobalt-soft, var(--accent-soft)); }
+.ns-copy-btn.is-copied { border-color: var(--success); color: var(--success); background: var(--success-soft); }
+.ns-copy-btn:active { transform: scale(0.92); }
 .ns-number:hover { text-decoration: underline; color: var(--p3-text-accent, var(--accent)); }
 .ns-anon-pill { display: inline-flex; align-items: center; justify-content: center; padding: 2px 8px; border-radius: 6px; font-size: 0.72rem; font-weight: 700; white-space: nowrap; letter-spacing: 0.01em; }
 .ns-anon-pill.is-masked { background: var(--info-soft); color: var(--p3-text-accent, var(--accent)); border: 1px solid color-mix(in srgb, var(--p3-cyan, var(--accent)) 35%, transparent); }

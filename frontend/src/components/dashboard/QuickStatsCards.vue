@@ -324,7 +324,7 @@ const cardData = [
     font-size: 22px;
     font-weight: 700;
     color: var(--stat-color);
-    font-family: "JetBrains Mono", monospace;
+    font-family: var(--font-mono);
     line-height: 1;
     font-variant-numeric: tabular-nums;
     transition: font-size 0.3s ease;

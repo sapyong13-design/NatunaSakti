@@ -1,12 +1,14 @@
 <script setup>
 import { computed, ref } from 'vue'
+import Icon from '../Icon.vue'
 import AnimatedNumber from './AnimatedNumber.vue'
+import { useCopyText } from '../../composables/useCopyText'
 import {
     docTagClass,
     extOf,
     fileBaseName,
-    formatIsoDay,
-    shortenFindingMessage
+    formatFindingForTag,
+    formatIsoDay
 } from '../../lib/sicepuFormat'
 
 const props = defineProps({
@@ -20,7 +22,7 @@ const props = defineProps({
     checking: { type: Boolean, default: false }
 })
 
-const emit = defineEmits(['switch-date', 'check-now', 'open-case', 'open-audit'])
+const emit = defineEmits(['switch-date', 'check-now', 'open-case', 'open-audit', 'edit-contact'])
 
 const prevWorkdayFindings = computed(() => Number(props.overview?.datesSummary?.prevWorkday?.caseWithFindings ?? 0))
 const auditCasesCount = computed(() => Number(props.auditSummary?.totalCases ?? 0))
@@ -30,6 +32,8 @@ const statusFilter = ref('all')
 const ruleFilter = ref('all')
 const searchQuery = ref('')
 const expandedRows = ref(new Set())
+const showErrorDetail = ref(false)
+const { copiedKey, copyText } = useCopyText()
 
 const ruleLabels = computed(() =>
     Object.fromEntries((props.ruleMeta || []).map(r => [r.id, r.shortLabel || r.label]))
@@ -135,29 +139,33 @@ const tableAnimKey = computed(() => `${props.selectedDate}-${statusFilter.value}
         </div>
 
         <div class="sc-kpi-grid">
-            <div class="sc-kpi">
+            <div class="sc-kpi is-tone-accent">
                 <span class="sc-kpi-label">Sidang {{ formatIsoDay(selectedDate) }}</span>
                 <strong class="sc-kpi-value"><AnimatedNumber :value="summary.hearingCount" /></strong>
-                <span class="sc-kpi-sub">{{ summary.upcomingCount }} menunggu jam sidang</span>
+                <span class="sc-kpi-sub">
+                    {{ summary.upcomingCount > 0 ? `${summary.upcomingCount} menunggu jam sidang` : `${summary.activeHearingCount} sidang telah selesai` }}
+                </span>
             </div>
-            <div class="sc-kpi">
+            <div class="sc-kpi is-tone-success">
                 <span class="sc-kpi-label">Entri Lengkap</span>
                 <strong class="sc-kpi-value is-success"><AnimatedNumber :value="summary.cleanCount" /></strong>
                 <span class="sc-kpi-sub">Dari {{ summary.activeHearingCount }} sidang selesai</span>
             </div>
-            <div class="sc-kpi">
+            <div class="sc-kpi" :class="{ 'is-tone-danger': summary.caseWithFindings > 0 }">
                 <span class="sc-kpi-label">Perkara Ada Temuan</span>
                 <strong class="sc-kpi-value" :class="{ 'is-danger': summary.caseWithFindings > 0 }">
                     <AnimatedNumber :value="summary.caseWithFindings" />
                 </strong>
                 <span class="sc-kpi-sub">Target pengingat WA</span>
             </div>
-            <div class="sc-kpi">
+            <div class="sc-kpi" :class="{ 'is-tone-warn': summary.findingCount > 0 }">
                 <span class="sc-kpi-label">Total Poin Temuan</span>
                 <strong class="sc-kpi-value" :class="{ 'is-warn': summary.findingCount > 0 }">
                     <AnimatedNumber :value="summary.findingCount" />
                 </strong>
-                <span class="sc-kpi-sub">Sinkron otomatis tiap 10 menit</span>
+                <span class="sc-kpi-sub">
+                    {{ summary.caseWithFindings > 0 ? `Dari ${summary.caseWithFindings} perkara bermasalah` : 'Semua sidang telah lengkap' }}
+                </span>
             </div>
         </div>
 
@@ -169,8 +177,28 @@ const tableAnimKey = computed(() => `${props.selectedDate}-${statusFilter.value}
             <span class="sc-p3-stamp is-clear is-sm">TUNTAS · 0 TEMUAN</span>
         </div>
 
-        <div v-if="snapshot?.error" class="sc-alert is-danger">
-            Gagal membaca SIPP pada pemeriksaan terakhir: {{ snapshot.error }}
+        <div v-if="snapshot?.error" class="sc-alert is-danger sc-alert-split" role="alert">
+            <div class="sc-alert-copy">
+                <span>Koneksi ke server SIPP sedang tidak terjangkau — menampilkan data terakhir.</span>
+                <code v-if="showErrorDetail" class="sc-error-raw">{{ snapshot.error }}</code>
+            </div>
+            <div class="sc-alert-actions">
+                <button
+                    type="button"
+                    class="sc-btn sc-btn-sm sc-btn-ghost"
+                    :disabled="checking"
+                    @click="emit('check-now', false)"
+                >
+                    {{ checking ? 'Memeriksa…' : 'Coba lagi' }}
+                </button>
+                <button
+                    type="button"
+                    class="sc-btn sc-btn-sm sc-btn-ghost"
+                    @click="showErrorDetail = !showErrorDetail"
+                >
+                    {{ showErrorDetail ? 'Tutup' : 'Detail' }}
+                </button>
+            </div>
         </div>
 
         <div v-if="loading && !snapshot?.hasSnapshot" class="sc-skeleton-wrap" aria-label="Memuat data sidang">
@@ -255,15 +283,28 @@ const tableAnimKey = computed(() => `${props.selectedDate}-${statusFilter.value}
                         :style="{ '--row-idx': Math.min(rowIdx, 7) }"
                     >
                         <td>
-                            <button
-                                v-if="row.local_case_id"
-                                type="button"
-                                class="sc-link-btn"
-                                @click="emit('open-case', row.local_case_id)"
-                            >
-                                {{ row.nomor_perkara }}
-                            </button>
-                            <span v-else class="sc-mono">{{ row.nomor_perkara }}</span>
+                            <div class="sc-case-head">
+                                <button
+                                    v-if="row.local_case_id"
+                                    type="button"
+                                    class="sc-link-btn"
+                                    @click="emit('open-case', row.local_case_id)"
+                                >
+                                    {{ row.nomor_perkara }}
+                                </button>
+                                <span v-else class="sc-mono">{{ row.nomor_perkara }}</span>
+                                <button
+                                    v-if="row.nomor_perkara"
+                                    type="button"
+                                    class="sc-copy-btn"
+                                    :class="{ 'is-copied': copiedKey === `daily-${row.sidang_id}` }"
+                                    :title="`Salin ${row.nomor_perkara}`"
+                                    :aria-label="`Salin nomor perkara ${row.nomor_perkara}`"
+                                    @click.stop="copyText(row.nomor_perkara, `daily-${row.sidang_id}`)"
+                                >
+                                    <Icon :name="copiedKey === `daily-${row.sidang_id}` ? 'check' : 'copy'" :size="12" />
+                                </button>
+                            </div>
                             <div class="sc-meta-line">
                                 Sidang ke-{{ row.urutan || '?' }}
                                 <template v-if="row.jam_sidang_short"> · {{ row.jam_sidang_short }} WIB</template>
@@ -273,26 +314,41 @@ const tableAnimKey = computed(() => `${props.selectedDate}-${statusFilter.value}
                         <td>
                             <div class="sc-agenda">{{ row.agenda || '—' }}</div>
                             <div class="sc-doc-bar">
-                                <span class="sc-doc-chip" :title="row.edoc_bas ? fileBaseName(row.edoc_bas) : 'BAS belum diunggah'">
+                                <span
+                                    class="sc-doc-chip"
+                                    :title="row.edoc_bas ? `BAS (${(extOf(row.edoc_bas) || 'FILE').toUpperCase()}) · ${fileBaseName(row.edoc_bas)}` : 'Berita Acara Sidang belum diunggah'"
+                                >
                                     BAS:
                                     <span v-if="extOf(row.edoc_bas)" class="sc-doc-tag" :class="docTagClass(row.edoc_bas)">
                                         {{ extOf(row.edoc_bas).toUpperCase() }}
                                     </span>
                                     <span v-else class="sc-doc-empty">Belum ada</span>
                                 </span>
-                                <span v-if="row.tuntutan_dok" class="sc-doc-chip" :title="fileBaseName(row.tuntutan_dok)">
+                                <span
+                                    v-if="row.tuntutan_dok"
+                                    class="sc-doc-chip"
+                                    :title="`Tuntutan (${(extOf(row.tuntutan_dok) || 'FILE').toUpperCase()}) · ${fileBaseName(row.tuntutan_dok)}`"
+                                >
                                     Tuntutan:
                                     <span class="sc-doc-tag" :class="docTagClass(row.tuntutan_dok)">
                                         {{ (extOf(row.tuntutan_dok) || 'FILE').toUpperCase() }}
                                     </span>
                                 </span>
-                                <span v-if="row.putusan_amar_dok" class="sc-doc-chip" :title="fileBaseName(row.putusan_amar_dok)">
+                                <span
+                                    v-if="row.putusan_amar_dok"
+                                    class="sc-doc-chip"
+                                    :title="`Putusan (${(extOf(row.putusan_amar_dok) || 'FILE').toUpperCase()}) · ${fileBaseName(row.putusan_amar_dok)}`"
+                                >
                                     Putusan:
                                     <span class="sc-doc-tag" :class="docTagClass(row.putusan_amar_dok)">
                                         {{ (extOf(row.putusan_amar_dok) || 'FILE').toUpperCase() }}
                                     </span>
                                 </span>
-                                <span v-if="row.putusan_anonim_dok" class="sc-doc-chip" :title="fileBaseName(row.putusan_anonim_dok)">
+                                <span
+                                    v-if="row.putusan_anonim_dok"
+                                    class="sc-doc-chip"
+                                    :title="`Anonimisasi (${(extOf(row.putusan_anonim_dok) || 'FILE').toUpperCase()}) · ${fileBaseName(row.putusan_anonim_dok)}`"
+                                >
                                     Anonim:
                                     <span class="sc-doc-tag" :class="docTagClass(row.putusan_anonim_dok)">
                                         {{ (extOf(row.putusan_anonim_dok) || 'FILE').toUpperCase() }}
@@ -366,7 +422,7 @@ const tableAnimKey = computed(() => `${props.selectedDate}-${statusFilter.value}
                                     :title="f.message"
                                 >
                                     <span class="sc-rule-tag" :class="{ 'is-warn': f.severity === 'warning' }">{{ ruleLabels[f.ruleId] || f.ruleId }}</span>
-                                    <span>{{ shortenFindingMessage(f.message) }}</span>
+                                    <span>{{ formatFindingForTag(f.message, ruleLabels[f.ruleId] || f.ruleId) }}</span>
                                 </div>
                             </div>
                         </td>
@@ -375,16 +431,30 @@ const tableAnimKey = computed(() => `${props.selectedDate}-${statusFilter.value}
                                 <div v-for="p in row.staffSummary?.panitera || []" :key="`pp-${p.name}`" class="sc-staff-row">
                                     <span class="sc-role-pill is-pp">PP</span>
                                     <span class="sc-staff-name">{{ p.name }}</span>
-                                    <span class="sc-tag-state" :class="p.tagReady ? 'is-ok' : 'is-missing'">
-                                        {{ p.tagReady ? `@${p.phone}` : 'WA belum diisi' }}
-                                    </span>
+                                    <span v-if="p.tagReady" class="sc-tag-state is-ok">@{{ p.phone }}</span>
+                                    <button
+                                        v-else
+                                        type="button"
+                                        class="sc-tag-state is-missing-btn"
+                                        :title="`Isi nomor WA ${p.name} di Pengaturan WA`"
+                                        @click.stop="emit('edit-contact', p.name)"
+                                    >
+                                        + Isi WA
+                                    </button>
                                 </div>
                                 <div v-for="j in row.staffSummary?.jurusita || []" :key="`js-${j.name}`" class="sc-staff-row">
                                     <span class="sc-role-pill is-js">JS</span>
                                     <span class="sc-staff-name">{{ j.name }}</span>
-                                    <span class="sc-tag-state" :class="j.tagReady ? 'is-ok' : 'is-missing'">
-                                        {{ j.tagReady ? `@${j.phone}` : 'WA belum diisi' }}
-                                    </span>
+                                    <span v-if="j.tagReady" class="sc-tag-state is-ok">@{{ j.phone }}</span>
+                                    <button
+                                        v-else
+                                        type="button"
+                                        class="sc-tag-state is-missing-btn"
+                                        :title="`Isi nomor WA ${j.name} di Pengaturan WA`"
+                                        @click.stop="emit('edit-contact', j.name)"
+                                    >
+                                        + Isi WA
+                                    </button>
                                 </div>
                             </div>
                         </td>

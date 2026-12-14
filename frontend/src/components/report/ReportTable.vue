@@ -277,7 +277,7 @@ function getSidangDates(row) {
 
 /* Typography & content */
 .ns-col-no {
-    font-family: "JetBrains Mono", monospace;
+    font-family: var(--font-mono);
     font-size: 12px;
     color: var(--text-3);
     font-variant-numeric: tabular-nums;
@@ -332,7 +332,7 @@ function getSidangDates(row) {
 
 .ns-nomor {
     display: block;
-    font-family: "JetBrains Mono", monospace;
+    font-family: var(--font-mono);
     font-size: 11.5px;
     font-weight: 500;
     color: var(--text);
@@ -370,7 +370,7 @@ function getSidangDates(row) {
 .ns-col-sidang,
 .ns-col-putus,
 .ns-col-ket {
-    font-family: "JetBrains Mono", monospace;
+    font-family: var(--font-mono);
     font-size: 11.5px;
     color: var(--text-2);
 }

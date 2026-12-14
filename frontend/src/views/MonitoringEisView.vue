@@ -1,11 +1,12 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { getEisFindings, getEisScore, getEisTrend, getMisStatus, getOfficialEis } from '../lib/eisApi'
 import { buildLostOpportunities, extractSippVersionAlert, simulateEisScore } from '../lib/eisAnalysis'
 import EisScheduleList from '../components/dashboard/EisScheduleList.vue'
 import EisComplianceList from '../components/dashboard/EisComplianceList.vue'
 import EisTrendSection from '../components/dashboard/EisTrendSection.vue'
+import AnimatedNumber from '../components/sicepu/AnimatedNumber.vue'
 
 const tabs = [
     { id: 'kinerja', label: 'Kinerja' },
@@ -24,11 +25,43 @@ const initialPeriod = typeof route.query.period === 'string' && /^\d{4}-(0[1-9]|
     ? route.query.period
     : defaultPeriod
 const period = ref(initialPeriod)
+const monthInputRef = ref(null)
 const monthFormat = new Intl.DateTimeFormat('id-ID', { timeZone: 'UTC', month: 'long', year: 'numeric' })
-const periodLabel = computed(() => validPeriod.value ? monthFormat.format(new Date(`${period.value}-01T00:00:00Z`)) : 'Periode belum dipilih')
+const periodLabel = computed(() => validPeriod.value ? monthFormat.format(new Date(`${period.value}-01T00:00:00Z`)) : 'Pilih periode')
 const validPeriod = computed(() => /^\d{4}-(0[1-9]|1[0-2])$/.test(period.value))
+
+function stepPeriod(deltaMonths) {
+    const base = validPeriod.value ? period.value : defaultPeriod
+    const [y, m] = base.split('-').map(Number)
+    const d = new Date(Date.UTC(y, m - 1 + deltaMonths, 1))
+    const next = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`
+    if (next <= defaultPeriod) period.value = next
+}
+
+function openMonthPicker() {
+    const input = monthInputRef.value
+    if (!input) return
+    try {
+        if (typeof input.showPicker === 'function') {
+            input.showPicker()
+            return
+        }
+    } catch {
+        // Fallback to focus/click below.
+    }
+    input.focus()
+    input.click()
+}
 const dateFormat = new Intl.DateTimeFormat('id-ID', { timeZone: jakarta, dateStyle: 'medium', timeStyle: 'short' })
+const shortClockFormat = new Intl.DateTimeFormat('id-ID', { timeZone: jakarta, hour: '2-digit', minute: '2-digit' })
 const formatTime = value => value && Number.isFinite(Date.parse(value)) ? `${dateFormat.format(new Date(value))} WIB` : '—'
+const formatShortClock = value => value && Number.isFinite(Date.parse(value)) ? `${shortClockFormat.format(new Date(value))} WIB` : '—'
+const formatMeasureHeader = label => {
+    const raw = String(label ?? '').trim()
+    if (/^ver\.\s*terbaru$/i.test(raw)) return 'Versi Terbaru'
+    if (/^ver\.\s*satker$/i.test(raw)) return 'Versi Satker'
+    return raw
+}
 const officialStatus = {
     ready: 'Data resmi tersedia',
     unpublished: 'Data resmi belum dipublikasikan untuk periode ini.',
@@ -43,6 +76,33 @@ const localStatus = {
 }
 const initialTab = typeof route.query.tab === 'string' && tabs.some(t => t.id === route.query.tab) ? route.query.tab : tabs[0].id
 const active = ref(initialTab)
+const eisTabsRef = ref(null)
+const eisTabSlider = ref({ left: 0, width: 0, visible: false })
+let eisTabsResizeObserver = null
+
+async function syncEisTabSlider() {
+    await nextTick()
+    const el = eisTabsRef.value
+    if (!el) return
+    const activeBtn = el.querySelector('button[aria-selected="true"]')
+    if (!activeBtn) {
+        eisTabSlider.value = { left: 0, width: 0, visible: false }
+        return
+    }
+    eisTabSlider.value = {
+        left: activeBtn.offsetLeft,
+        width: activeBtn.offsetWidth,
+        visible: true
+    }
+}
+
+const eisTabSliderStyle = computed(() => ({
+    transform: `translateX(${eisTabSlider.value.left}px)`,
+    width: `${eisTabSlider.value.width}px`,
+    opacity: eisTabSlider.value.visible ? 1 : 0
+}))
+
+watch(active, () => { void syncEisTabSlider() })
 const filterMode = ref('all')
 const indicatorQuery = ref('')
 const sortByLoss = ref(false)
@@ -209,6 +269,7 @@ const aspectSummaries = computed(() => {
             id,
             label: tabInfo?.label ?? id,
             pctText,
+            pctNum: pctText !== '—' && Number.isFinite(pctNum) ? pctNum : null,
             pctWidth: `${Math.max(0, Math.min(100, Number.isFinite(pctNum) ? pctNum : 0))}%`,
             pointsText,
             issueRows,
@@ -598,19 +659,36 @@ function pollSnapshot() {
         void loadOfficial(false, true)
     }
 }
+function onExternalSippSynced() {
+    if (document.visibilityState === 'visible') {
+        pollSnapshot()
+        void loadMisStatus()
+    }
+}
 
 onMounted(() => {
+    void syncEisTabSlider()
+    if (typeof document !== 'undefined' && document.fonts?.ready) {
+        document.fonts.ready.then(() => { void syncEisTabSlider() }).catch(() => {})
+    }
+    if (typeof ResizeObserver !== 'undefined' && eisTabsRef.value) {
+        eisTabsResizeObserver = new ResizeObserver(() => { void syncEisTabSlider() })
+        eisTabsResizeObserver.observe(eisTabsRef.value)
+    }
     void loadTrend()
     void loadMisStatus()
     snapshotPoll = window.setInterval(pollSnapshot, snapshotPollInterval)
     ageTimer = window.setInterval(() => { nowTick.value = Date.now() }, 60_000)
     document.addEventListener('visibilitychange', pollSnapshot)
+    window.addEventListener('sipp-synced', onExternalSippSynced)
 })
 onBeforeUnmount(() => {
+    eisTabsResizeObserver?.disconnect()
     if (scoreAnimFrame) cancelAnimationFrame(scoreAnimFrame)
     window.clearInterval(snapshotPoll)
     window.clearInterval(ageTimer)
     document.removeEventListener('visibilitychange', pollSnapshot)
+    window.removeEventListener('sipp-synced', onExternalSippSynced)
     officialRequest?.abort()
     officialRequest = undefined
     localRequest?.abort()
@@ -650,9 +728,12 @@ onBeforeUnmount(() => {
                     <div class="eis-pillar-inner">
                         <div class="eis-pillar-head">
                             <span class="eis-pillar-name">{{ item.label }}</span>
-                            <span v-if="item.issueRows" class="eis-pillar-issue">{{ item.issueRows }} ‘Tidak’</span>
+                            <span v-if="item.issueRows" class="eis-pillar-issue">{{ item.issueRows }} Tidak Sesuai</span>
                         </div>
-                        <strong class="eis-pillar-pct">{{ item.pctText }}</strong>
+                        <strong class="eis-pillar-pct">
+                            <AnimatedNumber v-if="item.pctNum !== null" :value="item.pctNum" :decimals="2" decimal-comma suffix="%" />
+                            <template v-else>{{ item.pctText }}</template>
+                        </strong>
                         <span v-if="item.prevDelta" class="eis-pillar-pts">
                             <span class="eis-pillar-mom" :data-trend="item.prevDelta.value > 0 ? 'up' : item.prevDelta.value < 0 ? 'down' : 'flat'">{{ item.prevDelta.text }}</span>
                         </span>
@@ -664,22 +745,69 @@ onBeforeUnmount(() => {
 
         <div class="eis-toolbar">
             <div class="eis-controls">
-                <label for="eis-month">Periode (WIB)
-                    <input id="eis-month" v-model="period" type="month" required>
-                </label>
+                <div class="eis-period-wrap">
+                    <span class="eis-period-caption">Periode (WIB)</span>
+                    <div class="eis-period-picker" role="group" aria-label="Pilih periode bulan">
+                        <button
+                            type="button"
+                            class="eis-period-step"
+                            aria-label="Bulan sebelumnya"
+                            title="Bulan sebelumnya"
+                            @click="stepPeriod(-1)"
+                        >
+                            ‹
+                        </button>
+                        <div class="eis-period-center">
+                            <button
+                                type="button"
+                                class="eis-period-label-btn"
+                                :title="`Klik untuk memilih bulan (${periodLabel})`"
+                                @click="openMonthPicker"
+                            >
+                                <span>{{ periodLabel }}</span>
+                                <span class="eis-period-caret" aria-hidden="true">▾</span>
+                            </button>
+                            <input
+                                id="eis-month"
+                                ref="monthInputRef"
+                                v-model="period"
+                                type="month"
+                                :max="defaultPeriod"
+                                class="eis-period-native"
+                                aria-label="Periode bulan (WIB)"
+                                required
+                            >
+                        </div>
+                        <button
+                            type="button"
+                            class="eis-period-step"
+                            :disabled="period >= defaultPeriod"
+                            aria-label="Bulan berikutnya"
+                            title="Bulan berikutnya"
+                            @click="stepPeriod(1)"
+                        >
+                            ›
+                        </button>
+                    </div>
+                </div>
                 <button type="button" class="eis-primary" :disabled="busy || !validPeriod" @click="loadOfficial(true)">
                     <span v-if="busy" class="eis-spinner" aria-hidden="true" />
                     {{ busy ? 'Memuat EIS…' : 'Muat ulang EIS' }}
                 </button>
             </div>
-            <div class="eis-source" :data-state="official?.status">
+            <div
+                class="eis-source"
+                :data-state="official?.status"
+                :title="!validPeriod ? 'Pilih satu bulan' : `${officialStatus[official?.status] || ''}${snapshot ? ` · Diambil dari Badilum ${formatTime(snapshot.fetchedAt)}` : ''}`"
+            >
                 <span class="eis-source-dot" aria-hidden="true" />
-                <div class="eis-source-copy">
-                    <strong aria-live="polite">{{ !validPeriod ? 'Pilih satu bulan' : busy ? 'Memuat EIS Badilum…' : officialStatus[official?.status] }}</strong>
-                    <span v-if="snapshot">Diambil dari Badilum · {{ formatTime(snapshot.fetchedAt) }}</span>
-                    <span v-if="snapshot && (busy || official?.status !== 'ready')">Menampilkan snapshot terakhir.</span>
-                </div>
-                <span v-if="snapshotAge" class="eis-age" :data-stale="snapshotAge.stale" :title="`Snapshot diambil ${formatTime(snapshot.fetchedAt)}`">
+                <span class="eis-source-inline" aria-live="polite">
+                    <strong v-if="busy">Memuat Badilum…</strong>
+                    <strong v-else-if="!validPeriod">Pilih bulan</strong>
+                    <strong v-else-if="snapshot">Badilum · {{ formatShortClock(snapshot.fetchedAt) }}</strong>
+                    <strong v-else>{{ officialStatus[official?.status] }}</strong>
+                </span>
+                <span v-if="snapshotAge" class="eis-age" :data-stale="snapshotAge.stale">
                     {{ snapshotAge.text }}
                 </span>
             </div>
@@ -809,7 +937,8 @@ onBeforeUnmount(() => {
         </Transition>
 
         <div class="eis-tabs-row">
-            <div role="tablist" aria-label="Aspek penilaian EIS" class="eis-tabs">
+            <div ref="eisTabsRef" role="tablist" aria-label="Aspek penilaian EIS" class="eis-tabs">
+                <span class="eis-tab-slider" :style="eisTabSliderStyle" aria-hidden="true" />
                 <button v-for="(tab, index) in tabs" :id="`eis-tab-${tab.id}`" :key="tab.id" type="button" role="tab"
                     :aria-selected="active === tab.id" :aria-controls="`eis-panel-${tab.id}`" :tabindex="active === tab.id ? 0 : -1"
                     @click="active = tab.id" @keydown="handleTabKeys($event, index)">
@@ -817,11 +946,12 @@ onBeforeUnmount(() => {
                 </button>
             </div>
             <div v-if="snapshot && active !== 'konversi'" class="eis-toolbar-switches">
+                <span class="eis-count-inline">{{ visibleRows.length }}{{ visibleRows.length !== rows.length ? `/${rows.length}` : '' }} indikator</span>
                 <input v-model="indicatorQuery" type="search" class="eis-search-input" aria-label="Cari indikator" placeholder="Cari indikator…">
                 <div class="eis-switch" role="group" aria-label="Filter indikator resmi">
                     <button type="button" :aria-pressed="filterMode === 'all'" @click="filterMode = 'all'">Semua</button>
                     <button type="button" :aria-pressed="filterMode === 'lost'" :disabled="!lostCount" @click="filterMode = 'lost'">Poin hilang <span>{{ lostCount }}</span></button>
-                    <button type="button" :aria-pressed="filterMode === 'issues'" :disabled="!issueCount" @click="filterMode = 'issues'">Ada ‘Tidak’ <span>{{ issueCount }}</span></button>
+                    <button type="button" :aria-pressed="filterMode === 'issues'" :disabled="!issueCount" @click="filterMode = 'issues'">Tidak Sesuai <span>{{ issueCount }}</span></button>
                     <button type="button" class="eis-switch-unaligned" :aria-pressed="filterMode === 'unaligned'" :disabled="!unalignedCount" @click="filterMode = 'unaligned'">Belum sama <span>{{ unalignedCount }}</span></button>
                 </div>
                 <button type="button" class="eis-sort-loss-btn" :aria-pressed="sortByLoss" @click="sortByLoss = !sortByLoss">
@@ -833,8 +963,8 @@ onBeforeUnmount(() => {
         <section v-for="tab in tabs" v-show="active === tab.id" :id="`eis-panel-${tab.id}`" :key="tab.id"
             :aria-labelledby="`eis-tab-${tab.id}`" :aria-busy="busy" role="tabpanel" tabindex="0" class="eis-panel">
             <template v-if="active === tab.id && snapshot">
-                <div class="eis-register-bar">
-                    <p class="eis-register-count">{{ visibleRows.length }}{{ visibleRows.length !== rows.length ? ` dari ${rows.length}` : '' }} {{ tab.id === 'konversi' ? 'kategori' : 'indikator' }}<template v-if="tabPercent(tab.id) && tab.id === 'konversi'"> · nilai resmi {{ tabPercent(tab.id) }}</template></p>
+                <div v-if="tab.id === 'konversi'" class="eis-register-bar">
+                    <p class="eis-register-count">{{ visibleRows.length }} kategori<template v-if="tabPercent(tab.id)"> · nilai resmi {{ tabPercent(tab.id) }}</template></p>
                 </div>
                 <div v-if="tab.id === 'konversi' && rows.length" class="eis-register eis-conversion">
                     <table>
@@ -888,7 +1018,7 @@ onBeforeUnmount(() => {
                                     </span>
                                 </p>
                                 <dl><div v-for="(header, cell) in row.headers" :key="cell" :data-status="header.toLowerCase()">
-                                    <dt>{{ header }}</dt>
+                                    <dt>{{ formatMeasureHeader(header) }}</dt>
                                     <dd>
                                         <button v-if="isIssueCell(header, detail.values[cell])" type="button" class="eis-count eis-count-alert" :disabled="busy"
                                             :aria-label="`Lihat temuan lokal untuk ${row.label}${detail.label ? ` — ${detail.label}` : ''}; Tidak resmi: ${detail.values[cell]}`"
@@ -1064,7 +1194,7 @@ onBeforeUnmount(() => {
 .eis-version-title { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; }
 .eis-alert-pill { display: inline-flex; align-items: center; padding: .15rem .5rem; border-radius: 999px; background: var(--warn); color: #16120b; font-size: .71rem; font-weight: 800; letter-spacing: .02em; text-transform: uppercase; }
 .eis-version-meta { color: var(--text-2); font-size: .82rem; }
-.eis-version-banner code { font-family: var(--font-mono, ui-monospace, monospace); font-weight: 700; color: var(--warn); }
+.eis-version-banner code { font-family: var(--font-mono); font-weight: 700; color: var(--warn); }
 
 /* Insight strip & collapsible cards */
 .eis-insight-strip { display: flex; flex-wrap: wrap; gap: .35rem; }
@@ -1095,8 +1225,18 @@ onBeforeUnmount(() => {
 /* Toolbar & source status pill */
 .eis-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem 1.25rem; }
 .eis-controls { display: flex; flex-wrap: wrap; align-items: end; gap: .6rem; }
-.eis-controls label { display: grid; gap: .22rem; font-size: .8rem; font-weight: 650; color: var(--text-2); }
-.eis-controls input, .eis-primary, .eis-secondary { min-height: 2.55rem; padding: .42rem .8rem; border: 1px solid var(--control-border, var(--border)); border-radius: 9px; background: var(--control-bg, var(--bg2)); box-shadow: var(--control-shadow, none); color: var(--text); font: inherit; transition: border-color 150ms ease, background-color 150ms ease, transform 120ms ease; }
+.eis-period-wrap { display: grid; gap: .22rem; }
+.eis-period-caption { font-size: .8rem; font-weight: 650; color: var(--text-2); }
+.eis-period-picker { display: inline-flex; align-items: center; height: 2.55rem; border: 1px solid var(--control-border, var(--border)); border-radius: 9px; background: var(--control-bg, var(--bg2)); box-shadow: var(--control-shadow, none); overflow: hidden; }
+.eis-period-step { min-height: 0; height: 100%; width: 2.15rem; border: 0; background: transparent; color: var(--text-2); font: inherit; font-size: 1.05rem; font-weight: 700; display: grid; place-items: center; transition: background-color 140ms ease, color 140ms ease; }
+.eis-period-step:hover:not(:disabled) { background: var(--control-hover, var(--surface-2)); color: var(--accent); }
+.eis-period-step:disabled { opacity: .4; cursor: not-allowed; }
+.eis-period-center { position: relative; height: 100%; display: flex; align-items: center; border-inline: 1px solid var(--border-soft, var(--border)); }
+.eis-period-label-btn { min-height: 0; height: 100%; display: inline-flex; align-items: center; gap: .45rem; padding: 0 .8rem; border: 0; background: transparent; color: var(--text); font: inherit; font-size: .88rem; font-weight: 650; text-transform: capitalize; white-space: nowrap; transition: background-color 140ms ease, color 140ms ease; }
+.eis-period-label-btn:hover { background: var(--control-hover, var(--surface-2)); color: var(--accent); }
+.eis-period-caret { font-size: .72rem; color: var(--text-2); }
+.eis-period-native { position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0; opacity: 0; pointer-events: none; }
+.eis-primary, .eis-secondary { min-height: 2.55rem; padding: .42rem .8rem; border: 1px solid var(--control-border, var(--border)); border-radius: 9px; background: var(--control-bg, var(--bg2)); box-shadow: var(--control-shadow, none); color: var(--text); font: inherit; transition: border-color 150ms ease, background-color 150ms ease, transform 120ms ease; }
 .eis-primary { position: relative; overflow: hidden; display: inline-flex; align-items: center; gap: .45rem; background: var(--p3-slash-grad, var(--accent)); color: #fff; border-color: transparent; box-shadow: 0 3px 10px -2px var(--accent-glow); font-size: .87rem; font-weight: 700; }
 .eis-primary::after { content: ''; position: absolute; inset: 0 auto 0 -45%; width: 38%; background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.28), transparent); transform: translateX(-140%) skewX(-24deg); pointer-events: none; }
 .eis-primary:hover:not(:disabled)::after { animation: ns-p3-sheen 440ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both; }
@@ -1104,11 +1244,11 @@ onBeforeUnmount(() => {
 .eis-primary:active:not(:disabled), .eis-secondary:active:not(:disabled) { transform: scale(0.98); }
 .eis-spinner { width: 14px; height: 14px; border: 2px solid color-mix(in srgb, var(--text-tooltip) 30%, transparent); border-top-color: var(--text-tooltip); border-radius: 50%; animation: eis-spin 700ms linear infinite; }
 @keyframes eis-spin { to { transform: rotate(360deg); } }
-.eis-source { display: flex; align-items: center; gap: .6rem; padding: .55rem .9rem; border: 1px solid var(--border); border-radius: 10px; background: var(--bg2); font-size: .82rem; }
+.eis-source { display: inline-flex; align-items: center; gap: .5rem; height: 2.55rem; padding: 0 .85rem; border: 1px solid var(--border); border-radius: 9px; background: var(--bg2); font-size: .82rem; white-space: nowrap; }
 .eis-source-dot { width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--success); box-shadow: 0 0 8px color-mix(in srgb, var(--success) 55%, transparent); }
 .eis-source[data-state='unavailable'] .eis-source-dot { background: var(--danger); box-shadow: 0 0 8px color-mix(in srgb, var(--danger) 55%, transparent); }
-.eis-source-copy { display: grid; gap: .08rem; }
-.eis-source-copy span { color: var(--text-2); font-size: .78rem; }
+.eis-source-inline { color: var(--text); font-variant-numeric: tabular-nums; }
+.eis-count-inline { font-size: .8rem; font-weight: 600; color: var(--text-2); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .eis-age { margin-inline-start: .55rem; padding: .12rem .45rem; border: 1px solid var(--border); border-radius: 999px; color: var(--text-2); font-size: .72rem; font-weight: 650; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .eis-age[data-stale='true'] { border-color: color-mix(in srgb, var(--warn) 45%, transparent); background: var(--warn-soft); color: var(--warn); }
 
@@ -1144,7 +1284,7 @@ onBeforeUnmount(() => {
 .eis-hero-top { position: relative; overflow: hidden; display: flex; justify-content: space-between; align-items: center; gap: 1rem 1.5rem; flex-wrap: wrap; padding: 1.2rem 1.45rem; }
 .eis-hero-top::after { content: ''; position: absolute; top: -18px; right: 270px; width: 120px; height: 150%; background: linear-gradient(160deg, color-mix(in srgb, var(--p3-cyan, var(--accent)) 8%, transparent), transparent 72%); clip-path: polygon(36% 0, 100% 0, 64% 100%, 0% 100%); pointer-events: none; }
 .eis-hero-copy { position: relative; z-index: 1; display: grid; gap: .25rem; min-width: 0; padding-left: 12px; border-left: 4px solid var(--p3-cyan, var(--accent)); }
-.eis-hero-copy h1 { font-family: var(--font-display, 'Barlow Semi Condensed', sans-serif); font-size: 1.75rem; font-weight: 700; letter-spacing: -.01em; line-height: 1.15; }
+.eis-hero-copy h1 { font-family: var(--font-display); font-size: 1.75rem; font-weight: 700; letter-spacing: -.01em; line-height: 1.15; }
 .eis-hero-sub, .eis-subtitle { color: var(--text-2); font-size: .9rem; }
 .eis-score { display: flex; align-items: center; gap: .95rem; flex: none; padding-inline-start: 1.35rem; border-inline-start: 1px solid var(--border); }
 .eis-score-ring { width: 64px; height: 64px; flex: none; }
@@ -1154,7 +1294,7 @@ onBeforeUnmount(() => {
 @keyframes eis-ring-in { from { stroke-dasharray: 0 200; } }
 .eis-score-meta { display: grid; justify-items: end; text-align: end; gap: .12rem; }
 .eis-score-label { color: var(--text-2); font-size: .82rem; font-weight: 600; }
-.eis-score-value { font-family: var(--font-display, 'Barlow Semi Condensed', sans-serif); line-height: 1.05; font-size: 2.25rem; font-weight: 700; color: var(--accent); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.eis-score-value { font-family: var(--font-display); line-height: 1.05; font-size: 2.25rem; font-weight: 700; color: var(--accent); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .eis-score-subline { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .25rem .65rem; }
 
 /* Pillars with inner-child hover & scaleX fill motion */
@@ -1178,8 +1318,9 @@ onBeforeUnmount(() => {
 
 /* Tabs */
 .eis-tabs-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .4rem .9rem; border-bottom: 2px solid var(--border); padding-bottom: 0; }
-.eis-tabs { display: flex; gap: .3rem; overflow: auto; scrollbar-width: thin; }
-.eis-tabs button { flex: 0 0 auto; padding: .6rem clamp(.8rem, 2vw, 1.25rem); border: 0; background: transparent; color: var(--text-2); font-family: var(--font-display, 'Barlow Semi Condensed', sans-serif); font-size: .98rem; font-weight: 700; clip-path: polygon(8px 0, 100% 0, calc(100% - 8px) 100%, 0 100%); transition: color 150ms ease, background-color 180ms ease; }
+.eis-tabs { position: relative; display: flex; gap: .3rem; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; }
+.eis-tab-slider { position: absolute; left: 0; bottom: 0; height: 3px; border-radius: 3px 3px 0 0; background: var(--p3-cyan, #38bdf8); box-shadow: 0 0 10px color-mix(in srgb, var(--p3-cyan, #38bdf8) 55%, transparent); pointer-events: none; z-index: 2; transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), width 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease; }
+.eis-tabs button { position: relative; z-index: 1; flex: 0 0 auto; padding: .6rem clamp(.8rem, 2vw, 1.25rem); border: 0; background: transparent; color: var(--text-2); font-family: var(--font-display); font-size: .96rem; font-weight: 700; letter-spacing: -.01em; clip-path: polygon(8px 0, 100% 0, calc(100% - 8px) 100%, 0 100%); transition: color 150ms ease, background-color 180ms ease; }
 .eis-tabs button:hover:not([aria-selected='true']) { color: var(--text); background: var(--p3-cobalt-soft, var(--accent-soft)); }
 .eis-tabs button[aria-selected='true'] { background: var(--p3-slash-grad, var(--accent)); color: #fff; font-weight: 700; }
 .eis-panel { min-width: 0; animation: ns-p3-tab-in 210ms cubic-bezier(0.16, 1, 0.3, 1) both; }
@@ -1226,7 +1367,7 @@ onBeforeUnmount(() => {
 .eis-table-scroll { overflow: auto; max-width: 100%; scrollbar-width: thin; border-radius: 10px; border: 1px solid var(--border-soft, var(--border)); }
 .eis-page table { border-collapse: collapse; width: 100%; font-size: .92rem; }
 .eis-page th, .eis-page td { padding: .66rem .85rem; border-bottom: 1px solid var(--border-soft, var(--border)); text-align: start; }
-.eis-page thead th { background: var(--surface-2); color: var(--text-2); font-size: .73rem; letter-spacing: .05em; text-transform: uppercase; font-weight: 700; border-bottom: 1.5px solid var(--border); }
+.eis-page thead th { background: var(--surface-2); color: var(--text-2); font-size: .78rem; letter-spacing: .045em; text-transform: uppercase; font-weight: 700; border-bottom: 1.5px solid var(--border); }
 .eis-page tbody tr { transition: background-color 140ms ease, box-shadow 140ms ease; }
 .eis-page tbody tr:hover { background: var(--row-hover, var(--p3-cobalt-soft)); box-shadow: inset 3px 0 0 var(--p3-cyan, var(--accent)); }
 .eis-page tbody tr:last-child > * { border-bottom: 0; }
@@ -1239,11 +1380,13 @@ onBeforeUnmount(() => {
 .eis-count-alert:hover:not(:disabled) { border-color: var(--danger); background: color-mix(in srgb, var(--danger) 24%, var(--bg2)); color: var(--danger); }
 .eis-empty { padding: 1rem; border: 1px solid var(--border); border-radius: 10px; background: var(--bg2); }
 
-/* Drawer with entrance motion */
-.eis-drawer { position: fixed; inset: 0; margin: auto; width: min(58rem, calc(100% - 2rem)); max-width: none; max-height: calc(100dvh - 2rem); padding: 0; border: 1px solid var(--border); border-radius: 16px; background: var(--bg2); color: var(--text); box-shadow: 0 24px 80px rgb(0 0 0 / .42); overflow: auto; overscroll-behavior: contain; opacity: 0; transform: translateY(10px) scale(0.985); transition: opacity 220ms cubic-bezier(0.16, 1, 0.3, 1), transform 220ms cubic-bezier(0.16, 1, 0.3, 1), overlay 220ms allow-discrete, display 220ms allow-discrete; }
+/* Drawer with smooth entrance & leave motion */
+.eis-drawer { position: fixed; inset: 0; margin: auto; width: min(58rem, calc(100% - 2rem)); max-width: none; max-height: calc(100dvh - 2rem); padding: 0; border: 1px solid var(--border); border-top: 3px solid var(--p3-cyan, var(--accent)); border-radius: 14px; background: var(--bg2); color: var(--text); box-shadow: 0 24px 80px rgb(0 0 0 / .45); overflow: auto; overscroll-behavior: contain; opacity: 0; transform: translateY(12px) scale(0.975); transition: opacity 220ms cubic-bezier(0.22, 1, 0.36, 1), transform 220ms cubic-bezier(0.22, 1, 0.36, 1), overlay 220ms allow-discrete, display 220ms allow-discrete; }
 .eis-drawer[open] { opacity: 1; transform: translateY(0) scale(1); }
-@starting-style { .eis-drawer[open] { opacity: 0; transform: translateY(10px) scale(0.985); } }
-.eis-drawer::backdrop { background: rgb(0 0 0 / .62); backdrop-filter: blur(3px); }
+@starting-style { .eis-drawer[open] { opacity: 0; transform: translateY(12px) scale(0.975); } }
+.eis-drawer::backdrop { background: rgb(4 10 22 / 0); backdrop-filter: blur(0px); transition: background-color 220ms ease, backdrop-filter 220ms ease, overlay 220ms allow-discrete, display 220ms allow-discrete; }
+.eis-drawer[open]::backdrop { background: rgb(4 10 22 / .64); backdrop-filter: blur(5px); }
+@starting-style { .eis-drawer[open]::backdrop { background: rgb(4 10 22 / 0); backdrop-filter: blur(0px); } }
 .eis-drawer-header { position: sticky; top: 0; z-index: 1; display: flex; align-items: flex-start; justify-content: space-between; gap: .7rem; padding: 1.05rem clamp(1rem, 3vw, 1.5rem); border-bottom: 1px solid var(--border); background: var(--bg2); }
 .eis-drawer-header h2 { margin-top: .2rem; font-size: clamp(1.15rem, 3vw, 1.6rem); line-height: 1.24; }
 .eis-drawer-body { display: grid; gap: .95rem; padding: 1.05rem clamp(1rem, 3vw, 1.5rem) 1.5rem; }

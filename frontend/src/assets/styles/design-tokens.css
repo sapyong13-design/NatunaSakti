@@ -1,6 +1,6 @@
 /* ============================================================
-   Natuna Sakti — Persona 3 Reload (SEES Arctic / Dark Hour)
-   Typography: IBM Plex Sans for UI, Barlow Semi Condensed for display/KPI, JetBrains Mono for numbers/case IDs
+   Natuna Sakti — Modern UI Theme
+   Typography: Geist for UI & headings, Geist Mono for numbers/case IDs
    ============================================================ */
 
 * { box-sizing: border-box; }
@@ -71,15 +71,14 @@ body::-webkit-scrollbar-thumb:hover,
   grid-template-columns: auto 1fr;
   width: 100%;
   height: 100vh;
-  font-family: var(--font-sans, 'IBM Plex Sans', system-ui, -apple-system, sans-serif);
+  font-family: var(--font-sans);
   font-size: 0.94rem;
   color: var(--text);
   background: var(--gradient-bg);
   overflow: hidden;
   line-height: 1.5;
   letter-spacing: 0;
-  -webkit-font-smoothing: antialiased;
-  font-feature-settings: "ss01", "cv11";
+  text-rendering: optimizeLegibility;
 }
 
 .ns-app h1,
@@ -91,7 +90,8 @@ body::-webkit-scrollbar-thumb:hover,
 .ns-app .ns-page-title,
 .ns-app .ns-detail-title,
 .ns-app .ns-brand-title {
-  font-family: var(--font-display, 'Barlow Semi Condensed', 'IBM Plex Sans', system-ui, sans-serif);
+  font-family: var(--font-display);
+  letter-spacing: -0.02em;
 }
 
 .ns-app[data-mode="light"] { color-scheme: light; }
@@ -114,7 +114,7 @@ body::-webkit-scrollbar-thumb:hover,
 
 /* ============ Sidebar (Desktop Collapsible 248px <-> 68px icon rail; Mobile Drawer) ============ */
 .ns-sidebar {
-  position: relative; z-index: 2;
+  position: relative; z-index: 25;
   width: 248px; padding: 16px 12px 14px;
   height: 100vh;
   background: var(--bg-sidebar, var(--surface));
@@ -124,7 +124,8 @@ body::-webkit-scrollbar-thumb:hover,
   display: flex; flex-direction: column; gap: 14px;
   transition: width 220ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)), padding 220ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1));
 }
-.ns-sidebar.is-collapsed { width: 68px; padding: 16px 8px 14px; }
+.ns-sidebar.is-collapsed { width: 68px; padding: 16px 8px 14px; z-index: 45; }
+.ns-sidebar.is-collapsed .ns-nav { overflow: visible; }
 
 .ns-brand { display: flex; align-items: center; gap: 12px; padding: 4px 6px 8px; }
 .ns-logo-wrap { position: relative; width: 36px; height: 36px; display: grid; place-items: center; flex-shrink: 0; }
@@ -139,7 +140,7 @@ body::-webkit-scrollbar-thumb:hover,
 .ns-brand-title { font-size: 15px; font-weight: 700; letter-spacing: 0; }
 .ns-brand-sub { font-size: 11.5px; color: var(--text-3); letter-spacing: 0.02em; text-transform: uppercase; }
 
-.ns-nav { display: flex; flex-direction: column; gap: 2px; flex: 1; overflow-y: auto; }
+.ns-nav { position: relative; display: flex; flex-direction: column; gap: 2px; flex: 1; overflow-y: auto; }
 .ns-nav::-webkit-scrollbar { width: 4px; }
 .ns-nav::-webkit-scrollbar-thumb { background: rgba(148, 197, 255, 0.22); border-radius: 2px; }
 
@@ -284,8 +285,9 @@ body::-webkit-scrollbar-thumb:hover,
 
 .ns-live {
   display: flex; align-items: center; gap: 8px;
-  padding: 6px 12px;
-  border-radius: 4px;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 8px;
   background: var(--control-bg, var(--surface-2));
   border: 1px solid var(--control-border, var(--border));
   box-shadow: var(--control-shadow, none);
@@ -320,8 +322,8 @@ body::-webkit-scrollbar-thumb:hover,
 
 .ns-page-header { display: flex; align-items: flex-end; justify-content: space-between; }
 .ns-h1 {
-  font-family: var(--font-display, 'Barlow Semi Condensed', 'IBM Plex Sans', sans-serif);
-  font-size: 2.15rem; font-weight: 700; letter-spacing: -0.01em;
+  font-family: var(--font-display);
+  font-size: 2.15rem; font-weight: 700; letter-spacing: -0.025em;
   margin: 0; line-height: 1.1;
   text-wrap: balance;
 }
@@ -377,8 +379,8 @@ body::-webkit-scrollbar-thumb:hover,
 .ns-stat-delta.is-down { color: var(--danger); }
 .ns-stat-value-row { display: flex; align-items: baseline; gap: 8px; }
 .ns-stat-value {
-  font-family: var(--font-display, 'Barlow Semi Condensed', 'IBM Plex Sans', sans-serif);
-  font-size: 2.35rem; font-weight: 700; letter-spacing: 0; line-height: 1;
+  font-family: var(--font-display);
+  font-size: 2.35rem; font-weight: 700; letter-spacing: -0.025em; line-height: 1;
   color: var(--text);
   font-variant-numeric: tabular-nums;
 }
@@ -409,11 +411,11 @@ body::-webkit-scrollbar-thumb:hover,
   display: flex; align-items: center; gap: 8px;
   flex: 1; max-width: 380px;
   padding: 0 12px;
-  height: 38px;
+  height: 36px;
   background: var(--control-bg, var(--surface-2));
   border: 1px solid var(--control-border, var(--border));
   box-shadow: var(--control-shadow, none);
-  border-radius: 6px;
+  border-radius: 8px;
   color: var(--text-3);
   transition: all 150ms;
 }
@@ -434,11 +436,11 @@ body::-webkit-scrollbar-thumb:hover,
 .ns-filter-chip { position: relative; }
 .ns-chip-btn {
   display: inline-flex; align-items: center; gap: 6px;
-  height: 38px; padding: 0 13px;
+  height: 36px; padding: 0 13px;
   background: var(--control-bg, var(--surface-2));
   border: 1px solid var(--control-border, var(--border));
   box-shadow: var(--control-shadow, none);
-  border-radius: 6px;
+  border-radius: 8px;
   font: inherit; font-size: 0.88rem; color: var(--text);
   cursor: pointer;
   transition: all 150ms;
@@ -453,9 +455,9 @@ body::-webkit-scrollbar-thumb:hover,
   background: var(--bg2, #fff);
   border: 1px solid var(--border);
   border-top: 2px solid var(--p3-cyan, var(--accent));
-  border-radius: 8px;
-  padding: 5px;
-  box-shadow: 0 12px 32px rgba(2, 12, 32, 0.25);
+  border-radius: 12px;
+  padding: 6px;
+  box-shadow: 0 14px 36px rgba(2, 12, 32, 0.28);
   display: flex; flex-direction: column; gap: 2px;
   animation: ns-slideDown 170ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
@@ -478,13 +480,13 @@ body::-webkit-scrollbar-thumb:hover,
 .ns-sync-count { font-size: 0.85rem; color: var(--text); }
 .ns-sync-num { font-weight: 700; font-variant-numeric: tabular-nums; }
 .ns-sync-total { color: var(--text-3); margin-left: 2px; }
-.ns-sync-last { font-size: 0.78rem; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.ns-sync-last { font-size: 0.8125rem; color: var(--text-2); font-variant-numeric: tabular-nums; }
 
 .ns-btn {
   display: inline-flex; align-items: center; gap: 7px;
-  height: 38px; padding: 0 15px;
-  border: 1px solid transparent; border-radius: 6px; cursor: pointer;
-  font: inherit; font-size: 0.88rem; font-weight: 600;
+  height: 36px; padding: 0 14px;
+  border: 1px solid transparent; border-radius: 8px; cursor: pointer;
+  font: inherit; font-size: 0.86rem; font-weight: 600;
   transition: all 150ms var(--p3-ease, ease);
 }
 .ns-btn:disabled { opacity: 0.6; cursor: not-allowed; }
@@ -548,7 +550,7 @@ body::-webkit-scrollbar-thumb:hover,
   border-bottom: 1.5px solid var(--border);
   background: var(--surface-2);
 }
-.ns-th { font-size: 0.78rem; font-weight: 700; color: var(--text-2); text-transform: uppercase; letter-spacing: 0.04em; }
+.ns-th { font-size: 0.78rem; font-weight: 700; color: var(--text-2); text-transform: uppercase; letter-spacing: 0.045em; }
 
 .ns-table-body { display: flex; flex-direction: column; }
 .ns-tr {
@@ -571,7 +573,7 @@ body::-webkit-scrollbar-thumb:hover,
 
 .ns-td { font-size: 0.92rem; color: var(--text); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ns-th-no { font-variant-numeric: tabular-nums; color: var(--text-3); font-weight: 600; }
-.ns-nomor-mono { font-family: var(--font-mono, "JetBrains Mono", monospace); font-size: 0.88rem; font-weight: 600; letter-spacing: 0; }
+.ns-nomor-mono { font-family: var(--font-mono); font-size: 0.88rem; font-weight: 600; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }
 .ns-pihak { color: var(--text); font-weight: 500; }
 
 .ns-pill {
@@ -631,12 +633,10 @@ body::-webkit-scrollbar-thumb:hover,
   position: fixed !important;
   inset: 0 !important;
   z-index: var(--z-backdrop, 910);
-  background: rgba(6, 12, 24, 0.5);
+  background: rgba(6, 12, 24, 0.52);
   backdrop-filter: blur(5px);
   -webkit-backdrop-filter: blur(5px);
-  animation: ns-fade 180ms ease-out;
 }
-@keyframes ns-fade { from { opacity: 0; } }
 
 .ns-detail-panel {
   position: fixed !important;
@@ -651,31 +651,39 @@ body::-webkit-scrollbar-thumb:hover,
   border-left: 3px solid var(--p3-cyan, var(--accent));
   display: flex;
   flex-direction: column;
-  animation: ns-slideIn 220ms cubic-bezier(0.16, 1, 0.3, 1);
   box-shadow: -20px 0 60px -20px rgba(2, 12, 32, 0.45);
 }
-@keyframes ns-slideIn { from { transform: translateX(100%); } }
 
-/* Global route transition & shared Persona 3 Reload keyframes */
+/* Global route transition & shared UI keyframes */
 .ns-p3-page-enter-active {
-  transition: opacity 210ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)), transform 210ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)), clip-path 210ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1));
+  transition: opacity 170ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)), transform 170ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1));
 }
 .ns-p3-page-leave-active {
-  transition: opacity 110ms ease-in, transform 110ms ease-in;
+  transition: opacity 90ms ease-in, transform 90ms ease-in;
 }
 .ns-p3-page-enter-from {
   opacity: 0;
-  transform: translateX(18px);
-  clip-path: polygon(4% 0, 100% 0, 100% 100%, 0% 100%);
+  transform: translateX(8px);
 }
 .ns-p3-page-enter-to {
   opacity: 1;
   transform: translateX(0);
-  clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%);
 }
 .ns-p3-page-leave-to {
   opacity: 0;
-  transform: translateX(-10px);
+  transform: translateX(-6px);
+}
+
+:root.is-reduced-motion .ns-p3-page-enter-active,
+:root.is-reduced-motion .ns-p3-page-leave-active {
+  transition-duration: 0.01ms !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ns-p3-page-enter-active,
+  .ns-p3-page-leave-active {
+    transition-duration: 0.01ms !important;
+  }
 }
 
 @keyframes ns-p3-row-in {
@@ -720,12 +728,28 @@ html.ns-reduced-motion *::after {
 }
 
 [data-mode="dark"] .ns-chip-menu {
-  background: var(--bg-dark, #1a1d23);
-  box-shadow: 0 8px 32px rgba(0,0,0,0.4);
+  background: var(--bg-2, #0E192D);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.5);
 }
 
 [data-mode="dark"] .ns-detail-panel {
-  background: var(--bg-dark, #1a1d23);
+  background: var(--bg-2, #0E192D);
+}
+
+.ns-pop-enter-active {
+  transition: opacity 160ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)), transform 160ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1));
+}
+.ns-pop-leave-active {
+  transition: opacity 110ms ease-in, transform 110ms ease-in;
+}
+.ns-pop-enter-from,
+.ns-pop-leave-to {
+  opacity: 0;
+  transform: translateY(-6px) scale(0.98);
+}
+
+[data-mode="light"] :is(.ns-c-big-card, .ns-c-mini-card, .ns-c-avg-card, .ns-c-page-stats-strip, .ns-register, .sc-card, .sc-kpi, .sc-cat-card, .sc-table-wrap, .eis-hero, .eis-register, .sync-last-bar, .sync-detail) {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), var(--card-shadow);
 }
 
 .ns-detail-head {
@@ -736,10 +760,10 @@ html.ns-reduced-motion *::after {
 .ns-detail-eyebrow { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
 .ns-detail-no-label { font-size: 0.78rem; color: var(--text-3); letter-spacing: 0.04em; text-transform: uppercase; font-weight: 700; }
 .ns-detail-title {
-  font-family: var(--font-display, 'Barlow Semi Condensed', 'IBM Plex Sans', sans-serif);
-  font-size: 1.5rem; font-weight: 700; letter-spacing: 0;
+  font-family: var(--font-display);
+  font-size: 1.5rem; font-weight: 700; letter-spacing: -0.015em;
   margin: 0;
-  font-feature-settings: "tnum";
+  font-variant-numeric: tabular-nums;
 }
 .ns-detail-pihak { margin-top: 4px; font-size: 0.92rem; color: var(--text-2); }
 
@@ -825,7 +849,7 @@ html.ns-reduced-motion *::after {
   border: 1px solid var(--border);
   border-radius: 8px;
 }
-.ns-detail-field-label { font-size: 0.76rem; color: var(--text-3); letter-spacing: 0.03em; text-transform: uppercase; font-weight: 700; }
+.ns-detail-field-label { font-size: 0.8125rem; color: var(--text-2); letter-spacing: 0.03em; text-transform: uppercase; font-weight: 700; }
 .ns-detail-field-value { font-size: 0.92rem; color: var(--text); margin-top: 3px; font-weight: 500; line-height: 1.45; }
 
 .ns-detail-actions { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -864,7 +888,7 @@ html.ns-reduced-motion *::after {
 }
 
 .ns-btn:active:not(:disabled) {
-  transform: scale(0.96);
+  transform: scale(0.98);
 }
 
 /* Card hover effect */
@@ -959,21 +983,22 @@ html.ns-reduced-motion *::after {
 .ns-stagger > *:nth-child(5) { animation-delay: calc(var(--stagger-delay) * 4); }
 .ns-stagger > *:nth-child(6) { animation-delay: calc(var(--stagger-delay) * 5); }
 
-/* Shimmer effect for loading */
+/* Shimmer effect for loading (diagonal cyan sweep) */
 .ns-shimmer {
   background: linear-gradient(
-    90deg,
-    var(--surface-2) 0%,
-    var(--border) 50%,
-    var(--surface-2) 100%
+    115deg,
+    var(--surface-2) 15%,
+    color-mix(in srgb, var(--p3-cyan, var(--accent)) 18%, var(--surface-2)) 45%,
+    color-mix(in srgb, var(--p3-cyan, var(--accent)) 8%, var(--border)) 52%,
+    var(--surface-2) 80%
   );
-  background-size: 200% 100%;
-  animation: ns-shimmer 1.5s ease-in-out infinite;
+  background-size: 240% 100%;
+  animation: ns-shimmer 1.35s var(--p3-ease, ease-in-out) infinite;
 }
 
 @keyframes ns-shimmer {
-  0% { background-position: 200% 0; }
-  100% { background-position: -200% 0; }
+  0% { background-position: 120% 0; }
+  100% { background-position: -120% 0; }
 }
 
 /* Pulse animation */
@@ -1205,7 +1230,7 @@ html.ns-reduced-motion *::after {
   background: var(--surface2);
   font-size: 10.5px;
   font-weight: 500;
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--font-mono);
   color: var(--text3);
 }
 

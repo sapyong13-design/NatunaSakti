@@ -1,12 +1,53 @@
 <script setup>
-import { ref, nextTick } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 const activeTab = ref('data')
 const tabButtons = ref([])
+const tabListRef = ref(null)
+const tabSlider = ref({ left: 0, width: 0, visible: false })
+let tabResizeObserver = null
 const tabs = [
     { key: 'data', label: 'Data Perkara' },
     { key: 'leaderboard', label: 'Leaderboard Hakim' }
 ]
+
+async function syncTabSlider() {
+    await nextTick()
+    const idx = tabs.findIndex(t => t.key === activeTab.value)
+    const btn = tabButtons.value[idx]
+    if (!btn) {
+        tabSlider.value = { left: 0, width: 0, visible: false }
+        return
+    }
+    tabSlider.value = {
+        left: btn.offsetLeft,
+        width: btn.offsetWidth,
+        visible: true
+    }
+}
+
+const tabSliderStyle = computed(() => ({
+    transform: `translateX(${tabSlider.value.left}px)`,
+    width: `${tabSlider.value.width}px`,
+    opacity: tabSlider.value.visible ? 1 : 0
+}))
+
+watch(activeTab, () => { void syncTabSlider() })
+
+onMounted(() => {
+    void syncTabSlider()
+    if (typeof document !== 'undefined' && document.fonts?.ready) {
+        document.fonts.ready.then(() => { void syncTabSlider() }).catch(() => {})
+    }
+    if (typeof ResizeObserver !== 'undefined' && tabListRef.value) {
+        tabResizeObserver = new ResizeObserver(() => { void syncTabSlider() })
+        tabResizeObserver.observe(tabListRef.value)
+    }
+})
+
+onBeforeUnmount(() => {
+    tabResizeObserver?.disconnect()
+})
 
 async function onTabKeydown(event, index) {
     let target
@@ -24,11 +65,17 @@ async function onTabKeydown(event, index) {
 
 <template>
     <div class="dashboard-tabs">
-        <div class="dashboard-tab-list" role="tablist" aria-label="Tampilan dashboard">
-            <button v-for="(tab, index) in tabs" :id="`dashboard-tab-${tab.key}`" :key="tab.key" :ref="el => tabButtons[index] = el"
-                type="button" role="tab" :aria-selected="activeTab === tab.key"
-                :aria-controls="`dashboard-panel-${tab.key}`" :tabindex="activeTab === tab.key ? 0 : -1"
-                @click="activeTab = tab.key" @keydown="onTabKeydown($event, index)">{{ tab.label }}</button>
+        <div class="dashboard-tabs-bar">
+            <div ref="tabListRef" class="dashboard-tab-list" role="tablist" aria-label="Tampilan dashboard">
+                <span class="dashboard-tab-slider" :style="tabSliderStyle" aria-hidden="true" />
+                <button v-for="(tab, index) in tabs" :id="`dashboard-tab-${tab.key}`" :key="tab.key" :ref="el => tabButtons[index] = el"
+                    type="button" role="tab" :aria-selected="activeTab === tab.key"
+                    :aria-controls="`dashboard-panel-${tab.key}`" :tabindex="activeTab === tab.key ? 0 : -1"
+                    @click="activeTab = tab.key" @keydown="onTabKeydown($event, index)">{{ tab.label }}</button>
+            </div>
+            <div v-if="$slots.actions" class="dashboard-tabs-actions">
+                <slot name="actions" :active-tab="activeTab" />
+            </div>
         </div>
         <section v-for="tab in tabs" :id="`dashboard-panel-${tab.key}`" :key="tab.key"
             role="tabpanel" :aria-labelledby="`dashboard-tab-${tab.key}`" :hidden="activeTab !== tab.key" tabindex="0">
@@ -38,12 +85,36 @@ async function onTabKeydown(event, index) {
 </template>
 
 <style scoped>
-.dashboard-tab-list { display: flex; gap: 6px; margin-bottom: 20px; border-bottom: 2px solid var(--border); }
+.dashboard-tabs-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-bottom: 18px;
+    border-bottom: 2px solid var(--border);
+}
+.dashboard-tab-list { position: relative; display: flex; gap: 6px; }
+.dashboard-tabs-actions { display: flex; align-items: center; gap: 8px; padding-bottom: 4px; }
+.dashboard-tab-slider {
+    position: absolute;
+    left: 0;
+    bottom: 0;
+    height: 3px;
+    border-radius: 3px 3px 0 0;
+    background: var(--p3-cyan, #38bdf8);
+    box-shadow: 0 0 10px color-mix(in srgb, var(--p3-cyan, #38bdf8) 55%, transparent);
+    pointer-events: none;
+    z-index: 2;
+    transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), width 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease;
+}
 .dashboard-tab-list button {
     position: relative;
-    font-family: var(--font-display, 'Barlow Semi Condensed', 'IBM Plex Sans', sans-serif);
-    font-size: 1rem;
+    z-index: 1;
+    font-family: var(--font-display);
+    font-size: 0.96rem;
     font-weight: 700;
+    letter-spacing: -0.01em;
     color: var(--text-2);
     background: transparent;
     border: 0;

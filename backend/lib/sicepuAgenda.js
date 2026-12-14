@@ -228,7 +228,13 @@ function classifyAgenda(rawAgenda, context = {}) {
             label: 'Sifat Sidang: Terbuka untuk Umum (Putusan Akhir)',
             required: true
         });
-    } else if (context.requiresAnonymization) {
+    } else if (context.allowsFlexibleExamination) {
+        expectedRequirements.push({
+            id: 'hearing_visibility',
+            label: 'Sifat Sidang: Terbuka / Tertutup (Sesuai Majelis)',
+            required: true
+        });
+    } else if (context.requiresClosedExamination ?? context.requiresAnonymization) {
         expectedRequirements.push({
             id: 'hearing_visibility',
             label: 'Sifat Sidang: Tertutup untuk Umum',

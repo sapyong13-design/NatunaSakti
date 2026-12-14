@@ -9,6 +9,7 @@ const props = defineProps({
 })
 
 const staffStatsSearch = ref('')
+const showTrendTable = ref(false)
 
 const filteredStaffCompliance = computed(() => {
     const rows = props.statsData?.staffCompliance || props.fallbackStaffCompliance || []
@@ -105,9 +106,7 @@ const trendChartBars = computed(() => {
             <div class="sc-rule-group-head">
                 <div>
                     <h2 class="sc-card-title">Rekap Kelengkapan Entri Bulanan per Petugas</h2>
-                    <p class="sc-card-desc">
-                        Mengukur kelengkapan perkara yang ditangani tiap Panitera Pengganti &amp; Jurusita pada bulan berjalan &amp; perkara aktif.
-                    </p>
+                    <p class="sc-card-desc">Bulan berjalan &amp; perkara aktif</p>
                 </div>
                 <input
                     v-model="staffStatsSearch"
@@ -174,7 +173,7 @@ const trendChartBars = computed(() => {
             <div class="sc-rule-group-head">
                 <div>
                     <h2 class="sc-card-title">Tren Harian Pemeriksaan (14 Hari Terakhir)</h2>
-                    <p class="sc-card-desc">Perbandingan sidang selesai dengan poin temuan harian (titik hijau menandakan hari tuntas All-Clear).</p>
+                    <p class="sc-card-desc">Titik hijau = All-Clear</p>
                 </div>
                 <div v-if="trendChartBars.length" class="sc-meta-inline">
                     <span class="sc-chip"><span class="sc-dot" style="color: var(--p3-cyan)"></span>Sidang selesai</span>
@@ -189,9 +188,10 @@ const trendChartBars = computed(() => {
                     <svg viewBox="0 0 680 140" class="sc-trend-svg" role="img" aria-label="Grafik tren harian pemeriksaan 14 hari terakhir">
                         <line x1="24" x2="668" y1="110" y2="110" stroke="var(--border)" stroke-width="1" />
                         <line x1="24" x2="668" y1="58" y2="58" stroke="var(--border)" stroke-opacity="0.6" stroke-dasharray="3 3" />
-                        <g v-for="b in trendChartBars" :key="b.key">
+                        <g v-for="(b, idx) in trendChartBars" :key="b.key" :style="{ '--bar-idx': Math.min(idx, 13) }">
                             <title>{{ b.key }} · Sidang selesai: {{ b.hearings }} · Temuan: {{ b.findings }}</title>
                             <rect
+                                class="sc-chart-bar"
                                 :x="b.xH"
                                 :y="b.yH"
                                 :width="b.barW"
@@ -201,6 +201,7 @@ const trendChartBars = computed(() => {
                                 fill-opacity="0.85"
                             />
                             <rect
+                                class="sc-chart-bar"
                                 :x="b.xF"
                                 :y="b.yF"
                                 :width="b.barW"
@@ -220,13 +221,25 @@ const trendChartBars = computed(() => {
                                 :x="b.centerX"
                                 y="128"
                                 text-anchor="middle"
-                                font-size="10"
-                                fill="var(--text-3)"
+                                font-size="11"
+                                fill="var(--text-2)"
                             >{{ b.shortDate }}</text>
                         </g>
                     </svg>
                 </div>
-                <div class="sc-table-wrap">
+                <div class="sc-trend-table-toggle-row">
+                    <button
+                        type="button"
+                        class="sc-btn sc-btn-sm sc-btn-ghost sc-trend-table-toggle"
+                        :aria-expanded="showTrendTable"
+                        @click="showTrendTable = !showTrendTable"
+                    >
+                        <span>{{ showTrendTable ? 'Sembunyikan rincian tabel' : `Lihat rincian tabel (${statsData.dailyTrend.length} hari)` }}</span>
+                        <span aria-hidden="true">{{ showTrendTable ? '▴' : '▾' }}</span>
+                    </button>
+                </div>
+                <Transition name="sc-p3-drawer">
+                <div v-if="showTrendTable" class="sc-table-wrap">
                 <table class="sc-table">
                     <thead>
                         <tr>
@@ -254,7 +267,44 @@ const trendChartBars = computed(() => {
                     </tbody>
                 </table>
                 </div>
+                </Transition>
             </template>
         </section>
     </div>
 </template>
+
+<style scoped>
+.sc-chart-bar {
+    transform-box: fill-box;
+    transform-origin: center bottom;
+    animation: sc-chart-bar-rise 380ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    animation-delay: calc(var(--bar-idx, 0) * 26ms);
+}
+
+@keyframes sc-chart-bar-rise {
+    from {
+        transform: scaleY(0);
+        opacity: 0.4;
+    }
+    to {
+        transform: scaleY(1);
+        opacity: 1;
+    }
+}
+
+.sc-trend-table-toggle-row {
+    display: flex;
+    justify-content: flex-end;
+}
+
+.sc-trend-table-toggle {
+    min-height: 0;
+    height: 32px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .sc-chart-bar {
+        animation: none;
+    }
+}
+</style>

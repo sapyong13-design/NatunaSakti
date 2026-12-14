@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted, watch, nextTick } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import PageHeader from '../components/shell/PageHeader.vue'
 import StatsStrip from '../components/dashboard/StatsStrip.vue'
@@ -14,7 +14,6 @@ import PerkaraTable from '../components/dashboard/PerkaraTable.vue'
 import KanbanBoard from '../components/dashboard/KanbanBoard.vue'
 import DetailPanel from '../components/dashboard/DetailPanel.vue'
 import EmptyState from '../components/base/EmptyState.vue'
-import Toggles from '../components/dashboard/Toggles.vue'
 import Icon from '../components/Icon.vue'
 import { useToast } from '../composables/useToast'
 import { getPerkara, getPerkaraById, getSippStatus, getPerkaraTrendMonthly, getPerkaraTrendYearly } from '../lib/api'
@@ -58,6 +57,30 @@ const syncClusterRef = ref(null)
 const currentPage = ref(1)
 const itemsPerPage = 100
 let syncingRouteState = false
+
+const showAnalytics = ref(typeof localStorage === 'undefined' || localStorage.getItem('ns-dashboard-analytics') !== '0')
+const viewMenuOpen = ref(false)
+const viewMenuRef = ref(null)
+function toggleAnalytics() {
+    showAnalytics.value = !showAnalytics.value
+    try {
+        localStorage.setItem('ns-dashboard-analytics', showAnalytics.value ? '1' : '0')
+    } catch {
+        // Ignore storage errors.
+    }
+}
+function setDensity(val) {
+    density.value = val
+    document.documentElement.dataset.density = val
+}
+function onDocClickForViewMenu(event) {
+    if (viewMenuOpen.value && viewMenuRef.value && !viewMenuRef.value.contains(event.target)) {
+        viewMenuOpen.value = false
+    }
+}
+function onKeydownForViewMenu(event) {
+    if (event.key === 'Escape') viewMenuOpen.value = false
+}
 
 function applyRouteState() {
     const state = dashboardStateFromQuery(route.query)
@@ -279,9 +302,14 @@ const avgBars = computed(() => {
     ]
 })
 
-const syncRate = computed(() => {
-    if (!syncStatus.value.total) return '-'
-    return ((syncStatus.value.sipp_synced / syncStatus.value.total) * 100).toFixed(1)
+const minutasiRatio = computed(() => {
+    const total = rows.value.length
+    if (!total) return { rate: '0.00', deltaText: 'Belum ada data' }
+    const finalized = rows.value.filter(r => !isPerkaraAktif(r)).length
+    return {
+        rate: ((finalized / total) * 100).toFixed(2),
+        deltaText: `${finalized.toLocaleString('id-ID')} selesai`
+    }
 })
 
 const attentionStats = computed(() => getOperationalTriageStats(rows.value, syncStatus.value, todayWibIso))
@@ -331,9 +359,11 @@ watch(filterTahun, () => {
     loadTrendData()
 })
 
-async function loadAll() {
-    loading.value = true
-    loadError.value = ''
+async function loadAll({ silent = false } = {}) {
+    if (!silent) {
+        loading.value = true
+        loadError.value = ''
+    }
     try {
         const [perkaraRes, statusRes] = await Promise.all([
             getPerkara({ limit: 5000 }),
@@ -344,10 +374,15 @@ async function loadAll() {
         await loadTrendData()
     } catch (err) {
         console.error('Load failed:', err.message)
-        loadError.value = err.message || 'Gagal memuat data perkara'
+        if (!silent) loadError.value = err.message || 'Gagal memuat data perkara'
     } finally {
-        loading.value = false
+        if (!silent) loading.value = false
     }
+}
+
+function onExternalSippSynced(event) {
+    if (event?.detail?.source === 'dashboard') return
+    void loadAll({ silent: true })
 }
 
 function onRowDeleted(nomor) {
@@ -374,7 +409,7 @@ function handleRefresh() {
     loadAll()
     showToast('success', 'Data diperbarui')
     // Trigger notification check
-    window.dispatchEvent(new CustomEvent('sipp-synced'))
+    window.dispatchEvent(new CustomEvent('sipp-synced', { detail: { source: 'dashboard' } }))
 }
 
 // Save scroll position before opening detail panel
@@ -426,13 +461,23 @@ watch(selectedRow, (newVal, oldVal) => {
     }
 })
 
+let modeObserver = null
 onMounted(() => {
     applyRouteState()
     loadAll()
-    const observer = new MutationObserver(() => {
+    modeObserver = new MutationObserver(() => {
         isDark.value = document.documentElement.dataset.mode === 'dark'
     })
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-mode'] })
+    modeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-mode'] })
+    document.addEventListener('click', onDocClickForViewMenu)
+    document.addEventListener('keydown', onKeydownForViewMenu)
+    window.addEventListener('sipp-synced', onExternalSippSynced)
+})
+onUnmounted(() => {
+    modeObserver?.disconnect()
+    document.removeEventListener('click', onDocClickForViewMenu)
+    document.removeEventListener('keydown', onKeydownForViewMenu)
+    window.removeEventListener('sipp-synced', onExternalSippSynced)
 })
 </script>
 
@@ -441,7 +486,7 @@ onMounted(() => {
         <PageHeader
             eyebrow="Dashboard"
             title="Data Perkara"
-            sub="Daftar perkara aktif disinkronkan dengan SIPP"
+            sub="Register perkara PN Natuna (auto-sinkron SIPP tiap 10 menit)"
         >
             <StatsStrip :stats="stats" />
         </PageHeader>
@@ -456,8 +501,22 @@ onMounted(() => {
         </div>
 
         <DashboardTabs>
+        <template #actions="{ activeTab }">
+            <button
+                v-if="activeTab === 'data'"
+                type="button"
+                class="ns-analytics-toggle"
+                :aria-expanded="showAnalytics"
+                @click="toggleAnalytics"
+            >
+                <Icon name="chartBar" :size="14" />
+                <span>{{ showAnalytics ? 'Sembunyikan Grafik' : 'Tampilkan Grafik' }}</span>
+                <span aria-hidden="true">{{ showAnalytics ? '▴' : '▾' }}</span>
+            </button>
+        </template>
         <template #data>
-        <div class="ns-c-cards-row">
+        <Transition name="ns-pop">
+        <div v-if="showAnalytics" class="ns-c-cards-row">
             <div class="ns-c-trend-wrapper">
                 <TrendCard
                     :data="trendData"
@@ -484,15 +543,16 @@ onMounted(() => {
                     </div>
                 </div>
                 <MiniStatCard
-                    label="Sinkronisasi SIPP"
-                    :value="syncRate"
+                    label="Rasio Minutasi"
+                    :value="minutasiRatio.rate"
                     unit="%"
-                    delta-text="Stabil"
+                    :delta-text="minutasiRatio.deltaText"
                     delta-trend="up"
-                    delta-icon="activity"
+                    delta-icon="fileCheck"
                 />
             </div>
         </div>
+        </Transition>
 
         <div class="ns-toolbar">
             <ToolbarFilters
@@ -504,27 +564,76 @@ onMounted(() => {
                 :tahun-options="tahunOptions"
             />
             <div class="ns-toolbar-action-row">
-                <div class="ns-view-toggle" aria-label="Mode tampilan">
+                <div ref="viewMenuRef" class="ns-view-popover-wrap">
                     <button
-                        class="ns-view-btn"
-                        :class="{ active: viewMode === 'table' }"
-                        aria-label="Tampilkan tabel"
-                        @click="viewMode = 'table'"
-                        title="Tabel"
+                        type="button"
+                        class="ns-view-trigger"
+                        :class="{ 'is-open': viewMenuOpen }"
+                        :aria-expanded="viewMenuOpen"
+                        aria-haspopup="dialog"
+                        @click.stop="viewMenuOpen = !viewMenuOpen"
                     >
-                        <Icon name="table" :size="15" />
+                        <Icon :name="viewMode === 'kanban' ? 'layoutGrid' : 'table'" :size="14" />
+                        <span>Tampilan</span>
+                        <Icon name="chevronDown" :size="13" />
                     </button>
-                    <button
-                        class="ns-view-btn"
-                        :class="{ active: viewMode === 'kanban' }"
-                        aria-label="Tampilkan kanban"
-                        @click="viewMode = 'kanban'"
-                        title="Kanban"
-                    >
-                        <Icon name="layoutGrid" :size="15" />
-                    </button>
+                    <Transition name="ns-pop">
+                        <div v-if="viewMenuOpen" class="ns-view-popover" role="dialog" aria-label="Pengaturan tampilan tabel">
+                            <div class="ns-view-pop-section">
+                                <span class="ns-view-pop-label">Mode</span>
+                                <div class="ns-view-pop-seg">
+                                    <button
+                                        type="button"
+                                        class="ns-view-pop-btn"
+                                        :class="{ 'is-active': viewMode === 'table' }"
+                                        @click="viewMode = 'table'"
+                                    >
+                                        <Icon name="table" :size="13" />
+                                        <span>Tabel</span>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        class="ns-view-pop-btn"
+                                        :class="{ 'is-active': viewMode === 'kanban' }"
+                                        @click="viewMode = 'kanban'"
+                                    >
+                                        <Icon name="layoutGrid" :size="13" />
+                                        <span>Kanban</span>
+                                    </button>
+                                </div>
+                            </div>
+                            <div class="ns-view-pop-section">
+                                <span class="ns-view-pop-label">Kerapatan</span>
+                                <div class="ns-view-pop-seg">
+                                    <button
+                                        type="button"
+                                        class="ns-view-pop-btn"
+                                        :class="{ 'is-active': density === 'compact' }"
+                                        @click="setDensity('compact')"
+                                    >
+                                        Rapat
+                                    </button>
+                                    <button
+                                        type="button"
+                                        class="ns-view-pop-btn"
+                                        :class="{ 'is-active': density === 'default' }"
+                                        @click="setDensity('default')"
+                                    >
+                                        Normal
+                                    </button>
+                                    <button
+                                        type="button"
+                                        class="ns-view-pop-btn"
+                                        :class="{ 'is-active': density === 'spacious' }"
+                                        @click="setDensity('spacious')"
+                                    >
+                                        Lega
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    </Transition>
                 </div>
-                <Toggles type="density" v-model="density" />
                 <SyncCluster ref="syncClusterRef" :count="filtered.length" :total="rows.length" @synced="loadAll" />
                 <QuickActions :rows="filtered" @refresh="handleRefresh" />
             </div>
@@ -614,6 +723,7 @@ onMounted(() => {
                 :rows="paginatedRows"
                 :start-index="(currentPage - 1) * itemsPerPage"
                 :upcoming-perkara-numbers="upcomingPerkaraNumbers"
+                :selected-id="selectedRow?.id ?? selectedRow?.nomor_perkara ?? null"
                 :density="density"
                 :sort-by="sortBy"
                 :sort-dir="sortDir"
@@ -734,6 +844,31 @@ onMounted(() => {
     flex-shrink: 0;
 }
 
+.ns-analytics-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 0;
+    height: 32px;
+    padding: 0 11px;
+    border-radius: 7px;
+    border: 1px solid var(--control-border, var(--border));
+    background: var(--control-bg, var(--bg-2));
+    box-shadow: var(--control-shadow, none);
+    color: var(--text-2);
+    font: inherit;
+    font-size: 0.8rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: border-color 150ms ease, color 150ms ease, background 150ms ease;
+}
+
+.ns-analytics-toggle:hover {
+    border-color: var(--p3-cyan, var(--accent));
+    color: var(--accent);
+    background: var(--control-hover, var(--surface-2));
+}
+
 .ns-c-avg-card {
     flex: 1;
     background: var(--bg-2, #fff);
@@ -818,7 +953,7 @@ onMounted(() => {
 }
 
 .ns-c-avg-value {
-    font-family: var(--font-display, 'Barlow Semi Condensed', sans-serif);
+    font-family: var(--font-display);
     font-size: 1.05rem;
     font-weight: 700;
     font-variant-numeric: tabular-nums;
@@ -1086,7 +1221,7 @@ onMounted(() => {
 
 .ns-attention-value {
     color: var(--text);
-    font-family: "JetBrains Mono", monospace;
+    font-family: var(--font-mono);
     font-size: 15px;
     font-variant-numeric: tabular-nums;
 }
@@ -1193,49 +1328,104 @@ onMounted(() => {
     border-bottom: none;
 }
 
-/* View Mode Toggle */
-.ns-view-toggle {
-    display: flex;
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    box-shadow: var(--card-shadow, none);
-    padding: 2px;
+/* Consolidated View Mode + Density Popover */
+.ns-view-popover-wrap {
+    position: relative;
     flex-shrink: 0;
 }
 
-.ns-view-btn {
+.ns-view-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 0;
+    height: 36px;
+    padding: 0 12px;
+    border-radius: 8px;
+    border: 1px solid var(--control-border, var(--border));
+    background: var(--control-bg, var(--bg-2));
+    box-shadow: var(--control-shadow, none);
+    color: var(--text);
+    font: inherit;
+    font-size: 0.84rem;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: border-color 150ms ease, color 150ms ease, background 150ms ease;
+}
+
+.ns-view-trigger:hover,
+.ns-view-trigger.is-open {
+    border-color: var(--p3-cyan, var(--accent));
+    background: var(--control-hover, var(--surface-2));
+    color: var(--accent);
+}
+
+.ns-view-popover {
+    position: absolute;
+    top: calc(100% + 8px);
+    right: 0;
+    z-index: var(--z-dropdown, 1200);
+    min-width: 236px;
+    padding: 12px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    border-top: 2px solid var(--p3-cyan, var(--accent));
+    background: var(--bg2, var(--bg-2));
+    box-shadow: 0 16px 36px -8px rgba(2, 12, 32, 0.28);
     display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.ns-view-pop-section {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+
+.ns-view-pop-label {
+    font-size: 0.78rem;
+    font-weight: 700;
+    color: var(--text-2);
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+}
+
+.ns-view-pop-seg {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: 1fr;
+    gap: 4px;
+    padding: 3px;
+    border-radius: 8px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+}
+
+.ns-view-pop-btn {
+    display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 36px;
-    height: 36px;
-    border: none;
+    gap: 5px;
+    min-height: 0;
+    height: 30px;
+    padding: 0 8px;
+    border: 0;
     border-radius: 6px;
     background: transparent;
-    color: var(--text-3);
+    color: var(--text-2);
+    font: inherit;
+    font-size: 0.8rem;
+    font-weight: 600;
     cursor: pointer;
-    transition: background-color 150ms ease, color 150ms ease, box-shadow 150ms ease;
+    transition: background 140ms ease, color 140ms ease;
 }
 
-.ns-view-btn:hover {
-    color: var(--text);
-    background: var(--surface-2);
-}
-
-.ns-view-btn.active {
+.ns-view-pop-btn.is-active {
+    background: var(--bg-2);
     color: var(--accent);
-    background: var(--accent-soft);
-}
-
-[data-mode="light"] .ns-view-toggle {
-    background: var(--bg3);
-    border-color: var(--border);
-}
-
-[data-mode="dark"] .ns-view-toggle {
-    background: var(--bg3);
-    border-color: var(--border);
+    box-shadow: 0 1px 3px rgba(12, 27, 51, 0.14);
 }
 
 .ns-dashboard-view {
@@ -1365,48 +1555,50 @@ onMounted(() => {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 16px 20px;
-    background: var(--surface);
+    padding: 12px 18px;
+    background: var(--bg-2, var(--surface));
     border: 1px solid var(--border);
     border-radius: 12px;
-    margin-top: 16px;
+    box-shadow: var(--card-shadow, none);
+    margin-top: 8px;
 }
 
 .ns-pagination-info {
     font-size: 13px;
-    color: var(--text2);
+    color: var(--text-2);
 }
 
 .ns-pagination-controls {
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: 6px;
 }
 
 .ns-pagination-btn {
     min-width: 36px;
-    height: 32px;
-    padding: 0 10px;
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    background: var(--bg);
+    height: 36px;
+    padding: 0 12px;
+    border: 1px solid var(--control-border, var(--border));
+    border-radius: 8px;
+    background: var(--control-bg, var(--bg));
+    box-shadow: var(--control-shadow, none);
     color: var(--text);
     font-size: 13px;
-    font-weight: 500;
+    font-weight: 600;
     cursor: pointer;
     transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
 }
 
 .ns-pagination-btn:hover:not(:disabled) {
-    border-color: var(--accent);
-    background: var(--accentSoft);
-    color: var(--accent);
+    border-color: var(--p3-cyan, var(--accent));
+    background: var(--control-hover, var(--accentSoft));
+    color: var(--p3-text-accent, var(--accent));
 }
 
 .ns-pagination-btn.is-active {
-    background: var(--accent);
-    border-color: var(--accent);
-    color: white;
+    background: var(--p3-slash-grad, var(--accent));
+    border-color: transparent;
+    color: #fff;
 }
 
 .ns-pagination-btn:disabled {
@@ -1432,7 +1624,32 @@ onMounted(() => {
         flex-wrap: wrap;
     }
 
-    .ns-c-avg-card {
+    .ns-analytics-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 0;
+    height: 32px;
+    padding: 0 11px;
+    border-radius: 7px;
+    border: 1px solid var(--control-border, var(--border));
+    background: var(--control-bg, var(--bg-2));
+    box-shadow: var(--control-shadow, none);
+    color: var(--text-2);
+    font: inherit;
+    font-size: 0.8rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: border-color 150ms ease, color 150ms ease, background 150ms ease;
+}
+
+.ns-analytics-toggle:hover {
+    border-color: var(--p3-cyan, var(--accent));
+    color: var(--accent);
+    background: var(--control-hover, var(--surface-2));
+}
+
+.ns-c-avg-card {
         flex: 1;
         min-width: 200px;
     }

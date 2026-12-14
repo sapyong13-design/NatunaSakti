@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { APP_QUICK_NOTES, CURRENT_VERSION, RELEASE_HISTORY } from '../../data/releaseNotes'
+import { APP_CREDITS, APP_QUICK_NOTES, CURRENT_VERSION, RELEASE_HISTORY } from '../../data/releaseNotes'
 import Icon from '../Icon.vue'
 
 const props = defineProps({
@@ -8,12 +8,38 @@ const props = defineProps({
 })
 
 const emit = defineEmits(['close'])
+const activeTab = ref('history')
 const selectedVersion = ref('all')
+const expandedVersions = ref(new Set([CURRENT_VERSION]))
+const brandLogoSrc = `${import.meta.env.BASE_URL}brand-logo-horizontal-dark.png?v=brand-2026b`
 
 const visibleReleases = computed(() => {
     if (selectedVersion.value === 'all') return RELEASE_HISTORY
     return RELEASE_HISTORY.filter(item => item.version === selectedVersion.value)
 })
+
+function isReleaseExpanded(version) {
+    if (selectedVersion.value !== 'all') return true
+    return expandedVersions.value.has(version)
+}
+
+function toggleReleaseExpanded(version) {
+    const next = new Set(expandedVersions.value)
+    if (next.has(version)) next.delete(version)
+    else next.add(version)
+    expandedVersions.value = next
+}
+
+function normalizeChange(entry) {
+    if (typeof entry === 'string') {
+        return { tag: 'INFO', tone: 'cyan', text: entry }
+    }
+    return {
+        tag: entry?.tag || 'INFO',
+        tone: entry?.tone || 'cyan',
+        text: entry?.text || ''
+    }
+}
 
 function onKeydown(event) {
     if (event.key === 'Escape' && props.open) {
@@ -24,7 +50,11 @@ function onKeydown(event) {
 watch(
     () => props.open,
     isOpen => {
-        if (isOpen) selectedVersion.value = 'all'
+        if (isOpen) {
+            activeTab.value = 'history'
+            selectedVersion.value = 'all'
+            expandedVersions.value = new Set([CURRENT_VERSION])
+        }
     }
 )
 
@@ -49,12 +79,16 @@ onBeforeUnmount(() => {
                 @click.self="emit('close')"
             >
                 <section class="ns-rn-modal">
-                    <header class="ns-rn-head">
-                        <div class="ns-rn-head-copy">
-                            <div class="ns-rn-eyebrow">Catatan Rilis &amp; Quick Notes</div>
-                            <div class="ns-rn-title-row">
-                                <h2 id="ns-rn-title">NatunaSakti</h2>
-                                <span class="ns-rn-ver-pill">{{ CURRENT_VERSION }}</span>
+                    <header class="ns-rn-hero">
+                        <div class="ns-rn-hero-brand">
+                            <img :src="brandLogoSrc" alt="Natuna SAKTI" class="ns-rn-brand-logo" width="900" height="372" />
+                            <div class="ns-rn-hero-copy">
+                                <span class="ns-rn-eyebrow">Catatan Rilis &amp; Tentang Aplikasi</span>
+                                <div class="ns-rn-title-row">
+                                    <h2 id="ns-rn-title" class="ns-sr-title">Natuna SAKTI</h2>
+                                    <span class="ns-rn-ver-pill">{{ CURRENT_VERSION }}</span>
+                                    <span class="ns-rn-hero-meta">{{ RELEASE_HISTORY[0]?.date }} · {{ RELEASE_HISTORY.length }} rilis</span>
+                                </div>
                             </div>
                         </div>
                         <button
@@ -67,57 +101,143 @@ onBeforeUnmount(() => {
                         </button>
                     </header>
 
+                    <div class="ns-rn-tabs" role="tablist" aria-label="Bagian catatan rilis">
+                        <button
+                            type="button"
+                            role="tab"
+                            class="ns-rn-tab"
+                            :class="{ 'is-active': activeTab === 'history' }"
+                            :aria-selected="activeTab === 'history'"
+                            @click="activeTab = 'history'"
+                        >
+                            Riwayat Perubahan ({{ RELEASE_HISTORY.length }})
+                        </button>
+                        <button
+                            type="button"
+                            role="tab"
+                            class="ns-rn-tab"
+                            :class="{ 'is-active': activeTab === 'quick' }"
+                            :aria-selected="activeTab === 'quick'"
+                            @click="activeTab = 'quick'"
+                        >
+                            Ringkasan Fitur &amp; Info
+                        </button>
+                    </div>
+
                     <div class="ns-rn-body">
-                        <div class="ns-rn-quick">
-                            <div class="ns-rn-quick-head">
-                                <strong>Quick Notes Aplikasi</strong>
-                                <p>{{ APP_QUICK_NOTES.summary }}</p>
-                            </div>
-                            <div class="ns-rn-pillar-grid">
-                                <div v-for="pillar in APP_QUICK_NOTES.pillars" :key="pillar.title" class="ns-rn-pillar">
-                                    <strong>{{ pillar.title }}</strong>
-                                    <span>{{ pillar.desc }}</span>
+                        <Transition name="ns-rn-wipe" mode="out-in">
+                            <div v-if="activeTab === 'history'" key="history" class="ns-rn-pane">
+                                <div class="ns-rn-filter-bar" role="group" aria-label="Filter versi rilis">
+                                    <button
+                                        type="button"
+                                        class="ns-rn-chip"
+                                        :class="{ 'is-active': selectedVersion === 'all' }"
+                                        @click="selectedVersion = 'all'"
+                                    >
+                                        Semua Versi
+                                    </button>
+                                    <button
+                                        v-for="rel in RELEASE_HISTORY"
+                                        :key="rel.version"
+                                        type="button"
+                                        class="ns-rn-chip"
+                                        :class="{ 'is-active': selectedVersion === rel.version }"
+                                        @click="selectedVersion = rel.version"
+                                    >
+                                        {{ rel.version }}
+                                    </button>
+                                </div>
+
+                                <div class="ns-rn-timeline">
+                                    <article
+                                        v-for="(rel, rIdx) in visibleReleases"
+                                        :key="rel.version"
+                                        class="ns-rn-item"
+                                        :class="{ 'is-latest': rel.version === CURRENT_VERSION }"
+                                        :style="{ '--rn-idx': Math.min(rIdx, 6) }"
+                                    >
+                                        <span class="ns-rn-node" aria-hidden="true" />
+                                        <div class="ns-rn-card">
+                                            <header class="ns-rn-card-head">
+                                                <div class="ns-rn-card-ver">
+                                                    <strong>{{ rel.version }}</strong>
+                                                    <span class="ns-rn-badge" :class="`is-${rel.badgeTone}`">{{ rel.badge }}</span>
+                                                </div>
+                                                <div class="ns-rn-card-meta">
+                                                    <time class="ns-rn-date">{{ rel.date }}</time>
+                                                    <button
+                                                        v-if="selectedVersion === 'all'"
+                                                        type="button"
+                                                        class="ns-rn-toggle-btn"
+                                                        :aria-expanded="isReleaseExpanded(rel.version)"
+                                                        @click="toggleReleaseExpanded(rel.version)"
+                                                    >
+                                                        {{ isReleaseExpanded(rel.version) ? 'Ringkas ▴' : `${rel.changes.length} perubahan ▾` }}
+                                                    </button>
+                                                </div>
+                                            </header>
+                                            <p class="ns-rn-summary">{{ rel.summary }}</p>
+                                            <Transition name="ns-rn-drawer">
+                                                <ul v-if="isReleaseExpanded(rel.version)" class="ns-rn-changes">
+                                                    <li v-for="(entry, idx) in rel.changes" :key="idx">
+                                                        <span class="ns-rn-tag" :class="`is-${normalizeChange(entry).tone}`">
+                                                            {{ normalizeChange(entry).tag }}
+                                                        </span>
+                                                        <span class="ns-rn-change-text">{{ normalizeChange(entry).text }}</span>
+                                                    </li>
+                                                </ul>
+                                            </Transition>
+                                        </div>
+                                    </article>
                                 </div>
                             </div>
-                        </div>
 
-                        <div class="ns-rn-filter-bar" role="group" aria-label="Pilih versi rilis">
-                            <button
-                                type="button"
-                                class="ns-rn-chip"
-                                :class="{ 'is-active': selectedVersion === 'all' }"
-                                @click="selectedVersion = 'all'"
-                            >
-                                Semua Versi ({{ RELEASE_HISTORY.length }})
-                            </button>
-                            <button
-                                v-for="rel in RELEASE_HISTORY"
-                                :key="rel.version"
-                                type="button"
-                                class="ns-rn-chip"
-                                :class="{ 'is-active': selectedVersion === rel.version }"
-                                @click="selectedVersion = rel.version"
-                            >
-                                {{ rel.version }}
-                            </button>
-                        </div>
-
-                        <div class="ns-rn-list">
-                            <article v-for="rel in visibleReleases" :key="rel.version" class="ns-rn-card">
-                                <header class="ns-rn-card-head">
-                                    <div class="ns-rn-card-ver">
-                                        <strong>{{ rel.version }}</strong>
-                                        <span class="ns-rn-badge" :class="`is-${rel.badgeTone}`">{{ rel.badge }}</span>
+                            <div v-else key="quick" class="ns-rn-quick-wrap">
+                                <div class="ns-rn-quick-banner">
+                                    <strong>Apa itu NatunaSakti?</strong>
+                                    <p>{{ APP_QUICK_NOTES.summary }}</p>
+                                </div>
+                                <div class="ns-rn-pillar-grid">
+                                    <article v-for="pillar in APP_QUICK_NOTES.pillars" :key="pillar.title" class="ns-rn-pillar">
+                                        <div class="ns-rn-pillar-top">
+                                            <span class="ns-rn-pillar-icon" aria-hidden="true">
+                                                <Icon :name="pillar.icon || 'check'" :size="15" />
+                                            </span>
+                                            <span class="ns-rn-pillar-tag">{{ pillar.tag }}</span>
+                                        </div>
+                                        <strong>{{ pillar.title }}</strong>
+                                        <p>{{ pillar.desc }}</p>
+                                    </article>
+                                </div>
+                                <div class="ns-rn-about-card">
+                                    <div class="ns-rn-about-row">
+                                        <span class="ns-rn-about-label">Pengembang</span>
+                                        <strong>{{ APP_CREDITS.author }}</strong>
                                     </div>
-                                    <time class="ns-rn-date">{{ rel.date }}</time>
-                                </header>
-                                <p class="ns-rn-summary">{{ rel.summary }}</p>
-                                <ul class="ns-rn-changes">
-                                    <li v-for="(item, idx) in rel.changes" :key="idx">{{ item }}</li>
-                                </ul>
-                            </article>
-                        </div>
+                                    <div class="ns-rn-about-row">
+                                        <span class="ns-rn-about-label">Satuan Kerja</span>
+                                        <strong>{{ APP_CREDITS.org }}</strong>
+                                    </div>
+                                    <div class="ns-rn-about-row">
+                                        <span class="ns-rn-about-label">Arsitektur</span>
+                                        <span>{{ APP_CREDITS.architecture }}</span>
+                                    </div>
+                                </div>
+                            </div>
+                        </Transition>
                     </div>
+
+                    <footer class="ns-rn-footer">
+                        <div class="ns-rn-credits">
+                            <span>Dibuat oleh <strong>{{ APP_CREDITS.author }}</strong></span>
+                            <span aria-hidden="true">·</span>
+                            <span>&copy; {{ APP_CREDITS.year }} {{ APP_CREDITS.org }}</span>
+                            <span class="ns-rn-readonly-pill">Internal · Read-Only SIPP</span>
+                        </div>
+                        <button type="button" class="ns-rn-footer-close" @click="emit('close')">
+                            Tutup
+                        </button>
+                    </footer>
                 </section>
             </div>
         </Transition>
@@ -129,9 +249,9 @@ onBeforeUnmount(() => {
     position: fixed;
     inset: 0;
     z-index: 80;
-    background: rgba(7, 14, 26, 0.64);
-    backdrop-filter: blur(6px);
-    -webkit-backdrop-filter: blur(6px);
+    background: rgba(6, 12, 24, 0.66);
+    backdrop-filter: blur(7px);
+    -webkit-backdrop-filter: blur(7px);
     display: grid;
     place-items: center;
     padding: 18px;
@@ -139,140 +259,174 @@ onBeforeUnmount(() => {
 
 .ns-rn-modal {
     width: min(760px, 100%);
-    max-height: min(88vh, 840px);
+    max-height: min(86vh, 800px);
     display: flex;
     flex-direction: column;
-    border-radius: 14px;
+    border-radius: 12px;
     border: 1px solid var(--border);
-    border-top: 3px solid var(--p3-cyan, var(--accent));
     background: var(--bg-2, #0e192d);
     color: var(--text);
-    box-shadow: 0 24px 70px -16px rgba(2, 12, 32, 0.55);
+    box-shadow: 0 26px 72px -18px rgba(2, 12, 32, 0.58);
     overflow: hidden;
 }
 
-.ns-rn-head {
+.ns-rn-hero {
+    position: relative;
+    overflow: hidden;
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     justify-content: space-between;
     gap: 12px;
-    padding: 16px 20px;
-    border-bottom: 1px solid var(--border-soft, var(--border));
-    background: var(--surface-2);
+    padding: 18px 22px;
+    background: linear-gradient(125deg, #091529 0%, #0E2346 60%, #15386E 100%);
+    color: #F8FAFC;
+    border-bottom: 2px solid #0284C7;
+}
+
+.ns-rn-hero::after {
+    content: "";
+    position: absolute;
+    top: -18px;
+    right: 68px;
+    width: 130px;
+    height: 150%;
+    background: linear-gradient(160deg, rgba(56, 189, 248, 0.16), transparent 72%);
+    clip-path: polygon(34% 0, 100% 0, 66% 100%, 0% 100%);
+    pointer-events: none;
+}
+
+.ns-rn-hero-brand {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    flex-wrap: wrap;
+    min-width: 0;
+}
+
+.ns-rn-brand-logo {
+    height: 46px;
+    width: auto;
+    flex-shrink: 0;
+    object-fit: contain;
+    filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.35));
+}
+
+.ns-rn-hero-copy {
+    position: relative;
+    z-index: 1;
+    padding-left: 12px;
+    border-left: 3px solid #38BDF8;
+}
+
+.ns-sr-title {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+
+.ns-rn-hero-meta {
+    font-size: 0.78rem;
+    color: #CBD5E1;
 }
 
 .ns-rn-eyebrow {
+    display: block;
     font-size: 0.72rem;
     font-weight: 700;
     text-transform: uppercase;
-    letter-spacing: 0.08em;
-    color: var(--p3-text-accent, var(--accent));
+    letter-spacing: 0.09em;
+    color: #7DD3FC;
     margin-bottom: 4px;
 }
 
 .ns-rn-title-row {
     display: flex;
     align-items: center;
-    gap: 10px;
-}
-
-.ns-rn-head h2 {
-    margin: 0;
-    font-family: var(--font-display, 'Barlow Semi Condensed', sans-serif);
-    font-size: 1.45rem;
-    font-weight: 700;
-    line-height: 1.1;
+    flex-wrap: wrap;
+    gap: 8px 10px;
 }
 
 .ns-rn-ver-pill {
-    padding: 2px 10px;
-    border-radius: 999px;
-    font-family: var(--font-mono, monospace);
-    font-size: 0.78rem;
+    padding: 2px 12px;
+    clip-path: polygon(6px 0, 100% 0, calc(100% - 6px) 100%, 0 100%);
+    font-family: var(--font-mono);
+    font-size: 0.8rem;
     font-weight: 700;
-    background: var(--p3-slash-grad, var(--accent));
-    color: #fff;
+    background: linear-gradient(125deg, #0EA5E9 0%, #2563EB 100%);
+    color: #FFFFFF;
 }
 
 .ns-rn-close {
+    position: relative;
+    z-index: 1;
     width: 34px;
     height: 34px;
+    min-height: 0;
+    flex-shrink: 0;
     display: grid;
     place-items: center;
     border-radius: 8px;
-    border: 1px solid var(--control-border, var(--border));
-    background: var(--control-bg, transparent);
-    color: var(--text-2);
+    border: 1px solid rgba(148, 197, 255, 0.25);
+    background: rgba(12, 27, 51, 0.55);
+    color: #E2E8F0;
     cursor: pointer;
-    transition: border-color 140ms ease, color 140ms ease, background 140ms ease;
+    transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
 }
 
 .ns-rn-close:hover {
-    border-color: var(--p3-cyan, var(--accent));
+    border-color: #38BDF8;
+    background: rgba(56, 189, 248, 0.22);
+    color: #FFFFFF;
+}
+
+.ns-rn-tabs {
+    display: flex;
+    gap: 6px;
+    padding: 10px 22px 0;
+    background: var(--surface-2);
+    border-bottom: 1.5px solid var(--border);
+}
+
+.ns-rn-tab {
+    min-height: 0;
+    padding: 8px 18px;
+    border: 0;
+    background: transparent;
+    color: var(--text-2);
+    font-family: var(--font-display);
+    font-size: 0.94rem;
+    font-weight: 700;
+    cursor: pointer;
+    clip-path: polygon(8px 0, 100% 0, calc(100% - 8px) 100%, 0 100%);
+    transition: background 150ms ease, color 150ms ease;
+}
+
+.ns-rn-tab:hover:not(.is-active) {
     color: var(--text);
-    background: var(--control-hover, var(--accent-soft));
+    background: var(--p3-cobalt-soft, var(--accent-soft));
+}
+
+.ns-rn-tab.is-active {
+    background: var(--p3-slash-grad, var(--accent));
+    color: #FFFFFF;
 }
 
 .ns-rn-body {
     overflow-y: auto;
-    padding: 16px 20px 20px;
+    padding: 16px 22px 20px;
+    flex: 1;
+    min-height: 0;
+}
+
+.ns-rn-pane {
     display: flex;
     flex-direction: column;
     gap: 14px;
-}
-
-.ns-rn-quick {
-    padding: 14px 16px;
-    border-radius: 12px;
-    border: 1px solid var(--border);
-    border-left: 3px solid var(--p3-cyan, var(--accent));
-    background: var(--surface-2);
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-}
-
-.ns-rn-quick-head strong {
-    display: block;
-    font-size: 0.92rem;
-    font-weight: 700;
-    color: var(--text);
-    margin-bottom: 4px;
-}
-
-.ns-rn-quick-head p {
-    margin: 0;
-    font-size: 0.85rem;
-    line-height: 1.5;
-    color: var(--text-2);
-}
-
-.ns-rn-pillar-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 8px;
-}
-
-.ns-rn-pillar {
-    padding: 9px 11px;
-    border-radius: 8px;
-    border: 1px solid var(--border-soft, var(--border));
-    background: var(--bg-2);
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-}
-
-.ns-rn-pillar strong {
-    font-size: 0.8rem;
-    font-weight: 700;
-    color: var(--p3-text-accent, var(--accent));
-}
-
-.ns-rn-pillar span {
-    font-size: 0.77rem;
-    line-height: 1.4;
-    color: var(--text-2);
 }
 
 .ns-rn-filter-bar {
@@ -282,7 +436,9 @@ onBeforeUnmount(() => {
 }
 
 .ns-rn-chip {
-    padding: 5px 12px;
+    height: 30px;
+    min-height: 0;
+    padding: 0 12px;
     border-radius: 8px;
     border: 1px solid var(--control-border, var(--border));
     background: var(--control-bg, var(--surface-2));
@@ -291,7 +447,7 @@ onBeforeUnmount(() => {
     font-size: 0.8rem;
     font-weight: 600;
     cursor: pointer;
-    transition: all 140ms ease;
+    transition: border-color 140ms ease, color 140ms ease, background 140ms ease;
 }
 
 .ns-rn-chip:hover:not(.is-active) {
@@ -302,24 +458,97 @@ onBeforeUnmount(() => {
 .ns-rn-chip.is-active {
     background: var(--p3-slash-grad, var(--accent));
     border-color: transparent;
-    color: #fff;
+    color: #FFFFFF;
 }
 
-.ns-rn-list {
+.ns-rn-timeline {
+    position: relative;
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 14px;
+    padding-left: 20px;
+}
+
+.ns-rn-timeline::before {
+    content: "";
+    position: absolute;
+    left: 6px;
+    top: 12px;
+    bottom: 12px;
+    width: 2px;
+    background: linear-gradient(180deg, var(--p3-cyan, var(--accent)) 0%, var(--border) 100%);
+    border-radius: 2px;
+}
+
+.ns-rn-item {
+    position: relative;
+    animation: ns-p3-card-in 210ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both;
+    animation-delay: calc(var(--rn-idx, 0) * 45ms);
+}
+
+.ns-rn-node {
+    position: absolute;
+    left: -19px;
+    top: 16px;
+    width: 12px;
+    height: 12px;
+    border-radius: 999px;
+    background: var(--bg-2);
+    border: 2.5px solid var(--border);
+}
+
+.ns-rn-item.is-latest .ns-rn-node {
+    background: var(--p3-cyan, var(--accent));
+    border-color: var(--bg-2);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--p3-cyan, var(--accent)) 30%, transparent);
+    animation: ns-rn-node-pulse 2.4s ease-in-out infinite;
+}
+
+@keyframes ns-rn-node-pulse {
+    0%, 100% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--p3-cyan, var(--accent)) 28%, transparent); }
+    50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--p3-cyan, var(--accent)) 12%, transparent); }
+}
+
+.ns-rn-card-meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.ns-rn-toggle-btn {
+    min-height: 0;
+    height: 24px;
+    padding: 0 8px;
+    border-radius: 6px;
+    border: 1px solid var(--control-border, var(--border));
+    background: var(--bg-2);
+    color: var(--p3-text-accent, var(--accent));
+    font: inherit;
+    font-size: 0.74rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: border-color 140ms ease, background 140ms ease;
+}
+
+.ns-rn-toggle-btn:hover {
+    border-color: var(--p3-cyan, var(--accent));
+    background: var(--p3-cobalt-soft, var(--accent-soft));
 }
 
 .ns-rn-card {
     padding: 14px 16px;
     border-radius: 12px;
-    border: 1px solid var(--border);
-    background: var(--bg-2);
-    box-shadow: var(--card-shadow, none);
+    border: 1px solid var(--border-soft, var(--border));
+    background: var(--surface-2);
     display: flex;
     flex-direction: column;
     gap: 8px;
+}
+
+.ns-rn-item.is-latest .ns-rn-card {
+    background: var(--bg-2);
+    border-color: color-mix(in srgb, var(--p3-cyan, var(--accent)) 45%, var(--border));
+    box-shadow: var(--card-shadow, none);
 }
 
 .ns-rn-card-head {
@@ -337,8 +566,8 @@ onBeforeUnmount(() => {
 }
 
 .ns-rn-card-ver strong {
-    font-family: var(--font-mono, monospace);
-    font-size: 0.98rem;
+    font-family: var(--font-mono);
+    font-size: 1rem;
     font-weight: 700;
     color: var(--text);
 }
@@ -353,17 +582,15 @@ onBeforeUnmount(() => {
 .ns-rn-badge.is-accent {
     background: var(--accent-soft);
     color: var(--p3-text-accent, var(--accent));
-    border: 1px solid color-mix(in srgb, var(--p3-cyan, var(--accent)) 40%, transparent);
 }
 
 .ns-rn-badge.is-info {
     background: var(--info-soft);
     color: var(--info);
-    border: 1px solid color-mix(in srgb, var(--info) 35%, transparent);
 }
 
 .ns-rn-badge.is-muted {
-    background: var(--surface-2);
+    background: var(--bg-2);
     color: var(--text-2);
     border: 1px solid var(--border-soft, var(--border));
 }
@@ -383,33 +610,287 @@ onBeforeUnmount(() => {
 }
 
 .ns-rn-changes {
-    margin: 0;
-    padding-left: 18px;
+    list-style: none;
+    margin: 2px 0 0;
+    padding: 8px 0 0;
+    border-top: 1px solid var(--border-soft, var(--border));
     display: flex;
     flex-direction: column;
-    gap: 5px;
+    gap: 7px;
+}
+
+.ns-rn-changes li {
+    display: grid;
+    grid-template-columns: 48px minmax(0, 1fr);
+    align-items: start;
+    gap: 8px;
     font-size: 0.82rem;
     line-height: 1.48;
     color: var(--text-2);
 }
 
+.ns-rn-tag {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    margin-top: 2px;
+    padding: 1px 6px;
+    border-radius: 6px;
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+}
+
+.ns-rn-tag.is-danger { background: var(--danger-soft); color: var(--danger); }
+.ns-rn-tag.is-cobalt { background: var(--accent-soft); color: var(--p3-text-accent, var(--accent)); }
+.ns-rn-tag.is-cyan { background: var(--info-soft); color: var(--info); }
+.ns-rn-tag.is-success { background: var(--success-soft); color: var(--success); }
+
+.ns-rn-quick-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    animation: ns-p3-tab-in 180ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both;
+}
+
+.ns-rn-quick-banner {
+    padding: 14px 16px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--p3-cyan, var(--accent));
+    background: var(--surface-2);
+}
+
+.ns-rn-quick-banner strong {
+    display: block;
+    font-size: 0.92rem;
+    font-weight: 700;
+    margin-bottom: 4px;
+    color: var(--text);
+}
+
+.ns-rn-quick-banner p {
+    margin: 0;
+    font-size: 0.84rem;
+    line-height: 1.5;
+    color: var(--text-2);
+}
+
+.ns-rn-pillar-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+}
+
+.ns-rn-pillar {
+    padding: 14px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    transition: transform 160ms var(--p3-ease, ease), border-color 160ms ease, box-shadow 160ms ease;
+}
+
+.ns-rn-pillar:hover {
+    transform: translateY(-2px);
+    border-color: color-mix(in srgb, var(--p3-cyan, var(--accent)) 55%, var(--border));
+    box-shadow: var(--card-shadow, none);
+}
+
+.ns-rn-pillar-top {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+}
+
+.ns-rn-pillar-icon {
+    width: 26px;
+    height: 26px;
+    display: grid;
+    place-items: center;
+    border-radius: 7px;
+    background: var(--p3-cobalt-soft, var(--accent-soft));
+    color: var(--p3-text-accent, var(--accent));
+    border: 1px solid color-mix(in srgb, var(--p3-cyan, var(--accent)) 30%, transparent);
+}
+
+.ns-rn-pillar-tag {
+    width: fit-content;
+    padding: 1px 7px;
+    border-radius: 6px;
+    background: var(--accent-soft);
+    color: var(--p3-text-accent, var(--accent));
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+}
+
+.ns-rn-pillar strong {
+    font-size: 0.9rem;
+    font-weight: 700;
+    color: var(--text);
+}
+
+.ns-rn-pillar p {
+    margin: 0;
+    font-size: 0.8rem;
+    line-height: 1.48;
+    color: var(--text-2);
+}
+
+.ns-rn-about-card {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px 14px;
+    padding: 12px 14px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+}
+
+.ns-rn-about-row {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-size: 0.8rem;
+    color: var(--text);
+}
+
+.ns-rn-about-label {
+    font-size: 0.7rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-3);
+}
+
+.ns-rn-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 11px 22px;
+    border-top: 1px solid var(--border);
+    background: var(--surface-2);
+    font-size: 0.78rem;
+    color: var(--text-2);
+}
+
+.ns-rn-credits {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px 8px;
+}
+
+.ns-rn-credits strong {
+    color: var(--text);
+}
+
+.ns-rn-readonly-pill {
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-family: var(--font-mono);
+    font-size: 0.7rem;
+    font-weight: 600;
+    background: var(--accent-soft);
+    color: var(--p3-text-accent, var(--accent));
+}
+
+.ns-rn-footer-close {
+    height: 30px;
+    min-height: 0;
+    padding: 0 13px;
+    border-radius: 7px;
+    border: 1px solid var(--control-border, var(--border));
+    background: var(--control-bg, var(--bg-2));
+    color: var(--text);
+    font: inherit;
+    font-size: 0.8rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: border-color 140ms ease, background 140ms ease;
+}
+
+.ns-rn-footer-close:hover {
+    border-color: var(--p3-cyan, var(--accent));
+    background: var(--p3-cobalt-soft, var(--accent-soft));
+}
+
+.ns-rn-wipe-enter-active {
+    transition: opacity 170ms var(--p3-ease, ease), transform 170ms var(--p3-ease, ease);
+}
+.ns-rn-wipe-leave-active {
+    transition: opacity 90ms ease-in, transform 90ms ease-in;
+}
+.ns-rn-wipe-enter-from {
+    opacity: 0;
+    transform: translateX(10px);
+}
+.ns-rn-wipe-leave-to {
+    opacity: 0;
+    transform: translateX(-8px);
+}
+
+.ns-rn-drawer-enter-active {
+    transition: opacity 160ms ease, transform 160ms ease;
+}
+.ns-rn-drawer-leave-active {
+    transition: opacity 100ms ease-in;
+}
+.ns-rn-drawer-enter-from,
+.ns-rn-drawer-leave-to {
+    opacity: 0;
+    transform: translateY(-4px);
+}
+
 .ns-rn-fade-enter-active {
-    transition: opacity 190ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1));
+    transition: opacity 210ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .ns-rn-fade-leave-active {
-    transition: opacity 130ms ease-in;
+    transition: opacity 150ms ease-in;
 }
 .ns-rn-fade-enter-active .ns-rn-modal {
-    animation: ns-p3-card-in 210ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both;
+    transition: transform 230ms cubic-bezier(0.22, 1, 0.36, 1), opacity 210ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.ns-rn-fade-leave-active .ns-rn-modal {
+    transition: transform 150ms ease-in, opacity 150ms ease-in;
 }
 .ns-rn-fade-enter-from,
 .ns-rn-fade-leave-to {
     opacity: 0;
 }
+.ns-rn-fade-enter-from .ns-rn-modal {
+    opacity: 0;
+    transform: translateY(12px) scale(0.975);
+}
+.ns-rn-fade-leave-to .ns-rn-modal {
+    opacity: 0;
+    transform: translateY(8px) scale(0.975);
+}
 
 @media (max-width: 640px) {
-    .ns-rn-pillar-grid {
+    .ns-rn-pillar-grid,
+    .ns-rn-about-card {
         grid-template-columns: 1fr;
+    }
+    .ns-rn-timeline {
+        padding-left: 16px;
+    }
+    .ns-rn-node {
+        left: -15px;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .ns-rn-item,
+    .ns-rn-item.is-latest .ns-rn-node {
+        animation: none;
     }
 }
 </style>

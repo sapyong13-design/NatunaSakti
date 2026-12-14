@@ -698,3 +698,87 @@ test('evaluateComprehensiveAudit checks open/closed hearing visibility, mandator
     assert.equal(res.items.some(i => i.perkara_id === 904 && i.ruleId === 'putusan_doc_bulan_ini' && i.dueLabel === 'File sama dgn asli!'), true);
     assert.equal(res.items.some(i => i.perkara_id === 904 && i.ruleId === 'putusan_doc_bulan_ini' && i.dueLabel === 'Nama pihak bocor!'), true);
 });
+
+test('evaluateComprehensiveAudit allows Terbuka examination on general KDRT while still requiring publikasi_pihak = T and open last hearing', () => {
+    const res = evaluateComprehensiveAudit(
+        {
+            today: '2026-12-11',
+            month_start: '2026-12-01',
+            groups: {
+                monthly_hearings: [
+                    {
+                        sidang_id: 9951,
+                        perkara_id: 958,
+                        nomor_perkara: '58/Pid.Sus/2026/PN Ntn',
+                        jenis_perkara_nama: 'Kekerasan Dalam Rumah Tangga',
+                        alur_perkara_id: 111,
+                        pihak_dipublikasikan: 'T',
+                        tanggal_sidang: '2026-12-10',
+                        jam_sidang: '09:00:00',
+                        agenda: 'Pemeriksaan Saksi',
+                        urutan: 2,
+                        sidang_terbuka_col: 'terbuka',
+                        sidang_terbuka_raw: 'Y',
+                        has_next_hearing: 1,
+                        edoc_bas: 'resources/file/doc/2026/12/PN_Ntn_58_bas_1797066000.pdf',
+                        witness_named_count: 1,
+                        witness_incomplete_count: 0
+                    },
+                    {
+                        sidang_id: 9952,
+                        perkara_id: 959,
+                        nomor_perkara: '59/Pid.Sus/2026/PN Ntn',
+                        jenis_perkara_nama: 'Kekerasan Dalam Rumah Tangga',
+                        alur_perkara_id: 111,
+                        pihak_dipublikasikan: 'Y', // Missing T flag must still flag!
+                        tanggal_sidang: '2026-12-10',
+                        jam_sidang: '09:00:00',
+                        agenda: 'Pemeriksaan Saksi',
+                        urutan: 2,
+                        sidang_terbuka_col: 'terbuka',
+                        sidang_terbuka_raw: 'Y',
+                        has_next_hearing: 1,
+                        edoc_bas: 'resources/file/doc/2026/12/PN_Ntn_59_bas_1797066000.pdf',
+                        witness_named_count: 1,
+                        witness_incomplete_count: 0
+                    }
+                ],
+                post_decision: [
+                    {
+                        perkara_id: 960,
+                        nomor_perkara: '60/Pid.Sus/2026/PN Ntn',
+                        jenis_perkara_nama: 'Kekerasan Dalam Rumah Tangga',
+                        alur_perkara_id: 111,
+                        pihak_dipublikasikan: 'T',
+                        tanggal_putusan: '2026-12-10',
+                        tanggal_minutasi: '2026-12-10',
+                        tanggal_bht: null,
+                        amar_putusan_dok: 'putusan_60.docx',
+                        amar_putusan_anonimisasi_dok: 'anonim_60.docx',
+                        anonim_text_present: 1,
+                        last_hearing_date: '2026-12-10',
+                        last_hearing_agenda: 'Pembacaan Putusan',
+                        last_hearing_terbuka_raw: 'T', // Closed verdict must STILL flag!
+                        sidang_terbuka_col: 'terbuka',
+                        has_banding: 0,
+                        has_kasasi: 0,
+                        has_arsip: 0
+                    }
+                ]
+            }
+        },
+        DEFAULT_AUDIT_RULES,
+        { today: '2026-12-11', currentTime: '15:00' }
+    );
+
+    // 58/Pid.Sus with KDRT + pihak_dipublikasikan=T + Terbuka examination -> clean on both visibility & publikasi_pihak
+    assert.equal(res.items.some(i => i.perkara_id === 958 && i.ruleId === 'sifat_sidang_bulan_ini'), false);
+    assert.equal(res.items.some(i => i.perkara_id === 958 && i.ruleId === 'publikasi_pihak'), false);
+
+    // 59/Pid.Sus still catches missing T flag, while NOT flagging Terbuka examination
+    assert.equal(res.items.some(i => i.perkara_id === 959 && i.ruleId === 'publikasi_pihak' && i.severity === 'critical'), true);
+    assert.equal(res.items.some(i => i.perkara_id === 959 && i.ruleId === 'sifat_sidang_bulan_ini'), false);
+
+    // 60/Pid.Sus KDRT with Closed last hearing / putusan akhir still flags CRITICAL
+    assert.equal(res.items.some(i => i.perkara_id === 960 && i.ruleId === 'sifat_sidang_terakhir' && i.severity === 'critical'), true);
+});

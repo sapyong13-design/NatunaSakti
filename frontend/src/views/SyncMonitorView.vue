@@ -467,13 +467,13 @@ onBeforeUnmount(() => {
         <header class="sync-heading">
             <div>
                 <h1 id="sync-heading">Monitoring Sinkron</h1>
-                <p>
-                    Sinkronisasi MA → PT-Kepri → Web SIPP → MIS Badilum (WIB).
-                    <template v-if="schedule?.enabled">
-                        Jadwal otomatis {{ schedule.times.join(' & ') }} WIB (tanpa reset MIS).
-                    </template>
+                <p class="sync-subline">
+                    <span>MA → PT-Kepri → Web SIPP → MIS Badilum<template v-if="schedule?.enabled"> · Jadwal {{ schedule.times.join(' & ') }} WIB</template></span>
+                    <span class="sync-live-pill" role="status" :data-state="connection" :data-stale="!monitorFresh">
+                        <span class="sync-live-dot" aria-hidden="true" />
+                        <span>{{ connection === 'live' ? 'Live' : connectionText }}</span>
+                    </span>
                 </p>
-                <p class="sync-connection" role="status" :data-stale="!monitorFresh">{{ connectionText }}</p>
             </div>
             <div class="sync-actions">
                 <button type="button" class="ns-btn ns-btn-ghost" :disabled="busy" @click="load()">Muat ulang</button>
@@ -517,7 +517,12 @@ onBeforeUnmount(() => {
         <p v-if="manual?.blocked && monitorFresh" role="status" class="sync-notice">Runner masih terkunci. Periksa proses sebelumnya sebelum melepas kunci.</p>
 
         <p v-if="error" role="alert" class="sync-notice sync-notice-danger">{{ error }}</p>
-        <p v-if="busy" role="status" class="sync-notice">Memuat riwayat…</p>
+        <div v-if="busy && !run" class="sync-skeleton-wrap" aria-label="Memuat riwayat sinkron">
+            <div v-for="i in 4" :key="i" class="sync-skeleton-card">
+                <span class="ns-shimmer sync-skel-line" style="width: 48%"></span>
+                <span class="ns-shimmer sync-skel-line" style="width: 72%"></span>
+            </div>
+        </div>
         <p v-else-if="!error && !configured" class="sync-notice">Sumber laporan belum dikonfigurasi.</p>
         <p v-else-if="!error && !run" class="sync-notice">Belum ada laporan sinkron. Riwayat muncul setelah jadwal atau sinkron manual pertama berjalan.</p>
 
@@ -540,10 +545,10 @@ onBeforeUnmount(() => {
             </section>
 
             <section v-if="failures.length" class="sync-failures" aria-labelledby="sync-failures-heading">
-                <h2 id="sync-failures-heading">Perlu diperiksa</h2>
+                <span id="sync-failures-heading" class="sync-failures-label">Perlu diperiksa:</span>
                 <div class="sync-actions">
-                    <button v-for="item in failures" :key="item.key" type="button" class="ns-btn ns-btn-ghost" @click="showFailures(item.key)">
-                        {{ jobs[item.key] }} · {{ stageViews[item.key].failedTables ? `${stageViews[item.key].failedTables} tabel perlu diperiksa` : 'Lihat error tahap' }}
+                    <button v-for="item in failures" :key="item.key" type="button" class="ns-btn ns-btn-ghost sync-failure-btn" @click="showFailures(item.key)">
+                        {{ jobs[item.key] }} · {{ stageViews[item.key].failedTables ? `${stageViews[item.key].failedTables} tabel` : 'Error tahap' }}
                     </button>
                 </div>
             </section>
@@ -599,10 +604,9 @@ onBeforeUnmount(() => {
                         <span class="sync-duration-pill">{{ step.finishedAt ? duration(step.startedAt, step.finishedAt) : step.status === 'running' && !unconfirmedRun && monitorFresh && step.startedAt ? timeSince(step.startedAt) : '—' }}</span>
                     </li>
                 </ul>
-                <p v-else-if="stage.startedAt" class="sync-stage-times">Durasi langkah terpisah tidak tercatat; lihat durasi tahap.</p>
 
                 <div class="sync-console-heading">
-                    <h3 :id="`sync-console-${stage.key}`">Console tabel</h3>
+                    <h3 :id="`sync-console-${stage.key}`">Log Tabel Sinkron</h3>
                     <button v-if="!follow && visibleConsoleRows.length" type="button" class="ns-btn ns-btn-ghost sync-jump" @click="followOutput">
                         {{ newRows ? `${fmt(newRows)} baris baru · Lihat` : 'Ke baris terakhir' }}
                     </button>
@@ -621,7 +625,7 @@ onBeforeUnmount(() => {
 
                 <div ref="consoleBox" class="sync-console" tabindex="0" role="region" :aria-labelledby="`sync-console-${stage.key}`" @scroll="onConsoleScroll">
                     <template v-if="visibleConsoleRows.length">
-                        <div v-for="entry in visibleConsoleRows" :key="entry.id" class="sync-row" :data-tone="entry.tone">
+                        <div v-for="(entry, rowIdx) in visibleConsoleRows" :key="entry.id" class="sync-row" :data-tone="entry.tone" :style="{ '--row-idx': Math.min(rowIdx, 7) }">
                             <span class="sync-row-badge" :data-tone="entry.tone">{{ entry.badge }}</span>
                             <div class="sync-row-name">
                                 <strong>{{ entry.table }}</strong>
@@ -726,9 +730,16 @@ onBeforeUnmount(() => {
     width: 100%; max-width: 1480px; margin-inline: auto; padding-block: 4px 24px; min-width: 0;
 }
 
-.sync-heading, .sync-detail > header { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; }
-.sync-heading h1 { margin: 0; font-size: clamp(1.75rem, 4vw, 2.375rem); line-height: 1.15; letter-spacing: -.025em; }
-.sync-heading p, .sync-stage-times, .sync-detail .sync-hint { margin: 6px 0 0; color: var(--text-2); font-size: .875rem; }
+.sync-heading, .sync-detail > header { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.sync-heading { position: relative; overflow: hidden; padding: 6px 0 14px 14px; border-left: 4px solid var(--p3-cyan, var(--accent)); border-bottom: 1px solid var(--border); }
+.sync-heading::after { content: ''; position: absolute; top: -14px; right: 200px; width: 120px; height: 150%; background: linear-gradient(160deg, color-mix(in srgb, var(--p3-cyan, var(--accent)) 8%, transparent), transparent 72%); clip-path: polygon(36% 0, 100% 0, 64% 100%, 0% 100%); pointer-events: none; }
+.sync-heading h1 { font-family: var(--font-display); margin: 0; font-size: clamp(1.75rem, 3.5vw, 2.2rem); font-weight: 700; line-height: 1.12; letter-spacing: -.015em; }
+.sync-heading p, .sync-stage-times, .sync-detail .sync-hint { margin: 5px 0 0; color: var(--text-2); font-size: .875rem; }
+.sync-subline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.sync-live-pill { display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px; border-radius: 999px; font-size: .76rem; font-weight: 700; background: var(--info-soft); color: var(--p3-text-accent, var(--accent)); border: 1px solid color-mix(in srgb, var(--p3-cyan, var(--accent)) 35%, transparent); }
+.sync-live-pill[data-stale='true'] { background: var(--warn-soft); color: var(--sync-warn-fg); border-color: color-mix(in srgb, var(--warn) 38%, transparent); }
+.sync-live-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.sync-live-pill[data-state='live'] .sync-live-dot { background: var(--success); box-shadow: 0 0 6px var(--success); }
 .sync-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .sync-actions .ns-btn-primary { color: #fff; }
 .sync-confirm h2 { margin: 0; font-size: 1.125rem; }
@@ -742,15 +753,15 @@ onBeforeUnmount(() => {
 .sync-stage-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .sync-stage-run-btn { font-size: .8rem; padding: 5px 10px; }
 
-.sync-last-bar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px 24px; margin-top: 16px; padding: 12px 16px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); box-shadow: var(--card-shadow, none); }
+.sync-last-bar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px 24px; margin-top: 16px; padding: 14px 18px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); box-shadow: var(--card-shadow, none); animation: ns-p3-card-in 200ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both; }
 .sync-last-main { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
 .sync-last-label { display: grid; gap: 2px; }
 .sync-success-times { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); width: 100%; margin: 0; gap: 10px 16px; padding-top: 10px; border-top: 1px solid var(--border); }
 .sync-success-times dt { font-size: .8125rem; color: var(--text-2); }
 .sync-success-times dd { margin: 2px 0 0; font-size: .875rem; font-variant-numeric: tabular-nums; }
-.sync-failures { margin-top: 16px; }
-.sync-failures h2 { font-size: 1rem; margin: 0 0 6px; }
-.sync-failures button { color: var(--sync-err-fg); }
+.sync-failures { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 14px; margin-top: 14px; padding: 10px 14px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--border)); border-left: 3px solid var(--danger); background: var(--sync-err-bg); }
+.sync-failures-label { font-size: .84rem; font-weight: 700; color: var(--sync-err-fg); }
+.sync-failure-btn { min-height: 0; height: 30px; padding: 0 10px; font-size: .8rem; color: var(--sync-err-fg); border-color: color-mix(in srgb, var(--danger) 35%, var(--border)); }
 .sync-meta-label { font-size: .8125rem; color: var(--text-2); }
 .sync-last-time { font-variant-numeric: tabular-nums; font-size: .95rem; }
 
@@ -761,15 +772,18 @@ onBeforeUnmount(() => {
 .sync-summary dl { display: flex; gap: 12px 24px; flex-wrap: wrap; margin: 0; }
 .sync-summary dd { font-variant-numeric: tabular-nums; margin: 0; }
 
-.sync-stages { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 18px 0 16px; }
-.sync-stages button { position: relative; text-align: left; font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; cursor: pointer; display: grid; gap: 6px; transition: border-color 160ms var(--p3-ease, ease), background 160ms var(--p3-ease, ease); }
-.sync-stages button:hover, .sync-stages button[aria-pressed='true'] { background: var(--p3-cobalt-soft, var(--accent-soft)); border-color: var(--p3-cyan, var(--accent)); box-shadow: inset 3px 0 0 var(--p3-cyan, var(--accent)); }
+.sync-stages { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 18px 0 16px; }
+.sync-stages button { position: relative; text-align: left; font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 13px 15px; cursor: pointer; box-shadow: var(--card-shadow, none); display: grid; gap: 6px; animation: ns-p3-card-in 210ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both; transition: border-color 160ms var(--p3-ease, ease), background 160ms var(--p3-ease, ease), box-shadow 160ms var(--p3-ease, ease); }
+.sync-stages button:nth-child(2) { animation-delay: 25ms; }
+.sync-stages button:nth-child(3) { animation-delay: 50ms; }
+.sync-stages button:nth-child(4) { animation-delay: 75ms; }
+.sync-stages button:hover, .sync-stages button[aria-pressed='true'] { background: var(--p3-cobalt-soft, var(--accent-soft)); border-color: var(--p3-cyan, var(--accent)); box-shadow: inset 3px 0 0 var(--p3-cyan, var(--accent)), var(--card-shadow, none); }
 .sync-stage-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .sync-stage-meta { display: flex; flex-wrap: wrap; gap: 6px 10px; font-size: .84rem; color: var(--text-2); font-variant-numeric: tabular-nums; }
 .sync-stage-issue { color: var(--sync-err-fg); font-weight: 600; }
 .sync-stage-change { color: var(--sync-warn-fg); font-weight: 600; }
 
-.sync-badge, .sync-chip, .sync-step-chip { display: inline-flex; align-items: center; border-radius: 4px; font-size: .78rem; font-weight: 700; padding: 2px 9px; line-height: 1.4; }
+.sync-badge, .sync-chip, .sync-step-chip { display: inline-flex; align-items: center; border-radius: 6px; font-size: .76rem; font-weight: 700; padding: 2px 9px; line-height: 1.4; }
 .sync-chip { background: var(--surface-2); color: var(--text-2); border: 1px solid var(--border); }
 :is(.sync-badge, .sync-step-chip, .sync-row-badge)[data-tone='success'] { background: var(--sync-ok-bg); color: var(--sync-ok-fg); }
 :is(.sync-badge, .sync-step-chip, .sync-row-badge)[data-tone='warn'] { background: var(--sync-warn-bg); color: var(--sync-warn-fg); }
@@ -778,8 +792,8 @@ onBeforeUnmount(() => {
 :is(.sync-badge, .sync-step-chip, .sync-row-badge)[data-tone='muted'] { background: var(--surface-2); color: var(--text-2); }
 
 .sync-monitor :is(button, select, input, [tabindex]):focus-visible { outline: 2px solid var(--p3-cyan, var(--accent)); outline-offset: 2px; }
-.sync-detail { padding: 18px; background: var(--surface); border: 1px solid var(--border); border-top: 3px solid var(--p3-cyan, var(--accent)); border-radius: 8px; box-shadow: var(--card-shadow, none); min-width: 0; }
-.sync-detail h2 { font-family: var(--font-display, 'Barlow Semi Condensed', sans-serif); font-size: 1.4rem; margin: 0; }
+.sync-detail { padding: 18px; background: var(--surface); border: 1px solid var(--border); border-top: 2px solid color-mix(in srgb, var(--p3-cyan, var(--accent)) 45%, var(--border)); border-radius: 12px; box-shadow: var(--card-shadow, none); min-width: 0; }
+.sync-detail h2 { font-family: var(--font-display); font-size: 1.4rem; margin: 0; }
 .sync-duration-pill { font-size: .85rem; font-variant-numeric: tabular-nums; color: var(--text-2); }
 .sync-steps { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); gap: 8px 14px; margin: 12px 0 0; }
 .sync-steps li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding-block: 6px; border-bottom: 1px solid var(--border); font-size: .875rem; }
@@ -803,10 +817,30 @@ onBeforeUnmount(() => {
     margin-top: 10px;
     background: var(--bg-2);
     border: 1px solid var(--border);
-    border-radius: 10px;
+    border-radius: 12px;
     font-variant-numeric: tabular-nums;
 }
 .sync-console-empty { margin: 0; padding: 16px; font-size: .875rem; color: var(--text-2); }
+
+.sync-skeleton-wrap {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+    margin: 14px 0;
+}
+.sync-skeleton-card {
+    padding: 16px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: var(--bg-2);
+    display: grid;
+    gap: 10px;
+}
+.sync-skel-line {
+    display: block;
+    height: 14px;
+    border-radius: 4px;
+}
 
 .sync-row {
     display: grid;
@@ -814,27 +848,31 @@ onBeforeUnmount(() => {
     align-items: center;
     gap: 10px 14px;
     padding: 10px 14px;
-    border-bottom: 1px solid var(--border);
+    border-bottom: 1px solid var(--border-soft, var(--border));
     font-size: .88rem;
     line-height: 1.48;
+    animation: ns-p3-row-in 180ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both;
+    animation-delay: calc(var(--row-idx, 0) * 16ms);
+    transition: background-color 140ms ease, box-shadow 140ms ease;
 }
+.sync-row:hover { background: var(--row-hover, var(--p3-cobalt-soft)); box-shadow: inset 4px 0 0 var(--p3-cyan, var(--accent)); }
 .sync-row:last-child { border-bottom: 0; }
-.sync-row[data-tone='danger'] { background: var(--sync-err-bg); color: var(--text); }
-.sync-row[data-tone='warn'] { background: var(--sync-warn-bg); color: var(--text); }
-.sync-row[data-tone='accent'] { background: var(--sync-info-bg); color: var(--text); }
+.sync-row[data-tone='danger'] { background: var(--sync-err-bg); color: var(--text); box-shadow: inset 3px 0 0 var(--danger); }
+.sync-row[data-tone='warn'] { background: var(--sync-warn-bg); color: var(--text); box-shadow: inset 3px 0 0 var(--warn); }
+.sync-row[data-tone='accent'] { background: var(--sync-info-bg); color: var(--text); box-shadow: inset 3px 0 0 var(--p3-cyan, var(--accent)); }
 .sync-row-badge {
     display: inline-flex; justify-content: center; align-items: center;
     padding: 2px 8px; border-radius: 5px;
-    font-family: var(--font-mono, 'JetBrains Mono', monospace); font-size: .78rem; font-weight: 700; letter-spacing: .03em;
+    font-family: var(--font-mono); font-size: .78rem; font-weight: 700; letter-spacing: .03em;
 }
 .sync-row-name { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
-.sync-row-name strong { font-family: var(--font-mono, 'JetBrains Mono', monospace); font-size: .85rem; word-break: break-word; }
+.sync-row-name strong { font-family: var(--font-mono); font-size: .85rem; word-break: break-word; }
 .sync-row-msg { color: var(--sync-err-fg); font-weight: 600; }
 .sync-row-metrics { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px 16px; }
 .sync-metric { color: var(--text-2); white-space: nowrap; }
 .sync-metric b { color: var(--text); font-weight: 600; }
 .sync-metric[data-alert='true'] b { color: var(--sync-err-fg); }
-.sync-deltas { display: inline-flex; gap: 10px; font-family: var(--font-mono, 'JetBrains Mono', monospace); font-weight: 600; color: var(--text-3); }
+.sync-deltas { display: inline-flex; gap: 10px; font-family: var(--font-mono); font-weight: 600; color: var(--text-3); }
 .sync-deltas [data-active='true'][data-delta='add'] { color: var(--sync-ok-fg); }
 .sync-deltas [data-active='true'][data-delta='upd'] { color: var(--sync-warn-fg); }
 .sync-deltas [data-active='true'][data-delta='del'] { color: var(--sync-err-fg); }
@@ -842,10 +880,11 @@ onBeforeUnmount(() => {
 
 .sync-report-details { margin-top: 14px; }
 .sync-report-details summary { cursor: pointer; font-size: .875rem; font-weight: 600; }
-.sync-table { max-height: 20rem; overflow: auto; margin-top: 14px; }
-.sync-table table { width: 100%; border-collapse: collapse; text-align: left; font-size: .92rem; font-variant-numeric: tabular-nums; }
-.sync-table :is(th, td) { border-bottom: 1px solid var(--border); padding: 9px 10px; text-align: right; white-space: nowrap; }
-.sync-table thead { position: sticky; top: 0; background: var(--bg-2); }
+.sync-table { max-height: 20rem; overflow: auto; margin-top: 14px; border-radius: 12px; border: 1px solid var(--border-soft, var(--border)); }
+.sync-table table { width: 100%; border-collapse: collapse; text-align: left; font-size: .9rem; font-variant-numeric: tabular-nums; }
+.sync-table :is(th, td) { border-bottom: 1px solid var(--border-soft, var(--border)); padding: 9px 12px; text-align: right; white-space: nowrap; }
+.sync-table thead { position: sticky; top: 0; background: var(--surface-2); }
+.sync-table thead th { font-size: .78rem; letter-spacing: .045em; text-transform: uppercase; color: var(--text-2); border-bottom: 1.5px solid var(--border); }
 .sync-table th:first-child, .sync-table .sync-text { text-align: left; }
 .sync-table tbody th { font-weight: 550; }
 .sync-table small { display: block; margin-top: 2px; color: var(--text-2); font-weight: 400; }

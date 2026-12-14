@@ -2,7 +2,8 @@
 import { computed, ref } from 'vue'
 import Icon from '../Icon.vue'
 import AnimatedNumber from './AnimatedNumber.vue'
-import { docTagClass, formatIsoDay, shortenFindingMessage } from '../../lib/sicepuFormat'
+import { useCopyText } from '../../composables/useCopyText'
+import { docTagClass, formatFindingForTag, formatIsoDay, shortenFindingMessage } from '../../lib/sicepuFormat'
 
 const props = defineProps({
     audit: { type: Object, default: null },
@@ -12,7 +13,7 @@ const props = defineProps({
     checking: { type: Boolean, default: false }
 })
 
-const emit = defineEmits(['check-now', 'open-preview', 'open-case'])
+const emit = defineEmits(['check-now', 'open-preview', 'open-case', 'edit-contact'])
 
 const auditViewMode = ref('byCase')
 const auditCategoryFilter = ref('all')
@@ -20,6 +21,7 @@ const auditSeverityFilter = ref('all')
 const auditActionFilter = ref('all')
 const auditSearch = ref('')
 const expandedDoneCases = ref(new Set())
+const { copiedKey, copyText } = useCopyText()
 
 const auditCategoryMap = computed(() =>
     Object.fromEntries((props.auditCategories || []).map(c => [c.id, c]))
@@ -97,6 +99,40 @@ function toggleCaseDone(key) {
 const auditTableAnimKey = computed(
     () => `${auditCategoryFilter.value}-${auditActionFilter.value}-${auditSeverityFilter.value}`
 )
+
+/**
+ * Gabungkan temuan identik pada 1 perkara (mis. pelanggaran sifat sidang di >1 jadwal)
+ * menjadi 1 baris ringkas dengan badge ×N sidang dan daftar tanggal/dueLabel di pill/tooltip.
+ */
+function groupCaseFindings(findings = []) {
+    const groups = []
+    const byKey = new Map()
+    for (const f of findings) {
+        const displayText = formatFindingForTag(f.detail, f.ruleLabel)
+        const groupKey = `${f.ruleId || f.ruleLabel}||${displayText}||${f.severity}||${f.actionable !== false ? 'act' : 'retro'}`
+        const existing = byKey.get(groupKey)
+        if (!existing) {
+            const item = {
+                ...f,
+                displayText,
+                repeatCount: 1,
+                dueLabels: f.dueLabel ? [f.dueLabel] : [],
+                allDetails: f.detail ? [f.detail] : []
+            }
+            byKey.set(groupKey, item)
+            groups.push(item)
+        } else {
+            existing.repeatCount += 1
+            if (f.dueLabel && !existing.dueLabels.includes(f.dueLabel)) {
+                existing.dueLabels.push(f.dueLabel)
+            }
+            if (f.detail && !existing.allDetails.includes(f.detail)) {
+                existing.allDetails.push(f.detail)
+            }
+        }
+    }
+    return groups
+}
 </script>
 
 <template>
@@ -108,7 +144,12 @@ const auditTableAnimKey = computed(
                 :key="cat.id"
                 type="button"
                 class="sc-cat-card"
-                :class="{ 'is-active': auditCategoryFilter === cat.id }"
+                :class="{
+                    'is-active': auditCategoryFilter === cat.id,
+                    'is-empty-cat': (auditSummary.byCategory?.[cat.id]?.cases || 0) === 0,
+                    'is-cat-critical': (auditSummary.byCategory?.[cat.id]?.critical || 0) > 0,
+                    'is-cat-active-count': (auditSummary.byCategory?.[cat.id]?.cases || 0) > 0 && !(auditSummary.byCategory?.[cat.id]?.critical > 0)
+                }"
                 :title="cat.description"
                 @click="auditCategoryFilter = auditCategoryFilter === cat.id ? 'all' : cat.id"
             >
@@ -200,15 +241,28 @@ const auditTableAnimKey = computed(
                             :style="{ '--row-idx': Math.min(rowIdx, 7) }"
                         >
                             <td>
-                                <button
-                                    v-if="item.local_case_id"
-                                    type="button"
-                                    class="sc-link-btn"
-                                    @click="emit('open-case', item.local_case_id)"
-                                >
-                                    {{ item.nomor_perkara }}
-                                </button>
-                                <span v-else class="sc-mono">{{ item.nomor_perkara }}</span>
+                                <div class="sc-case-head">
+                                    <button
+                                        v-if="item.local_case_id"
+                                        type="button"
+                                        class="sc-link-btn"
+                                        @click="emit('open-case', item.local_case_id)"
+                                    >
+                                        {{ item.nomor_perkara }}
+                                    </button>
+                                    <span v-else class="sc-mono">{{ item.nomor_perkara }}</span>
+                                    <button
+                                        v-if="item.nomor_perkara"
+                                        type="button"
+                                        class="sc-copy-btn"
+                                        :class="{ 'is-copied': copiedKey === `bht-${item.perkara_id ?? item.nomor_perkara}` }"
+                                        :title="`Salin ${item.nomor_perkara}`"
+                                        :aria-label="`Salin nomor perkara ${item.nomor_perkara}`"
+                                        @click.stop="copyText(item.nomor_perkara, `bht-${item.perkara_id ?? item.nomor_perkara}`)"
+                                    >
+                                        <Icon :name="copiedKey === `bht-${item.perkara_id ?? item.nomor_perkara}` ? 'check' : 'copy'" :size="12" />
+                                    </button>
+                                </div>
                                 <div class="sc-meta-line">Putus {{ item.tanggal_putusan }}</div>
                             </td>
                             <td>
@@ -336,18 +390,28 @@ const auditTableAnimKey = computed(
             </div>
         </div>
 
-        <div v-if="!audit?.hasSnapshot && !loading" class="sc-empty">
+        <Transition name="sc-p3-wipe" mode="out-in">
+        <div v-if="loading && !audit?.hasSnapshot" key="loading" class="sc-skeleton-wrap" aria-label="Memuat audit EIS">
+            <div v-for="i in 4" :key="i" class="sc-skeleton-row">
+                <span class="ns-shimmer sc-skel-cell" style="width: 72%"></span>
+                <span class="ns-shimmer sc-skel-cell" style="width: 92%"></span>
+                <span class="ns-shimmer sc-skel-cell" style="width: 65%"></span>
+                <span class="ns-shimmer sc-skel-cell" style="width: 70%"></span>
+            </div>
+        </div>
+
+        <div v-else-if="!audit?.hasSnapshot" key="empty-snap" class="sc-empty">
             <p>Belum ada snapshot Audit Keseluruhan EIS.</p>
             <button type="button" class="sc-btn sc-btn-primary" :disabled="checking" @click="emit('check-now', false)">
                 Sinkron &amp; Cek SIPP Sekarang
             </button>
         </div>
 
-        <div v-else-if="auditViewMode === 'byCase' && filteredAuditCases.length === 0" class="sc-empty">
+        <div v-else-if="auditViewMode === 'byCase' && filteredAuditCases.length === 0" key="empty-case" class="sc-empty">
             <p>Tidak ada temuan EIS yang cocok dengan filter saat ini.</p>
         </div>
 
-        <div v-else-if="auditViewMode === 'byCase'" class="sc-table-wrap">
+        <div v-else-if="auditViewMode === 'byCase'" key="byCase" class="sc-table-wrap">
             <table class="sc-table">
                 <thead>
                     <tr>
@@ -365,15 +429,28 @@ const auditTableAnimKey = computed(
                         :style="{ '--row-idx': Math.min(rowIdx, 7) }"
                     >
                         <td>
-                            <button
-                                v-if="entry.local_case_id"
-                                type="button"
-                                class="sc-link-btn"
-                                @click="emit('open-case', entry.local_case_id)"
-                            >
-                                {{ entry.nomor_perkara }}
-                            </button>
-                            <span v-else class="sc-mono">{{ entry.nomor_perkara }}</span>
+                            <div class="sc-case-head">
+                                <button
+                                    v-if="entry.local_case_id"
+                                    type="button"
+                                    class="sc-link-btn"
+                                    @click="emit('open-case', entry.local_case_id)"
+                                >
+                                    {{ entry.nomor_perkara }}
+                                </button>
+                                <span v-else class="sc-mono">{{ entry.nomor_perkara }}</span>
+                                <button
+                                    v-if="entry.nomor_perkara"
+                                    type="button"
+                                    class="sc-copy-btn"
+                                    :class="{ 'is-copied': copiedKey === `audit-${entry.key}` }"
+                                    :title="`Salin ${entry.nomor_perkara}`"
+                                    :aria-label="`Salin nomor perkara ${entry.nomor_perkara}`"
+                                    @click.stop="copyText(entry.nomor_perkara, `audit-${entry.key}`)"
+                                >
+                                    <Icon :name="copiedKey === `audit-${entry.key}` ? 'check' : 'copy'" :size="12" />
+                                </button>
+                            </div>
                             <div class="sc-meta-line sc-mt">
                                 <span
                                     v-if="entry.highestSeverity === 'critical'"
@@ -384,10 +461,21 @@ const auditTableAnimKey = computed(
                                 <span v-else class="sc-badge is-warn-badge">
                                     PERINGATAN
                                 </span>
-                                <span class="sc-meta-line"> · {{ entry.findings.length }} temuan</span>
+                                <span class="sc-meta-line">
+                                    · {{
+                                        groupCaseFindings(entry.findings).length < entry.findings.length
+                                            ? `${groupCaseFindings(entry.findings).length} jenis (${entry.findings.length} poin)`
+                                            : `${entry.findings.length} poin`
+                                    }}
+                                </span>
                             </div>
                             <div v-if="entry.docs?.length" class="sc-doc-bar sc-mt">
-                                <span v-for="doc in entry.docs" :key="`${doc.label}-${doc.name}`" class="sc-doc-chip" :title="doc.name">
+                                <span
+                                    v-for="doc in entry.docs"
+                                    :key="`${doc.label}-${doc.name}`"
+                                    class="sc-doc-chip"
+                                    :title="`${doc.label} (${doc.ext.toUpperCase()}) · ${doc.name}`"
+                                >
                                     {{ doc.label }}:
                                     <span class="sc-doc-tag" :class="docTagClass(doc.ext)">{{ doc.ext.toUpperCase() }}</span>
                                 </span>
@@ -396,20 +484,26 @@ const auditTableAnimKey = computed(
                         <td>
                             <div class="sc-findings-list">
                                 <div
-                                    v-for="f in entry.findings"
+                                    v-for="f in groupCaseFindings(entry.findings)"
                                     :key="f.id"
                                     class="sc-finding-item"
-                                    :title="f.detail"
+                                    :title="f.allDetails.join('\n')"
                                 >
                                     <span class="sc-rule-tag" :class="f.severity === 'warning' ? 'is-warn' : ''">
                                         {{ f.ruleLabel }}
                                     </span>
-                                    <span v-if="f.docExt" class="sc-doc-tag" :class="docTagClass(f.docExt)" :title="f.docName || ''">
+                                    <span
+                                        v-if="f.docExt"
+                                        class="sc-doc-tag"
+                                        :class="docTagClass(f.docExt)"
+                                        :title="f.docName ? `${f.docExt.toUpperCase()} · ${f.docName}` : f.docExt.toUpperCase()"
+                                    >
                                         {{ f.docExt.toUpperCase() }}
                                     </span>
-                                    <span>{{ shortenFindingMessage(f.detail) }}</span>
+                                    <span>{{ f.displayText }}</span>
+                                    <span v-if="f.repeatCount > 1" class="sc-repeat-pill">×{{ f.repeatCount }} sidang</span>
                                     <span v-if="f.actionable === false" class="sc-retro-pill">1×24 Jam</span>
-                                    <span v-if="f.dueLabel" class="sc-due-pill">{{ f.dueLabel }}</span>
+                                    <span v-for="due in f.dueLabels" :key="due" class="sc-due-pill">{{ due }}</span>
                                 </div>
                             </div>
 
@@ -437,16 +531,30 @@ const auditTableAnimKey = computed(
                                 <div v-for="p in entry.staffSummary?.panitera || []" :key="`pp-${p.name}`" class="sc-staff-row">
                                     <span class="sc-role-pill is-pp">PP</span>
                                     <span class="sc-staff-name">{{ p.name }}</span>
-                                    <span class="sc-tag-state" :class="p.tagReady ? 'is-ok' : 'is-missing'">
-                                        {{ p.tagReady ? `@${p.phone}` : 'WA belum diisi' }}
-                                    </span>
+                                    <span v-if="p.tagReady" class="sc-tag-state is-ok">@{{ p.phone }}</span>
+                                    <button
+                                        v-else
+                                        type="button"
+                                        class="sc-tag-state is-missing-btn"
+                                        :title="`Isi nomor WA ${p.name} di Pengaturan WA`"
+                                        @click.stop="emit('edit-contact', p.name)"
+                                    >
+                                        + Isi WA
+                                    </button>
                                 </div>
                                 <div v-for="j in entry.staffSummary?.jurusita || []" :key="`js-${j.name}`" class="sc-staff-row">
                                     <span class="sc-role-pill is-js">JS</span>
                                     <span class="sc-staff-name">{{ j.name }}</span>
-                                    <span class="sc-tag-state" :class="j.tagReady ? 'is-ok' : 'is-missing'">
-                                        {{ j.tagReady ? `@${j.phone}` : 'WA belum diisi' }}
-                                    </span>
+                                    <span v-if="j.tagReady" class="sc-tag-state is-ok">@{{ j.phone }}</span>
+                                    <button
+                                        v-else
+                                        type="button"
+                                        class="sc-tag-state is-missing-btn"
+                                        :title="`Isi nomor WA ${j.name} di Pengaturan WA`"
+                                        @click.stop="emit('edit-contact', j.name)"
+                                    >
+                                        + Isi WA
+                                    </button>
                                 </div>
                                 <div
                                     v-if="!(entry.staffSummary?.panitera?.length) && !(entry.staffSummary?.jurusita?.length)"
@@ -461,11 +569,11 @@ const auditTableAnimKey = computed(
             </table>
         </div>
 
-        <div v-else-if="filteredAuditRules.length === 0" class="sc-empty">
+        <div v-else-if="filteredAuditRules.length === 0" key="empty-rule" class="sc-empty">
             <p>Tidak ada indikator EIS yang bermasalah untuk filter saat ini.</p>
         </div>
 
-        <div v-else class="sc-rule-groups">
+        <div v-else key="byRule" class="sc-rule-groups">
             <section v-for="group in filteredAuditRules" :key="group.ruleId" class="sc-card">
                 <div class="sc-rule-group-head">
                     <div>
@@ -489,22 +597,35 @@ const auditTableAnimKey = computed(
                         <tbody>
                             <tr v-for="item in group.items" :key="item.id">
                                 <td>
-                                    <button
-                                        v-if="item.local_case_id"
-                                        type="button"
-                                        class="sc-link-btn"
-                                        @click="emit('open-case', item.local_case_id)"
-                                    >
-                                        {{ item.nomor_perkara }}
-                                    </button>
-                                    <span v-else class="sc-mono">{{ item.nomor_perkara }}</span>
+                                    <div class="sc-case-head">
+                                        <button
+                                            v-if="item.local_case_id"
+                                            type="button"
+                                            class="sc-link-btn"
+                                            @click="emit('open-case', item.local_case_id)"
+                                        >
+                                            {{ item.nomor_perkara }}
+                                        </button>
+                                        <span v-else class="sc-mono">{{ item.nomor_perkara }}</span>
+                                        <button
+                                            v-if="item.nomor_perkara"
+                                            type="button"
+                                            class="sc-copy-btn"
+                                            :class="{ 'is-copied': copiedKey === `rule-${item.id}` }"
+                                            :title="`Salin ${item.nomor_perkara}`"
+                                            :aria-label="`Salin nomor perkara ${item.nomor_perkara}`"
+                                            @click.stop="copyText(item.nomor_perkara, `rule-${item.id}`)"
+                                        >
+                                            <Icon :name="copiedKey === `rule-${item.id}` ? 'check' : 'copy'" :size="12" />
+                                        </button>
+                                    </div>
                                 </td>
                                 <td :title="item.detail">
                                     <span
                                         v-if="item.docExt"
                                         class="sc-doc-tag sc-mr-tag"
                                         :class="docTagClass(item.docExt)"
-                                        :title="item.docName || ''"
+                                        :title="item.docName ? `${item.docExt.toUpperCase()} · ${item.docName}` : item.docExt.toUpperCase()"
                                     >
                                         {{ item.docExt.toUpperCase() }}
                                     </span>
@@ -527,5 +648,6 @@ const auditTableAnimKey = computed(
                 </div>
             </section>
         </div>
+        </Transition>
     </div>
 </template>

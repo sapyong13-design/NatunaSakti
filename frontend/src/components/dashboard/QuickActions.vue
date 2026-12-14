@@ -12,7 +12,7 @@ const rippleStates = ref({})
 const actionMessage = ref('')
 
 const actions = [
-    { key: 'export', icon: 'download', label: 'Export CSV' },
+    { key: 'export', icon: 'download', label: 'Ekspor', title: 'Ekspor daftar perkara ke CSV' },
 ]
 
 function handleAction(key, event) {
@@ -91,11 +91,12 @@ function exportToCSV() {
             :key="action.key"
             type="button"
             class="ns-action-btn"
-            :aria-label="action.label"
-            :title="action.label"
+            :aria-label="action.title || action.label"
+            :title="action.title || action.label"
             @click="(e) => handleAction(action.key, e)"
         >
             <Icon :name="action.icon" :size="14" />
+            <span>{{ action.label }}</span>
             <!-- Ripple elements -->
             <template v-for="(ripple, id) in rippleStates" :key="id">
                 <span
@@ -131,18 +132,22 @@ function exportToCSV() {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 36px;
+    gap: 6px;
+    min-height: 0;
     height: 36px;
-    padding: 0;
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    background: var(--surface);
+    padding: 0 13px;
+    border: 1px solid var(--control-border, var(--border));
+    border-radius: 8px;
+    background: var(--control-bg, var(--surface));
+    box-shadow: var(--control-shadow, none);
     color: var(--text);
-    font-size: 12px;
+    font: inherit;
+    font-size: 0.84rem;
+    font-weight: 600;
     cursor: pointer;
-    transition: all 180ms ease;
+    white-space: nowrap;
+    transition: all 160ms var(--p3-ease, ease);
     overflow: hidden;
-    will-change: transform, box-shadow;
 }
 
 .ns-action-btn:hover {

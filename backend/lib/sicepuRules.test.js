@@ -767,3 +767,138 @@ test('evaluateHearing checks 2-way pihak_dipublikasikan and detects duplicate fi
     );
     assert.equal(cleanAnon.status, 'clean');
 });
+
+test('evaluateHearing treats general KDRT examination visibility as flexible (Terbuka or Tertutup allowed) while keeping sexual-violence KDRT closed and final verdict open', () => {
+    // 1. General KDRT examination marked Terbuka ('Y') -> NO visibility finding & NO anonymization finding (T flag still enforced)
+    const kdrtGeneralOpen = evaluateHearing(
+        {
+            sidang_id: 801,
+            perkara_id: 91,
+            nomor_perkara: '58/Pid.Sus/2026/PN Ntn',
+            jenis_perkara_nama: 'Kekerasan Dalam Rumah Tangga',
+            alur_perkara_id: 111,
+            pihak_dipublikasikan: 'T',
+            urutan: 2,
+            tanggal_sidang: '2026-12-11',
+            jam_sidang: '09:00:00',
+            agenda: 'Pemeriksaan Saksi',
+            sidang_terbuka_col: 'terbuka',
+            sidang_terbuka_raw: 'Y',
+            edoc_bas: 'bas_58.pdf',
+            has_next_hearing: 1,
+            witness_named_count: 1
+        },
+        DEFAULT_RULES,
+        { today: '2026-12-11', currentTime: '14:30' }
+    );
+    assert.equal(kdrtGeneralOpen.findings.some(f => f.ruleId === 'hearing_visibility'), false);
+    assert.equal(kdrtGeneralOpen.findings.some(f => f.ruleId === 'anonymization'), false);
+    assert.ok(kdrtGeneralOpen.completed.some(c => c.ruleId === 'hearing_visibility' && c.label === 'Sidang Terbuka (KDRT)'));
+
+    // 2. General KDRT examination marked Tertutup ('T') -> also valid
+    const kdrtGeneralClosed = evaluateHearing(
+        {
+            sidang_id: 802,
+            perkara_id: 91,
+            nomor_perkara: '58/Pid.Sus/2026/PN Ntn',
+            jenis_perkara_nama: 'Kekerasan Dalam Rumah Tangga',
+            alur_perkara_id: 111,
+            pihak_dipublikasikan: 'T',
+            urutan: 2,
+            tanggal_sidang: '2026-12-11',
+            jam_sidang: '09:00:00',
+            agenda: 'Pemeriksaan Saksi',
+            sidang_terbuka_col: 'terbuka',
+            sidang_terbuka_raw: 'T',
+            edoc_bas: 'bas_58.pdf',
+            has_next_hearing: 1,
+            witness_named_count: 1
+        },
+        DEFAULT_RULES,
+        { today: '2026-12-11', currentTime: '14:30' }
+    );
+    assert.equal(kdrtGeneralClosed.findings.some(f => f.ruleId === 'hearing_visibility'), false);
+    assert.ok(kdrtGeneralClosed.completed.some(c => c.ruleId === 'hearing_visibility' && c.label === 'Sidang Tertutup (KDRT)'));
+
+    // 3. KDRT WITH sexual violence / child indicator marked Terbuka ('Y') -> still Wajib Tertutup
+    const kdrtSexualOpen = evaluateHearing(
+        {
+            sidang_id: 803,
+            perkara_id: 92,
+            nomor_perkara: '59/Pid.Sus/2026/PN Ntn',
+            jenis_perkara_nama: 'KDRT / Kekerasan Seksual',
+            alur_perkara_id: 111,
+            pihak_dipublikasikan: 'T',
+            urutan: 2,
+            tanggal_sidang: '2026-12-11',
+            jam_sidang: '09:00:00',
+            agenda: 'Pemeriksaan Saksi',
+            sidang_terbuka_col: 'terbuka',
+            sidang_terbuka_raw: 'Y',
+            edoc_bas: 'bas_59.pdf',
+            has_next_hearing: 1,
+            witness_named_count: 1
+        },
+        DEFAULT_RULES,
+        { today: '2026-12-11', currentTime: '14:30' }
+    );
+    assert.equal(
+        kdrtSexualOpen.findings.some(f => f.ruleId === 'hearing_visibility' && /WAJIB Tertutup/i.test(f.message)),
+        true
+    );
+
+    // 4. General KDRT final verdict marked Tertutup ('T') -> still Wajib Terbuka
+    const kdrtVerdictClosed = evaluateHearing(
+        {
+            sidang_id: 804,
+            perkara_id: 93,
+            nomor_perkara: '58/Pid.Sus/2026/PN Ntn',
+            jenis_perkara_nama: 'Kekerasan Dalam Rumah Tangga',
+            alur_perkara_id: 111,
+            pihak_dipublikasikan: 'T',
+            urutan: 5,
+            tanggal_sidang: '2026-12-11',
+            jam_sidang: '09:00:00',
+            agenda: 'Pembacaan Putusan',
+            sidang_terbuka_col: 'terbuka',
+            sidang_terbuka_raw: 'T',
+            edoc_bas: 'bas_58.pdf',
+            has_next_hearing: 0,
+            putusan_tanggal: '2026-12-11',
+            putusan_amar_dok: 'putusan_58.docx',
+            putusan_anonim_dok: 'anonim_58.docx'
+        },
+        DEFAULT_RULES,
+        { today: '2026-12-11', currentTime: '14:30' }
+    );
+    assert.equal(
+        kdrtVerdictClosed.findings.some(f => f.ruleId === 'hearing_visibility' && /WAJIB diucapkan dalam sidang Terbuka/i.test(f.message)),
+        true
+    );
+
+    // 5. General KDRT examination with blank visibility -> warning
+    const kdrtBlank = evaluateHearing(
+        {
+            sidang_id: 805,
+            perkara_id: 94,
+            nomor_perkara: '58/Pid.Sus/2026/PN Ntn',
+            jenis_perkara_nama: 'Kekerasan Dalam Rumah Tangga',
+            alur_perkara_id: 111,
+            pihak_dipublikasikan: 'T',
+            urutan: 2,
+            tanggal_sidang: '2026-12-11',
+            jam_sidang: '09:00:00',
+            agenda: 'Pemeriksaan Saksi',
+            sidang_terbuka_col: 'terbuka',
+            sidang_terbuka_raw: null,
+            edoc_bas: 'bas_58.pdf',
+            has_next_hearing: 1,
+            witness_named_count: 1
+        },
+        DEFAULT_RULES,
+        { today: '2026-12-11', currentTime: '14:30' }
+    );
+    const blankVis = kdrtBlank.findings.find(f => f.ruleId === 'hearing_visibility');
+    assert.ok(blankVis);
+    assert.equal(blankVis.severity, 'warning');
+});

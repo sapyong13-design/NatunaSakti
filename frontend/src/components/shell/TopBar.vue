@@ -8,13 +8,14 @@ import Icon from '../Icon.vue'
 import { getPerkara, getSippStatus } from '../../lib/api'
 
 let checkInterval = null
+let lastKnownSyncIso = ''
 
 const theme = useTheme()
 const uiPrefs = useUiPrefs()
 const lastSync = ref('--')
 const lastSyncTitle = ref('')
 const syncStatusTone = ref('ok')
-const syncStatusLabel = ref('Sync OK')
+const syncStatusLabel = ref('Sinkron OK')
 const newPerkara = ref([])
 const lastKnownCount = ref(0)
 
@@ -46,10 +47,10 @@ function handleDisplayEsc(e) {
 function updateSyncIndicator(countData) {
     const iso = countData?.last_sync
     if (!iso || !Number.isFinite(Date.parse(iso))) {
-        lastSync.value = 'Belum sync'
+        lastSync.value = 'Belum sinkron'
         lastSyncTitle.value = 'Belum ada riwayat sinkronisasi SIPP'
         syncStatusTone.value = 'warn'
-        syncStatusLabel.value = 'Perlu Sync'
+        syncStatusLabel.value = 'Perlu Sinkron'
         return
     }
 
@@ -74,7 +75,7 @@ function updateSyncIndicator(countData) {
         syncStatusLabel.value = 'Cache >24j'
     } else {
         syncStatusTone.value = 'ok'
-        syncStatusLabel.value = 'Sync OK'
+        syncStatusLabel.value = 'Sinkron OK'
     }
 }
 
@@ -97,6 +98,16 @@ async function checkNewPerkara() {
             localStorage.setItem('sipp_last_perkara_count', String(currentTotal))
         }
 
+        const currentSyncIso = String(countData?.last_sync || '')
+        if (currentSyncIso) {
+            if (lastKnownSyncIso && currentSyncIso !== lastKnownSyncIso) {
+                window.dispatchEvent(new CustomEvent('sipp-synced', {
+                    detail: { source: 'poll', lastSync: currentSyncIso }
+                }))
+            }
+            lastKnownSyncIso = currentSyncIso
+        }
+
         lastKnownCount.value = currentTotal
     } catch (err) {
         console.error('Check new perkara failed:', err.message)
@@ -111,17 +122,22 @@ function clearNotifications() {
     localStorage.setItem('sipp_last_perkara_count', String(lastKnownCount.value))
 }
 
+function onExternalSippSynced(event) {
+    if (event?.detail?.source === 'poll') return
+    void checkNewPerkara()
+}
+
 onMounted(() => {
     checkNewPerkara()
-    checkInterval = setInterval(checkNewPerkara, 300000)
-    window.addEventListener('sipp-synced', checkNewPerkara)
+    checkInterval = setInterval(checkNewPerkara, 60_000)
+    window.addEventListener('sipp-synced', onExternalSippSynced)
     document.addEventListener('click', handleDisplayOutside)
     document.addEventListener('keydown', handleDisplayEsc)
 })
 
 onUnmounted(() => {
     if (checkInterval) clearInterval(checkInterval)
-    window.removeEventListener('sipp-synced', checkNewPerkara)
+    window.removeEventListener('sipp-synced', onExternalSippSynced)
     document.removeEventListener('click', handleDisplayOutside)
     document.removeEventListener('keydown', handleDisplayEsc)
 })
@@ -156,7 +172,7 @@ onUnmounted(() => {
                 @click="openCommandPalette"
             >
                 <Icon name="search" :size="15" />
-                <span class="ns-cmd-search-text">Cari…</span>
+                <span class="ns-cmd-search-text">Cari perkara…</span>
                 <kbd class="ns-cmd-kbd">Ctrl+K</kbd>
             </button>
 
@@ -183,48 +199,50 @@ onUnmounted(() => {
                     <span class="ns-display-aa">Aa</span>
                 </button>
 
-                <div v-if="displayMenuOpen" class="ns-display-popover" role="dialog" aria-label="Pengaturan tampilan">
-                    <div class="ns-display-section">
-                        <span class="ns-display-title">Ukuran Teks</span>
-                        <div class="ns-display-seg">
+                <Transition name="ns-pop">
+                    <div v-if="displayMenuOpen" class="ns-display-popover" role="dialog" aria-label="Pengaturan tampilan">
+                        <div class="ns-display-section">
+                            <span class="ns-display-title">Ukuran Teks</span>
+                            <div class="ns-display-seg">
+                                <button
+                                    type="button"
+                                    class="ns-display-seg-btn"
+                                    :class="{ 'is-active': uiPrefs.textScale.value === 'normal' }"
+                                    @click="uiPrefs.setTextScale('normal')"
+                                >
+                                    Normal 100%
+                                </button>
+                                <button
+                                    type="button"
+                                    class="ns-display-seg-btn"
+                                    :class="{ 'is-active': uiPrefs.textScale.value === 'comfort' }"
+                                    @click="uiPrefs.setTextScale('comfort')"
+                                >
+                                    Besar 106%
+                                </button>
+                            </div>
+                        </div>
+                        <div class="ns-display-section">
+                            <span class="ns-display-title">Animasi Antarmuka</span>
                             <button
                                 type="button"
-                                class="ns-display-seg-btn"
-                                :class="{ 'is-active': uiPrefs.textScale.value === 'normal' }"
-                                @click="uiPrefs.setTextScale('normal')"
+                                class="ns-display-toggle-btn"
+                                :class="{ 'is-on': uiPrefs.motionEnabled.value }"
+                                @click="uiPrefs.toggleMotion()"
                             >
-                                Normal 100%
-                            </button>
-                            <button
-                                type="button"
-                                class="ns-display-seg-btn"
-                                :class="{ 'is-active': uiPrefs.textScale.value === 'comfort' }"
-                                @click="uiPrefs.setTextScale('comfort')"
-                            >
-                                Besar 106%
+                                <span>{{ uiPrefs.motionEnabled.value ? 'Aktif' : 'Hemat Daya' }}</span>
+                                <span class="ns-display-state">{{ uiPrefs.motionEnabled.value ? 'ON' : 'OFF' }}</span>
                             </button>
                         </div>
                     </div>
-                    <div class="ns-display-section">
-                        <span class="ns-display-title">Efek Gerak P3R</span>
-                        <button
-                            type="button"
-                            class="ns-display-toggle-btn"
-                            :class="{ 'is-on': uiPrefs.motionEnabled.value }"
-                            @click="uiPrefs.toggleMotion()"
-                        >
-                            <span>{{ uiPrefs.motionEnabled.value ? 'Aktif' : 'Hemat Daya' }}</span>
-                            <span class="ns-display-state">{{ uiPrefs.motionEnabled.value ? 'ON' : 'OFF' }}</span>
-                        </button>
-                    </div>
-                </div>
+                </Transition>
             </div>
 
             <button
                 class="ns-icon-btn"
                 type="button"
                 :aria-label="theme.mode.value === 'dark' ? 'Switch to light' : 'Switch to dark'"
-                :title="theme.mode.value === 'dark' ? 'Mode Terang (SEES Daylight)' : 'Mode Gelap (Dark Hour)'"
+                :title="theme.mode.value === 'dark' ? 'Ganti ke Mode Terang' : 'Ganti ke Mode Gelap'"
                 @click="theme.toggle()"
             >
                 <Icon :name="theme.mode.value === 'dark' ? 'sun' : 'moon'" :size="16" />
@@ -268,7 +286,7 @@ onUnmounted(() => {
 }
 
 .ns-c-org-line {
-    font-family: var(--font-sans, 'IBM Plex Sans', sans-serif);
+    font-family: var(--font-sans);
     font-size: 0.72rem;
     font-weight: 700;
     letter-spacing: 0.08em;
@@ -300,11 +318,13 @@ onUnmounted(() => {
 .ns-cmd-search-btn {
     display: inline-flex;
     align-items: center;
-    gap: 7px;
+    gap: 8px;
+    min-width: 192px;
     height: 36px;
+    min-height: 0;
     padding: 0 11px;
     border: 1px solid var(--control-border, var(--border));
-    border-radius: 6px;
+    border-radius: 8px;
     background: var(--control-bg, var(--surface-2));
     box-shadow: var(--control-shadow, none);
     color: var(--text-2);
@@ -315,6 +335,10 @@ onUnmounted(() => {
     transition: border-color 150ms ease, color 150ms ease, background 150ms ease;
 }
 
+.ns-cmd-search-text {
+    white-space: nowrap;
+}
+
 .ns-cmd-search-btn:hover {
     background: var(--control-hover, var(--surface-2));
     border-color: var(--p3-cyan, var(--accent));
@@ -322,6 +346,7 @@ onUnmounted(() => {
 }
 
 .ns-cmd-kbd {
+    margin-left: auto;
     padding: 1px 6px;
     border-radius: 4px;
     border: 1px solid var(--border);
@@ -336,9 +361,10 @@ onUnmounted(() => {
     align-items: center;
     justify-content: center;
     height: 36px;
+    min-height: 0;
     padding: 0 10px;
     border: 1px solid var(--control-border, var(--border));
-    border-radius: 6px;
+    border-radius: 8px;
     background: var(--control-bg, var(--surface-2));
     box-shadow: var(--control-shadow, none);
     color: var(--text);
@@ -365,7 +391,7 @@ onUnmounted(() => {
 }
 
 .ns-display-aa {
-    font-family: var(--font-display, 'Barlow Semi Condensed', sans-serif);
+    font-family: var(--font-display);
     font-size: 0.96rem;
     font-weight: 700;
     letter-spacing: -0.01em;
@@ -375,13 +401,13 @@ onUnmounted(() => {
     position: absolute;
     top: calc(100% + 8px);
     right: 0;
-    width: 230px;
-    padding: 12px;
-    border-radius: 8px;
+    width: 234px;
+    padding: 14px;
+    border-radius: 12px;
     background: var(--bg-2);
     border: 1px solid var(--border);
     border-top: 2px solid var(--p3-cyan, var(--accent));
-    box-shadow: 0 14px 36px -8px rgba(12, 27, 51, 0.28);
+    box-shadow: 0 14px 36px -8px rgba(12, 27, 51, 0.30);
     z-index: var(--z-dropdown, 1200);
     display: flex;
     flex-direction: column;
@@ -413,7 +439,9 @@ onUnmounted(() => {
 }
 
 .ns-display-seg-btn {
-    padding: 5px 6px;
+    height: 30px;
+    min-height: 0;
+    padding: 0 6px;
     border: 0;
     border-radius: 4px;
     background: transparent;
@@ -434,7 +462,9 @@ onUnmounted(() => {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 7px 10px;
+    height: 34px;
+    min-height: 0;
+    padding: 0 10px;
     border-radius: 6px;
     border: 1px solid var(--control-border, var(--border));
     background: var(--control-bg, var(--surface-2));
@@ -450,7 +480,7 @@ onUnmounted(() => {
 }
 
 .ns-display-state {
-    font-family: var(--font-mono, monospace);
+    font-family: var(--font-mono);
     font-size: 0.72rem;
     font-weight: 700;
     color: var(--p3-text-accent, var(--accent));
@@ -462,9 +492,10 @@ onUnmounted(() => {
     justify-content: center;
     width: 36px;
     height: 36px;
+    min-height: 0;
     padding: 0;
     border: 1px solid var(--control-border, var(--border));
-    border-radius: 6px;
+    border-radius: 8px;
     background: var(--control-bg, var(--surface-2));
     box-shadow: var(--control-shadow, none);
     color: var(--text-2);
@@ -520,6 +551,9 @@ onUnmounted(() => {
 }
 
 @media (max-width: 1024px) {
+    .ns-cmd-search-btn {
+        min-width: 0;
+    }
     .ns-cmd-search-text,
     .ns-cmd-kbd {
         display: none;

@@ -3,8 +3,10 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { API_BASE } from '../../lib/api'
 import { SIDEBAR_ITEMS } from '../../data/sidebarItems.js'
+import { useTheme } from '../../composables/useTheme'
 
 const router = useRouter()
+const theme = useTheme()
 const open = ref(false)
 const query = ref('')
 const cursor = ref(0)
@@ -28,10 +30,22 @@ const pages = (() => {
     return out
 })()
 
+const quickActions = computed(() => [
+    ...pages,
+    {
+        kind: 'action',
+        label: theme.mode.value === 'dark' ? 'Ganti ke Mode Terang' : 'Ganti ke Mode Gelap',
+        detail: 'Ubah tema antarmuka',
+        run: () => theme.toggle()
+    }
+])
+
 const pageMatches = computed(() => {
     const q = query.value.trim().toLowerCase()
-    if (!q) return pages.slice(0, 5)
-    return pages.filter(p => p.label.toLowerCase().includes(q)).slice(0, 5)
+    if (!q) return quickActions.value
+    return quickActions.value.filter(p =>
+        p.label.toLowerCase().includes(q) || (p.detail && p.detail.toLowerCase().includes(q))
+    ).slice(0, 6)
 })
 
 const items = computed(() => [
@@ -81,7 +95,8 @@ function hide() {
 function choose(item) {
     if (!item) return
     hide()
-    if (item.kind === 'page') router.push(item.to)
+    if (item.kind === 'action' && typeof item.run === 'function') item.run()
+    else if (item.kind === 'page') router.push(item.to)
     else router.push({ name: 'Data', query: { perkara: item.id } })
 }
 
@@ -120,49 +135,64 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-    <div v-if="open" class="cp-backdrop" @click.self="hide">
-        <div class="cp" role="dialog" aria-modal="true" aria-label="Pencarian cepat">
-            <input
-                ref="input"
-                v-model="query"
-                type="text"
-                class="cp-input"
-                role="combobox"
-                aria-expanded="true"
-                aria-controls="cp-list"
-                aria-autocomplete="list"
-                placeholder="Cari nomor perkara, pihak, atau halaman…"
-                @keydown="onKeydown"
-            >
-            <ul v-if="items.length" id="cp-list" class="cp-list" role="listbox">
-                <li v-for="(item, index) in items" :key="`${item.kind}-${item.label}`" role="option"
-                    :aria-selected="index === cursor" :data-active="index === cursor"
-                    @mouseenter="cursor = index" @click="choose(item)">
-                    <span class="cp-kind">{{ item.kind === 'page' ? 'Halaman' : 'Perkara' }}</span>
-                    <span class="cp-label">{{ item.label }}</span>
-                    <span v-if="item.detail" class="cp-detail">{{ item.detail }}</span>
-                </li>
-            </ul>
-            <p v-else-if="empty" class="cp-empty">Tidak ada yang cocok.</p>
-            <p v-else class="cp-hint">
-                <span><kbd>↑</kbd><kbd>↓</kbd> pilih</span>
-                <span><kbd>Enter</kbd> buka</span>
-                <span><kbd>Esc</kbd> tutup</span>
-            </p>
+    <Transition name="ns-cp-fade">
+        <div v-if="open" class="cp-backdrop" @click.self="hide">
+            <div class="cp" role="dialog" aria-modal="true" aria-label="Pencarian cepat">
+                <input
+                    ref="input"
+                    v-model="query"
+                    type="text"
+                    class="cp-input"
+                    role="combobox"
+                    aria-expanded="true"
+                    aria-controls="cp-list"
+                    aria-autocomplete="list"
+                    placeholder="Cari nomor perkara, pihak, atau halaman…"
+                    @keydown="onKeydown"
+                >
+                <div v-if="items.length" class="cp-section-head">
+                    {{ query.trim() ? 'Hasil Pencarian' : 'Pintasan Cepat' }}
+                </div>
+                <ul v-if="items.length" id="cp-list" class="cp-list" role="listbox">
+                    <li v-for="(item, index) in items" :key="`${item.kind}-${item.label}`" role="option"
+                        :aria-selected="index === cursor" :data-active="index === cursor"
+                        @mouseenter="cursor = index" @click="choose(item)">
+                        <span class="cp-kind" :data-kind="item.kind">
+                            {{ item.kind === 'page' ? 'Halaman' : item.kind === 'action' ? 'Tindakan' : 'Perkara' }}
+                        </span>
+                        <span class="cp-label">{{ item.label }}</span>
+                        <span v-if="item.detail" class="cp-detail">{{ item.detail }}</span>
+                    </li>
+                </ul>
+                <p v-else-if="empty" class="cp-empty">Tidak ada yang cocok.</p>
+                <p v-else class="cp-hint">
+                    <span><kbd>↑</kbd><kbd>↓</kbd> pilih</span>
+                    <span><kbd>Enter</kbd> buka</span>
+                    <span><kbd>Esc</kbd> tutup</span>
+                </p>
+            </div>
         </div>
-    </div>
+    </Transition>
 </template>
 
 <style scoped>
-.cp-backdrop { position: fixed; inset: 0; z-index: var(--z-modal, 1600); display: flex; justify-content: center; align-items: flex-start; padding: 12vh 1rem 1rem; background: rgb(6 12 24 / .58); backdrop-filter: blur(5px); }
-.cp { width: min(42rem, 100%); border: 1px solid var(--border); border-top: 3px solid var(--p3-cyan, var(--accent)); border-radius: 8px; background: var(--bg2); box-shadow: 0 24px 70px rgb(0 0 0 / .42); overflow: hidden; animation: cp-in 180ms cubic-bezier(0.16, 1, 0.3, 1) both; }
-@keyframes cp-in { from { opacity: 0; transform: translateY(-8px) scale(0.985); } to { opacity: 1; transform: translateY(0) scale(1); } }
-.cp-input { width: 100%; padding: 1rem 1.2rem; border: 0; border-bottom: 1px solid var(--border); background: transparent; color: var(--text); font: inherit; font-size: 1.05rem; outline: none; }
+.cp-backdrop { position: fixed; inset: 0; z-index: var(--z-modal, 1600); display: flex; justify-content: center; align-items: flex-start; padding: 12vh 1rem 1rem; background: rgb(6 12 24 / .62); backdrop-filter: blur(6px); }
+.cp { width: min(42rem, 100%); border: 1px solid var(--border); border-top: 3px solid var(--p3-cyan, var(--accent)); border-radius: 12px; background: var(--bg2); box-shadow: 0 24px 70px rgb(0 0 0 / .45); overflow: hidden; }
+.ns-cp-fade-enter-active { transition: opacity 190ms cubic-bezier(0.22, 1, 0.36, 1); }
+.ns-cp-fade-leave-active { transition: opacity 140ms ease-in; }
+.ns-cp-fade-enter-active .cp { transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 190ms ease; }
+.ns-cp-fade-leave-active .cp { transition: transform 140ms ease-in, opacity 140ms ease-in; }
+.ns-cp-fade-enter-from, .ns-cp-fade-leave-to { opacity: 0; }
+.ns-cp-fade-enter-from .cp { opacity: 0; transform: translateY(-10px) scale(0.975); }
+.ns-cp-fade-leave-to .cp { opacity: 0; transform: translateY(-6px) scale(0.98); }
+.cp-input { width: 100%; padding: 1rem 1.2rem; border: 0; border-bottom: 1px solid var(--border-soft, var(--border)); background: transparent; color: var(--text); font: inherit; font-size: 1.05rem; outline: none; }
 .cp-input::placeholder { color: var(--text-2); }
-.cp-list { margin: 0; padding: .4rem; list-style: none; max-height: 48vh; overflow: auto; }
-.cp-list li { display: grid; grid-template-columns: 5.5rem minmax(0, 1fr); gap: .15rem .7rem; padding: .6rem .8rem; border-radius: 4px; cursor: pointer; align-items: baseline; }
+.cp-section-head { padding: .5rem 1.2rem .15rem; font-size: .72rem; font-weight: 700; text-transform: uppercase; letter-spacing: .07em; color: var(--text-3); }
+.cp-list { margin: 0; padding: .35rem .45rem .45rem; list-style: none; max-height: 48vh; overflow: auto; }
+.cp-list li { display: grid; grid-template-columns: 5.5rem minmax(0, 1fr); gap: .15rem .7rem; padding: .6rem .85rem; border-radius: 8px; cursor: pointer; align-items: baseline; transition: background 120ms ease; }
 .cp-list li[data-active='true'] { background: var(--p3-cobalt-soft, var(--accent-soft)); box-shadow: inset 3px 0 0 var(--p3-cyan, var(--accent)); }
 .cp-kind { color: var(--p3-cyan, var(--accent)); font-family: var(--font-display); font-size: .78rem; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; }
+.cp-kind[data-kind='action'] { color: var(--info, #38bdf8); }
 .cp-label { color: var(--text); font-size: .96rem; font-weight: 650; overflow-wrap: anywhere; }
 .cp-detail { grid-column: 2; color: var(--text-2); font-size: .82rem; overflow-wrap: anywhere; }
 .cp-empty, .cp-hint { margin: 0; padding: .85rem 1.2rem 1rem; color: var(--text-2); font-size: .86rem; }

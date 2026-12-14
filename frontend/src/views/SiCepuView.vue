@@ -1,5 +1,5 @@
 <script setup>
-import { computed, inject, onBeforeUnmount, onMounted, reactive, ref, shallowRef } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import Icon from '../components/Icon.vue'
 import SiCepuAuditTab from '../components/sicepu/SiCepuAuditTab.vue'
@@ -64,7 +64,38 @@ const previewData = shallowRef(null)
 const previewScope = ref('today')
 
 const pinUnlocked = ref(false)
+const contactFocusRequest = ref(null)
 const motionEnabled = inject('sicepuMotionEnabled', ref(true))
+
+function openContactEditor(staffName = '') {
+    activeTab.value = 'pengaturan'
+    contactFocusRequest.value = { query: String(staffName || '').trim(), seq: Date.now() }
+}
+const navTabsRef = ref(null)
+const tabSlider = ref({ left: 0, width: 0, visible: false })
+let tabsResizeObserver = null
+
+async function syncTabSlider() {
+    await nextTick()
+    const el = navTabsRef.value
+    if (!el) return
+    const activeBtn = el.querySelector('.sc-tab.is-active')
+    if (!activeBtn) {
+        tabSlider.value = { left: 0, width: 0, visible: false }
+        return
+    }
+    tabSlider.value = {
+        left: activeBtn.offsetLeft,
+        width: activeBtn.offsetWidth,
+        visible: true
+    }
+}
+
+const tabSliderStyle = computed(() => ({
+    transform: `translateX(${tabSlider.value.left}px)`,
+    width: `${tabSlider.value.width}px`,
+    opacity: tabSlider.value.visible ? 1 : 0
+}))
 
 let waPollTimer = null
 let overviewPollTimer = null
@@ -469,7 +500,20 @@ function openCaseDetail(caseId) {
     router.push({ name: 'Data', query: { perkara: caseId } })
 }
 
+watch(
+    [activeTab, () => summary.value.caseWithFindings, () => auditSummary.value.totalCases, adminWriteLocked],
+    () => { void syncTabSlider() }
+)
+
 onMounted(async () => {
+    void syncTabSlider()
+    if (typeof document !== 'undefined' && document.fonts?.ready) {
+        document.fonts.ready.then(() => { void syncTabSlider() }).catch(() => {})
+    }
+    if (typeof ResizeObserver !== 'undefined' && navTabsRef.value) {
+        tabsResizeObserver = new ResizeObserver(() => { void syncTabSlider() })
+        tabsResizeObserver.observe(navTabsRef.value)
+    }
     await Promise.all([loadOverview(), loadContacts(), loadStats()])
     const savedPin = getStoredAdminPin()
     if (savedPin && overview.value?.adminPinStatus?.configured) {
@@ -492,6 +536,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+    tabsResizeObserver?.disconnect()
     if (waPollTimer) window.clearInterval(waPollTimer)
     if (overviewPollTimer) window.clearInterval(overviewPollTimer)
 })
@@ -544,7 +589,8 @@ onBeforeUnmount(() => {
             </div>
         </header>
 
-        <nav class="sc-tabs" role="tablist" aria-label="Navigasi Si Cepu">
+        <nav ref="navTabsRef" class="sc-tabs" role="tablist" aria-label="Navigasi Si Cepu">
+            <span class="sc-tab-slider" :style="tabSliderStyle" aria-hidden="true" />
             <button
                 type="button"
                 role="tab"
@@ -612,6 +658,7 @@ onBeforeUnmount(() => {
                 @check-now="handleCheckNow"
                 @open-case="openCaseDetail"
                 @open-audit="activeTab = 'audit'"
+                @edit-contact="openContactEditor"
             />
 
             <SiCepuAuditTab
@@ -625,6 +672,7 @@ onBeforeUnmount(() => {
                 @check-now="handleCheckNow"
                 @open-preview="openPreview"
                 @open-case="openCaseDetail"
+                @edit-contact="openContactEditor"
             />
 
             <SiCepuStatsTab
@@ -658,6 +706,7 @@ onBeforeUnmount(() => {
                 :rule-meta="overview?.ruleMeta || []"
                 :audit-categories="overview?.auditCategories || []"
                 :audit-rule-meta="overview?.auditRuleMeta || []"
+                :contact-focus-request="contactFocusRequest"
                 @unlock-pin="handleUnlockPin"
                 @lock-pin="handleLockPin"
                 @set-pin="handleSetPin"

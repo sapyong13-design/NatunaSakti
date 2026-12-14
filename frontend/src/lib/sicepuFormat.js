@@ -109,3 +109,34 @@ export function shortenFindingMessage(message) {
     }
     return text
 }
+
+/**
+ * Strip redundant rule-badge prefixes when displayed right next to their rule badge.
+ */
+export function formatFindingForTag(message, ruleLabel = '') {
+    const short = shortenFindingMessage(message)
+    if (!short) return ''
+    const label = String(ruleLabel || '').trim()
+
+    if (/^e-doc bas$/i.test(label) && /^E-Doc BAS belum diunggah$/i.test(short)) {
+        return 'Belum diunggah di SIPP'
+    }
+    if (/^putusan$/i.test(label)) {
+        if (/^Putusan akhir belum diinput$/i.test(short)) return 'Amar belum diinput'
+        if (/^E-Doc putusan akhir belum diunggah$/i.test(short)) return 'E-Doc belum diunggah'
+    }
+    if (/^tuntutan$/i.test(label)) {
+        if (/^Tanggal tuntutan belum diinput$/i.test(short)) return 'Tanggal belum diinput'
+        if (/^E-Doc tuntutan belum diunggah$/i.test(short)) return 'E-Doc belum diunggah'
+    }
+    if (/^saksi$/i.test(label) && /^Data saksi belum diinput$/i.test(short)) {
+        return 'Data saksi belum diinput di SIPP'
+    }
+    if (/^penundaan$/i.test(label) && /^Belum input jadwal tunda/i.test(short)) {
+        return short.replace(/^Belum input jadwal tunda\s*/i, 'Jadwal tunda belum diinput ')
+    }
+    if (/^anonimisasi$/i.test(label) && /^Perkara wajib anonimisasi, tetapi dokumen\/teks putusan anonim belum diisi\.?$/i.test(short)) {
+        return 'Dokumen/teks anonimisasi belum diisi'
+    }
+    return short
+}

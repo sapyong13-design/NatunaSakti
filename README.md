@@ -1,4 +1,4 @@
-# NatunaSakti v0.2.1
+# NatunaSakti v0.2.2
 
 NatunaSakti adalah aplikasi kerja internal untuk membantu Pengadilan Negeri Natuna memantau data perkara, jadwal sidang, putusan, laporan akurasi SIPP, dan administrasi kasir.
 
@@ -209,13 +209,14 @@ Teknologi utama yang digunakan:
 
 ## Antarmuka, Quick Notes & Riwayat Rilis
 
-- **Desain Persona 3 Reload (P3R):** Mendukung **Light Mode (SEES Daylight Split-Chrome)** anti-silau dan **Dark Mode (Dark Hour Midnight)** dengan navigasi sidebar kiri collapsible, kontrol **`Aa`** (*Teks Normal/Besar* dan sakelar *Efek Gerak P3R*), tabel *hairline* + *status rail* kiri `3px`, serta panduan desain resmi di [DESIGN.md](DESIGN.md).
-- **Catatan Rilis Interaktif di Aplikasi:** Klik label versi (**`v0.2.1`**) pada footer sidebar kiri untuk melihat *Quick Notes* fitur aplikasi dan riwayat lengkap perubahan dari dalam UI.
+- **Desain UI Modern & Responsif:** Mendukung **Light Mode** anti-silau dan **Dark Mode** berkontras tinggi dengan navigasi sidebar kiri collapsible, kontrol **`Aa`** (*Teks Normal/Besar* dan sakelar *Animasi Antarmuka*), tabel *hairline* + *status rail* kiri `3px`, tipografi `Geist` & `Geist Mono`, serta logo rebranding **Natuna SAKTI**.
+- **Catatan Rilis Interaktif di Aplikasi:** Klik label versi (**`v0.2.2`**) pada footer sidebar kiri untuk melihat *Quick Notes* fitur aplikasi dan riwayat lengkap perubahan dari dalam UI.
 
 Ringkasan riwayat rilis (rincian lengkap tersedia di [CHANGELOG.md](CHANGELOG.md)):
 
+- **`v0.2.2` (14 Des 2026):** Auto-sinkron SIPP terpadu tiap 10 menit (Dashboard, Monitoring EIS, Si Cepu + pembaruan UI otomatis), perbaikan aturan sifat sidang KDRT (non-seksual fleksibel sesuai Majelis), rebranding logo **Natuna SAKTI** ramah Dark & Light Mode, tipografi `Geist`/`Geist Mono`, rombak modal Catatan Rilis + kredit PN Natuna, serta peningkatan efisiensi UI/UX lintas modul.
 - **`v0.2.1` (14 Des 2026):** Fix SQL `perkara_putusan_anonim` pada Si Cepu live, deteksi BAS unggah dini & non-PDF + diagnosa MIS `excess` di drawer Monitoring EIS, modal catatan rilis interaktif, dan aturan rilis otomatis di [AGENTS.md](AGENTS.md).
-- **`v0.2` (13 Des 2026):** Modul **Si Cepu** real-time (sinkron 10 menit, bot WA 2-arah `Baileys`, BHT, validasi Terbuka/Tertutup & anonimisasi 2-arah, hari libur SKB 3 Menteri), UI Persona 3 Reload (Light & Dark), serta overhaul tabel modern & animasi P3R.
+- **`v0.2` (13 Des 2026):** Modul **Si Cepu** real-time (sinkron 10 menit, bot WA 2-arah `Baileys`, BHT, validasi Terbuka/Tertutup & anonimisasi 2-arah, hari libur SKB 3 Menteri), redesign UI modern (Light & Dark), serta pembaruan tata letak tabel & animasi halus.
 - **`v0.1` (Initial Release):** Dashboard Data Perkara & Leaderboard Hakim, sinkronisasi cache read-only SIPP via SSH + DPAPI, Monitoring EIS Badilum 5 tab, Monitoring Sinkron, dan fondasi Laporan Akurasi SIPP & Kasir.
 
 ## Lisensi

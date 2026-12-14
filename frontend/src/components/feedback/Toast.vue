@@ -1,5 +1,6 @@
 <script setup>
-import { computed, onMounted, onUnmounted } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import Icon from '../Icon.vue'
 
 const props = defineProps({
     message: { type: String, required: true },
@@ -9,152 +10,195 @@ const props = defineProps({
 
 const emit = defineEmits(['close'])
 
-const iconMap = {
-    info: 'i',
-    success: 'OK',
-    warning: '!',
-    error: 'x'
+const isPaused = ref(false)
+let timer = null
+let remaining = Number(props.duration) || 0
+let lastStartedAt = 0
+
+function startTimer() {
+    if (remaining <= 0) return
+    lastStartedAt = Date.now()
+    timer = window.setTimeout(() => emit('close'), remaining)
 }
 
-let timer = null
+function pauseTimer() {
+    if (props.duration <= 0) return
+    isPaused.value = true
+    if (timer) {
+        window.clearTimeout(timer)
+        timer = null
+        remaining = Math.max(0, remaining - (Date.now() - lastStartedAt))
+    }
+}
+
+function resumeTimer() {
+    if (props.duration <= 0) return
+    isPaused.value = false
+    if (!timer && remaining > 0) startTimer()
+}
 
 onMounted(() => {
-    if (props.duration > 0) {
-        timer = setTimeout(() => emit('close'), props.duration)
-    }
+    if (props.duration > 0) startTimer()
 })
 
 onUnmounted(() => {
-    if (timer) clearTimeout(timer)
+    if (timer) window.clearTimeout(timer)
 })
 
 const classes = computed(() => [
     'ns-toast',
-    `ns-toast-${props.type}`
+    `ns-toast-${props.type}`,
+    { 'is-paused': isPaused.value }
 ])
+
+const iconName = computed(() => {
+    if (props.type === 'success') return 'check'
+    if (props.type === 'error' || props.type === 'warning') return 'bell'
+    return 'activity'
+})
 </script>
 
 <template>
-    <div :class="classes" role="alert" :aria-live="type === 'error' ? 'assertive' : 'polite'">
-        <span class="ns-toast-icon">{{ iconMap[type] }}</span>
+    <div
+        :class="classes"
+        role="alert"
+        :aria-live="type === 'error' ? 'assertive' : 'polite'"
+        @mouseenter="pauseTimer"
+        @mouseleave="resumeTimer"
+    >
+        <span class="ns-toast-icon" aria-hidden="true">
+            <Icon :name="iconName" :size="15" />
+        </span>
         <span class="ns-toast-message">{{ message }}</span>
         <button
+            type="button"
             class="ns-toast-close"
-            @click="emit('close')"
             aria-label="Tutup notifikasi"
-        >x</button>
+            @click="emit('close')"
+        >
+            <Icon name="close" :size="14" />
+        </button>
+        <span
+            v-if="duration > 0"
+            class="ns-toast-progress"
+            :style="{ animationDuration: `${duration}ms` }"
+            aria-hidden="true"
+        />
     </div>
 </template>
 
 <style scoped>
 .ns-toast {
+    position: relative;
+    overflow: hidden;
     display: flex;
     align-items: center;
     gap: 12px;
     width: max-content;
     min-width: min(320px, calc(100vw - 24px));
-    max-width: min(480px, calc(100vw - 24px));
-    padding: 14px 16px;
-    background: var(--bg-2);
+    max-width: min(460px, calc(100vw - 24px));
+    padding: 13px 14px 15px;
+    background: var(--bg-2, var(--bg2));
     border: 1px solid var(--border);
-    border-radius: 8px;
-    box-shadow: 0 12px 28px -8px rgba(2, 12, 32, 0.35);
-    animation: ns-toast-in 200ms cubic-bezier(0.16, 1, 0.3, 1);
+    border-radius: 10px;
+    box-shadow: 0 14px 34px -10px rgba(2, 12, 32, 0.36);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
     z-index: var(--z-toast, 1500);
 }
 
-.nsToast-enter-active,
-.nsToast-leave-active {
-    transition: opacity 0.22s ease, transform 0.22s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.nsToast-enter-from,
-.nsToast-leave-to {
-    opacity: 0;
-    transform: translateX(100%);
-}
-
-@keyframes ns-toast-in {
-    from {
-        opacity: 0;
-        transform: translateX(24px) scale(0.97);
-    }
-    to {
-        opacity: 1;
-        transform: translateX(0) scale(1);
-    }
+.ns-toast::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    right: -12px;
+    width: 68px;
+    height: 100%;
+    background: linear-gradient(155deg, color-mix(in srgb, var(--p3-cyan, #38bdf8) 12%, transparent), transparent 72%);
+    clip-path: polygon(38% 0, 100% 0, 62% 100%, 0% 100%);
+    pointer-events: none;
 }
 
 .ns-toast-icon {
     display: grid;
     place-items: center;
-    width: 26px;
-    height: 26px;
+    width: 28px;
+    height: 28px;
     flex-shrink: 0;
-    font-family: var(--font-display, 'Barlow Semi Condensed', sans-serif);
-    font-size: 0.85rem;
-    font-weight: 800;
-    border-radius: 4px;
+    border-radius: 7px;
 }
 
 .ns-toast-message {
+    position: relative;
+    z-index: 1;
     flex: 1;
-    font-size: 0.92rem;
-    font-weight: 500;
-    line-height: 1.45;
+    font-size: 0.9rem;
+    font-weight: 550;
+    line-height: 1.42;
     color: var(--text);
 }
 
 .ns-toast-close {
+    position: relative;
+    z-index: 1;
     display: grid;
     place-items: center;
     width: 26px;
     height: 26px;
+    min-height: 0;
+    padding: 0;
     flex-shrink: 0;
-    border: none;
+    border: 1px solid transparent;
     background: transparent;
     color: var(--text-3);
-    border-radius: 4px;
+    border-radius: 6px;
     cursor: pointer;
-    font-size: 0.92rem;
-    transition: background-color 0.15s ease, color 0.15s ease;
+    transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
 }
 
 .ns-toast-close:hover {
     background: var(--surface-2);
+    border-color: var(--border);
     color: var(--text);
 }
 
+.ns-toast-progress {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 2.5px;
+    transform-origin: left center;
+    animation: ns-toast-countdown linear forwards;
+}
+
+.ns-toast.is-paused .ns-toast-progress {
+    animation-play-state: paused;
+}
+
+@keyframes ns-toast-countdown {
+    from { transform: scaleX(1); }
+    to { transform: scaleX(0); }
+}
+
 /* Type variants */
-.ns-toast-info .ns-toast-icon {
-    background: rgba(59, 130, 246, 0.15);
-    color: #3b82f6;
-}
-.ns-toast-info {
-    border-left: 3px solid #3b82f6;
-}
+.ns-toast-info .ns-toast-icon { background: rgba(56, 189, 248, 0.16); color: var(--p3-cyan, #0284c7); }
+.ns-toast-info { border-left: 3px solid var(--p3-cyan, #0284c7); }
+.ns-toast-info .ns-toast-progress { background: var(--p3-cyan, #0284c7); }
 
-.ns-toast-success .ns-toast-icon {
-    background: rgba(16, 185, 129, 0.15);
-    color: #10b981;
-}
-.ns-toast-success {
-    border-left: 3px solid #10b981;
-}
+.ns-toast-success .ns-toast-icon { background: rgba(16, 185, 129, 0.16); color: var(--success, #10b981); }
+.ns-toast-success { border-left: 3px solid var(--success, #10b981); }
+.ns-toast-success .ns-toast-progress { background: var(--success, #10b981); }
 
-.ns-toast-warning .ns-toast-icon {
-    background: rgba(245, 158, 11, 0.15);
-    color: #f59e0b;
-}
-.ns-toast-warning {
-    border-left: 3px solid #f59e0b;
-}
+.ns-toast-warning .ns-toast-icon { background: rgba(245, 158, 11, 0.16); color: var(--warn, #d97706); }
+.ns-toast-warning { border-left: 3px solid var(--warn, #d97706); }
+.ns-toast-warning .ns-toast-progress { background: var(--warn, #d97706); }
 
-.ns-toast-error .ns-toast-icon {
-    background: rgba(239, 68, 68, 0.15);
-    color: #ef4444;
-}
-.ns-toast-error {
-    border-left: 3px solid #ef4444;
+.ns-toast-error .ns-toast-icon { background: rgba(239, 68, 68, 0.16); color: var(--danger, #dc2626); }
+.ns-toast-error { border-left: 3px solid var(--danger, #dc2626); }
+.ns-toast-error .ns-toast-progress { background: var(--danger, #dc2626); }
+
+@media (prefers-reduced-motion: reduce) {
+    .ns-toast-progress { animation: none !important; }
 }
 </style>

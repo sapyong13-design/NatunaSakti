@@ -60,7 +60,7 @@ const colorMap = {
 }
 
 .ns-progress-value {
-    font-family: "JetBrains Mono", monospace;
+    font-family: var(--font-mono);
     color: var(--text-2);
     font-variant-numeric: tabular-nums;
 }

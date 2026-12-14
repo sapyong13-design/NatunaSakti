@@ -383,15 +383,15 @@ const paraPihakPreview = computed(() => {
 }
 
 .ns-jadwal-preview-status {
-    font-size: 10px;
+    font-size: 0.75rem;
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0;
 }
 
 .ns-jadwal-count {
-    font-size: 10.5px;
-    color: var(--text3);
+    font-size: 0.78rem;
+    color: var(--text-2);
     white-space: nowrap;
 }
 
@@ -466,10 +466,10 @@ const paraPihakPreview = computed(() => {
 }
 
 .ns-jadwal-case-number {
-    font-family: 'JetBrains Mono', monospace;
-    font-size: 10.5px;
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
     font-weight: 700;
-    color: var(--text2);
+    color: var(--text-2);
     letter-spacing: 0;
     white-space: nowrap;
     overflow: hidden;
@@ -494,8 +494,8 @@ const paraPihakPreview = computed(() => {
     align-items: center;
     gap: 4px;
     padding: 4px 7px;
-    font-family: 'JetBrains Mono', monospace;
-    font-size: 10.5px;
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
     font-weight: 600;
     border-radius: 6px;
     border: 1px solid var(--border);
@@ -553,7 +553,7 @@ const paraPihakPreview = computed(() => {
     display: flex;
     align-items: center;
     gap: 4px;
-    font-size: 11px;
+    font-size: 0.78rem;
     font-weight: 600;
     color: var(--urgency-color, var(--accent));
     text-transform: uppercase;
@@ -568,7 +568,7 @@ const paraPihakPreview = computed(() => {
     background: linear-gradient(135deg, rgba(199, 91, 74, 0.15) 0%, rgba(199, 91, 74, 0.08) 100%);
     border: 1px solid rgba(199, 91, 74, 0.3);
     border-radius: 6px;
-    font-size: 10.5px;
+    font-size: 0.78rem;
     font-weight: 600;
     color: var(--danger, #C75B4A);
     align-self: flex-start;
@@ -579,8 +579,8 @@ const paraPihakPreview = computed(() => {
     margin-top: 10px;
     padding-top: 10px;
     border-top: 1px solid var(--border);
-    font-size: 11px;
-    color: var(--text3);
+    font-size: 0.8rem;
+    color: var(--text-2);
     font-style: italic;
     overflow: hidden;
     text-overflow: ellipsis;

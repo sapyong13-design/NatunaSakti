@@ -32,8 +32,8 @@ function remove(id) {
 <style scoped>
 .ns-toast-container {
     position: fixed;
-    top: max(12px, env(safe-area-inset-top));
-    right: max(12px, env(safe-area-inset-right));
+    top: max(14px, env(safe-area-inset-top));
+    right: max(14px, env(safe-area-inset-right));
     left: auto;
     z-index: var(--z-toast, 1500);
     display: flex;
@@ -44,6 +44,28 @@ function remove(id) {
 
 .ns-toast-container > * {
     pointer-events: auto;
+}
+
+.ns-toast-container :deep(.nsToast-enter-active) {
+    transition: opacity 240ms cubic-bezier(0.22, 1, 0.36, 1), transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ns-toast-container :deep(.nsToast-leave-active) {
+    transition: opacity 160ms ease-in, transform 160ms ease-in;
+}
+
+.ns-toast-container :deep(.nsToast-move) {
+    transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ns-toast-container :deep(.nsToast-enter-from) {
+    opacity: 0;
+    transform: translateX(36px) skewX(-3deg) scale(0.97);
+}
+
+.ns-toast-container :deep(.nsToast-leave-to) {
+    opacity: 0;
+    transform: translateX(28px) scale(0.96);
 }
 
 @media (max-width: 520px) {

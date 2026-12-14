@@ -4,10 +4,11 @@ import { useUiPrefs } from '../../composables/useUiPrefs'
 
 const props = defineProps({
     value: { type: Number, default: 0 },
-    duration: { type: Number, default: 260 },
+    duration: { type: Number, default: 320 },
     suffix: { type: String, default: '' },
     decimals: { type: Number, default: 0 },
-    decimalComma: { type: Boolean, default: false }
+    decimalComma: { type: Boolean, default: false },
+    formatThousands: { type: Boolean, default: false }
 })
 
 const injectedMotion = inject('sicepuMotionEnabled', null)
@@ -78,7 +79,8 @@ const formattedValue = computed(() => {
         const fixed = val.toFixed(props.decimals)
         return props.decimalComma ? fixed.replace('.', ',') : fixed
     }
-    return String(Math.round(val))
+    const rounded = Math.round(val)
+    return props.formatThousands ? rounded.toLocaleString('id-ID') : String(rounded)
 })
 
 onBeforeUnmount(() => {

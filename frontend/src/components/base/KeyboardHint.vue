@@ -33,7 +33,7 @@ const props = defineProps({
     background: var(--surface2);
     font-size: 10px;
     font-weight: 500;
-    font-family: "JetBrains Mono", monospace;
+    font-family: var(--font-mono);
     color: var(--text3);
 }
 </style>

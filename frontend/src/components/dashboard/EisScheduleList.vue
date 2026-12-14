@@ -1,5 +1,7 @@
 <script setup>
 import { computed, ref } from 'vue'
+import Icon from '../Icon.vue'
+import { useCopyText } from '../../composables/useCopyText'
 
 const props = defineProps({
     rows: { type: Array, required: true },
@@ -8,6 +10,7 @@ const props = defineProps({
     snapshotAt: { type: String, default: null },
     returnContext: { type: Object, default: () => ({}) }
 })
+const { copiedKey, copyText } = useCopyText()
 const dayFormat = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta', year: 'numeric', month: '2-digit', day: '2-digit' })
 const labelFormat = new Intl.DateTimeFormat('id-ID', { timeZone: 'UTC', day: 'numeric', month: 'short' })
 const uploadDateFormat = new Intl.DateTimeFormat('id-ID', { timeZone: 'Asia/Jakarta', dateStyle: 'medium' })
@@ -66,6 +69,15 @@ function filledSections(row) {
         row.hasTemplateQa && 'Tanya-jawab', row.hasTemplateClosing && 'Penutup'].filter(Boolean).join(', ')
 }
 
+function fileExtInfo(row) {
+    const raw = String(row.docExt || row.docName || '').trim()
+    const match = /\.([a-z0-9]{1,8})$/i.exec(raw)
+    const ext = match ? match[1].toUpperCase() : ''
+    if (!ext) return null
+    const tone = ext === 'PDF' ? 'pdf' : (ext === 'DOCX' || ext === 'DOC') ? 'docx' : ext === 'RTF' ? 'rtf' : 'other'
+    return { ext, tone }
+}
+
 function labelDate(date) {
     return labelFormat.format(new Date(`${date}T00:00:00Z`))
 }
@@ -96,9 +108,25 @@ function uploadInfo(row) {
             <li v-for="row in group.rows" :key="row.sourceId" class="schedule-entry">
                 <time :datetime="row.tanggal">{{ labelDate(row.tanggal) }}</time>
                 <div class="schedule-case">
-                    <RouterLink v-if="row.id" :to="{ name: 'Data', query: { perkara: row.id, ...returnContext } }">{{ row.nomorPerkara }}</RouterLink>
-                    <strong v-else>{{ row.nomorPerkara }}</strong>
-                    <p v-if="kind === 'bas' && row.docName" class="schedule-file">{{ row.docName }}</p>
+                    <div class="schedule-case-head">
+                        <RouterLink v-if="row.id" :to="{ name: 'Data', query: { perkara: row.id, ...returnContext } }">{{ row.nomorPerkara }}</RouterLink>
+                        <strong v-else>{{ row.nomorPerkara }}</strong>
+                        <button
+                            v-if="row.nomorPerkara"
+                            type="button"
+                            class="schedule-copy-btn"
+                            :class="{ 'is-copied': copiedKey === `eis-${row.sourceId || row.nomorPerkara}` }"
+                            :title="`Salin ${row.nomorPerkara}`"
+                            :aria-label="`Salin nomor perkara ${row.nomorPerkara}`"
+                            @click.stop="copyText(row.nomorPerkara, `eis-${row.sourceId || row.nomorPerkara}`)"
+                        >
+                            <Icon :name="copiedKey === `eis-${row.sourceId || row.nomorPerkara}` ? 'check' : 'copy'" :size="11" />
+                        </button>
+                    </div>
+                    <p v-if="kind === 'bas' && row.docName" class="schedule-file">
+                        <span v-if="fileExtInfo(row)" class="schedule-ext-badge" :data-ext="fileExtInfo(row).tone">{{ fileExtInfo(row).ext }}</span>
+                        <span>{{ row.docName }}</span>
+                    </p>
                     <p v-if="kind === 'bas' && uploadInfo(row)" class="schedule-upload" :data-late="uploadInfo(row).late || row.earlyUpload" :title="uploadInfo(row).title">Diunggah <strong>{{ uploadInfo(row).dateText }}</strong> · {{ uploadInfo(row).timeText }} WIB{{ uploadInfo(row).suffix }}</p>
                     <details v-if="row.agenda || kind === 'bas'" class="schedule-extra">
                         <summary>{{ kind === 'bas' ? 'Agenda & isian BAS' : 'Agenda sidang' }}</summary>
@@ -124,13 +152,23 @@ function uploadInfo(row) {
 .schedule-entry + .schedule-entry { border-top: 1px solid var(--border); }
 .schedule-entry time { color: var(--text-2); font-variant-numeric: tabular-nums; }
 .schedule-case { min-width: 0; overflow-wrap: anywhere; }
+.schedule-case-head { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; max-width: 100%; }
 .schedule-case a { color: var(--text); font-weight: 700; text-underline-offset: .16em; }
+.schedule-copy-btn { display: inline-grid; place-items: center; width: 22px; height: 22px; min-height: 0; padding: 0; border-radius: 5px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text-2); cursor: pointer; flex-shrink: 0; opacity: 0.72; transition: opacity 140ms ease, border-color 140ms ease, color 140ms ease; }
+.schedule-entry:hover .schedule-copy-btn, .schedule-copy-btn:focus-visible, .schedule-copy-btn.is-copied { opacity: 1; }
+.schedule-copy-btn:hover { border-color: var(--p3-cyan, var(--accent)); color: var(--accent); background: var(--accent-soft); }
+.schedule-copy-btn.is-copied { border-color: var(--success); color: var(--success); background: var(--success-soft); }
 .schedule-state { width: fit-content; border-radius: 5px; padding: .12rem .4rem; background: var(--bg3); color: var(--text-2); font-size: .75rem; font-weight: 650; }
 .schedule-state[data-tone='ok'] { color: var(--success); background: var(--success-soft); }
 .schedule-state[data-tone='review'] { color: var(--danger); background: var(--danger-soft); }
 .schedule-state[data-tone='warn'] { color: var(--warn); background: var(--warn-soft); }
-.schedule-file { margin: .12rem 0 0; color: var(--text-2); font-size: .74rem; font-family: var(--font-mono, ui-monospace, monospace); overflow-wrap: anywhere; }
-.schedule-upload { margin: .1rem 0 0; color: var(--text-2); font-size: .74rem; font-variant-numeric: tabular-nums; }
+.schedule-file { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; margin: .2rem 0 0; color: var(--text-2); font-size: .78rem; font-family: var(--font-mono); overflow-wrap: anywhere; }
+.schedule-ext-badge { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 4px; font-family: var(--font-mono); font-size: .72rem; font-weight: 700; letter-spacing: .02em; background: var(--surface-2); color: var(--text-2); border: 1px solid var(--border); }
+.schedule-ext-badge[data-ext='pdf'] { background: var(--success-soft); color: var(--success); border-color: color-mix(in srgb, var(--success) 38%, transparent); }
+.schedule-ext-badge[data-ext='docx'] { background: var(--info-soft); color: var(--info); border-color: color-mix(in srgb, var(--info) 38%, transparent); }
+.schedule-ext-badge[data-ext='rtf'] { background: var(--warn-soft); color: var(--warn); border-color: color-mix(in srgb, var(--warn) 38%, transparent); }
+.schedule-ext-badge[data-ext='other'] { background: var(--danger-soft); color: var(--danger); border-color: color-mix(in srgb, var(--danger) 38%, transparent); }
+.schedule-upload { margin: .14rem 0 0; color: var(--text-2); font-size: .78rem; font-variant-numeric: tabular-nums; }
 .schedule-upload[data-late='true'] { color: var(--warn); font-weight: 650; }
 .schedule-extra { margin-top: .15rem; color: var(--text-2); font-size: .77rem; }
 .schedule-extra summary { cursor: pointer; }

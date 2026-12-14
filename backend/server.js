@@ -1367,50 +1367,57 @@ app.use((req, res) => {
 });
 
 // ========================
-// AUTO-SYNC CRON JOB
+// AUTO-SYNC CRON JOB (Tiap 10 Menit)
 // ========================
-// Run every hour: 0 * * * *
-if (backgroundEnabled) {
-    cron.schedule('0 * * * *', async () => {
-        try {
-            const result = await runFullSync();
-            if (!result) console.log('[CRON] Skipping full SIPP database sync: sync already in progress');
-        } catch (error) {
-            console.error('[CRON] Full database sync error:', error.message);
-        }
+function refreshMonthlyEis({ force = false } = {}) {
+    return eisOfficial.refresh(currentEisPeriod(), { force }).catch(error => {
+        console.error('[EIS] Refresh error:', error.name || error.message);
     });
-    console.log('[CRON] Auto-sync enabled (runs every hour at minute 0)');
 }
 
-function refreshMonthlyEis() {
-    // The cache records the latest attempt per Jakarta calendar day for the current month.
-    eisOfficial.refresh(currentEisPeriod()).catch(error => {
-        console.error('[EIS] Daily refresh error:', error.name);
-    });
+let autoSyncRunning = false;
+async function runTenMinuteAutoSync() {
+    if (autoSyncRunning) {
+        console.log('[AUTO-SYNC] Siklus sebelumnya masih berjalan, melewati tick ini.');
+        return;
+    }
+    autoSyncRunning = true;
+    try {
+        const now = new Date();
+        if (sicepuEnabled) {
+            try {
+                const config = sicepuService.getConfig();
+                const today = todayJakarta(now);
+                const hhmm = currentTimeJakarta(now);
+                if (config.enabled && !isHoliday(today) && hhmm >= config.work_start_hour && hhmm <= config.work_end_hour) {
+                    await sicepuService.runCheck({ trigger: 'cron', now });
+                }
+            } catch (error) {
+                console.error('[SiCepu-Cron] Gagal sinkron 10 menit:', error.message);
+            }
+        }
+        if (backgroundEnabled) {
+            try {
+                const syncResult = await runFullSync();
+                if (!syncResult) console.log('[AUTO-SYNC] Melewati sinkron SIPP penuh: sedang berjalan');
+            } catch (error) {
+                console.error('[AUTO-SYNC] Full database sync error:', error.message);
+            }
+        }
+        if (eisBackgroundEnabled) {
+            await refreshMonthlyEis({ force: true });
+        }
+    } finally {
+        autoSyncRunning = false;
+    }
 }
-if (eisBackgroundEnabled) cron.schedule('0 * * * *', refreshMonthlyEis, { timezone: 'Asia/Jakarta' });
+
+if (backgroundEnabled || eisBackgroundEnabled || sicepuEnabled) {
+    cron.schedule('*/10 * * * *', runTenMinuteAutoSync, { timezone: 'Asia/Jakarta' });
+    console.log('[AUTO-SYNC] Aktif tiap 10 menit WIB (Dashboard SIPP, Monitoring EIS, & Si Cepu; sinkron manual tetap terpisah)');
+}
 
 if (sicepuEnabled) {
-    cron.schedule('*/10 * * * 1-5', async () => {
-        try {
-            const now = new Date();
-            const config = sicepuService.getConfig();
-            if (!config.enabled) return;
-            const today = todayJakarta(now);
-            if (isHoliday(today)) return;
-            const hhmm = currentTimeJakarta(now);
-            if (hhmm < config.work_start_hour || hhmm > config.work_end_hour) return;
-
-            await sicepuService.runCheck({ trigger: 'cron', now });
-            if (config.sync_full_cache) {
-                const syncResult = await runFullSync();
-                if (!syncResult) console.log('[SiCepu-Cron] Melewati sinkron penuh: sedang berjalan');
-            }
-        } catch (error) {
-            console.error('[SiCepu-Cron] Gagal sinkron 10 menit:', error.message);
-        }
-    }, { timezone: 'Asia/Jakarta' });
-
     cron.schedule('* * * * 1-5', async () => {
         try {
             const now = new Date();
@@ -1421,7 +1428,7 @@ if (sicepuEnabled) {
         }
     }, { timezone: 'Asia/Jakarta' });
 
-    console.log('[SiCepu] Scheduler aktif: cek SIPP tiap 10 menit & evaluasi alarm tiap menit (Senin-Jumat WIB)');
+    console.log('[SiCepu] Evaluator alarm WA aktif tiap menit (Senin-Jumat WIB)');
 }
 
 // Start server

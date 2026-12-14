@@ -32,6 +32,7 @@ const ICONS = {
     trendUp:      { vb: '0 0 24 24', sw: 2,   body: '<path d="M22 7 13.5 15.5 8.5 10.5 2 17"/><path d="M16 7h6v6"/>' },
     trendDown:    { vb: '0 0 24 24', sw: 2,   body: '<path d="M22 17 13.5 8.5 8.5 13.5 2 7"/><path d="M16 17h6v-6"/>' },
     check:        { vb: '0 0 24 24', sw: 2.5, body: '<path d="M20 6 9 17l-5-5"/>' },
+    copy:         { vb: '0 0 24 24', sw: 1.8, body: '<rect width="13" height="13" x="9" y="9" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>' },
     user:         { vb: '0 0 24 24', sw: 1.8, body: '<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>' },
     dot:          { vb: '0 0 8 8',   sw: 0,   body: '<circle cx="4" cy="4" r="3" fill="currentColor"/>' },
     arrowRight:   { vb: '0 0 24 24', sw: 2,   body: '<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>' },
@@ -41,7 +42,9 @@ const ICONS = {
     filter:       { vb: '0 0 24 24', sw: 1.8, body: '<polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/>' },
     download:     { vb: '0 0 24 24', sw: 1.8, body: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/>' },
     location:     { vb: '0 0 24 24', sw: 1.8, body: '<path d="M20 10c0 5.52-4.48 10-10 10S0 15.52 0 10 4.48 0 10 0s10 4.48 10 10z"/><circle cx="10" cy="10" r="3"/>' },
-    alert:        { vb: '0 0 24 24', sw: 1.8, body: '<path d="M12 2v4"/><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><path d="m8 8 2 2 4-4"/>' }
+    alert:        { vb: '0 0 24 24', sw: 1.8, body: '<path d="M12 2v4"/><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><path d="m8 8 2 2 4-4"/>' },
+    inbox:        { vb: '0 0 24 24', sw: 1.8, body: '<polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>' },
+    document:     { vb: '0 0 24 24', sw: 1.8, body: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M16 13H8"/><path d="M16 17H8"/><path d="M10 9H8"/>' }
 }
 </script>
 

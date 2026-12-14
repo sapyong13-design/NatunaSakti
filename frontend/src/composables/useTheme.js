@@ -3,7 +3,7 @@ import { ref, watch, readonly, onMounted } from 'vue'
 const STORAGE_KEY = 'ns-theme'
 
 const lightTheme = {
-    // SEES Daylight Split-Chrome — Persona 3 Reload Light (anti-glare slate mist + Deep Navy sidebar)
+    // Light Mode (anti-glare slate mist + deep navy sidebar)
     bg: '#D5DFED',
     bg2: '#FAFCFF',
     bg3: '#E3ECF7',
@@ -40,7 +40,7 @@ const lightTheme = {
     // Tooltip colors
     bgTooltip: '#0F172A',
     textTooltip: '#F8FAFC',
-    // Persona 3 Reload tokens
+    // Theme accent tokens
     p3Cyan: '#0284C7',
     p3TextAccent: '#1D4ED8',
     p3Cobalt: '#1D4ED8',
@@ -51,7 +51,7 @@ const lightTheme = {
 }
 
 const darkTheme = {
-    // Dark Hour Midnight — Persona 3 Reload Dark
+    // Dark Mode (deep navy)
     bg: '#070E1A',
     bg2: '#0E192D',
     bg3: '#152540',
@@ -89,7 +89,7 @@ const darkTheme = {
     // Tooltip & Primary button text colors
     bgTooltip: '#F1F5F9',
     textTooltip: '#070E1A',
-    // Persona 3 Reload tokens
+    // Theme accent tokens
     p3Cyan: '#38BDF8',
     p3TextAccent: '#38BDF8',
     p3Cobalt: '#3B82F6',
@@ -151,7 +151,7 @@ function applyTheme(m) {
     }
     setTimeout(() => {
         root.classList.remove('ns-theme-transitioning')
-    }, 300)
+    }, 140)
 }
 
 const mode = ref(initialMode())

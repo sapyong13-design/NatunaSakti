@@ -1,13 +1,24 @@
 <script setup>
+import { computed } from 'vue'
 import Icon from '../Icon.vue'
+import AnimatedNumber from '../sicepu/AnimatedNumber.vue'
 
-defineProps({
+const props = defineProps({
     label: { type: String, required: true },
     value: { type: [Number, String], required: true },
     unit: { type: String, default: '' },
     deltaText: { type: String, default: '' },
     deltaTrend: { type: String, default: 'flat' },
     deltaIcon: { type: String, default: 'activity' }
+})
+
+const parsedNumber = computed(() => {
+    const raw = typeof props.value === 'number' ? props.value : Number(String(props.value).replace(',', '.'))
+    return Number.isFinite(raw) ? raw : null
+})
+const hasDecimals = computed(() => {
+    if (parsedNumber.value === null) return 0
+    return Math.abs(parsedNumber.value % 1) > 0.001 || String(props.value).includes('.') || String(props.value).includes(',') ? 2 : 0
 })
 </script>
 
@@ -25,7 +36,14 @@ defineProps({
             </div>
         </div>
         <div class="ns-c-mini-value">
-            {{ value }}<span v-if="unit" class="ns-c-mini-unit">{{ unit }}</span>
+            <AnimatedNumber
+                v-if="parsedNumber !== null"
+                :value="parsedNumber"
+                :decimals="hasDecimals"
+                :decimal-comma="hasDecimals > 0"
+                :format-thousands="hasDecimals === 0"
+            />
+            <template v-else>{{ value }}</template><span v-if="unit" class="ns-c-mini-unit">{{ unit }}</span>
         </div>
         <div v-if="unit === '%' && !Number.isNaN(Number(value))" class="ns-c-mini-bar" aria-hidden="true">
             <div class="ns-c-mini-fill" :style="{ width: `${Math.max(0, Math.min(100, Number(value)))}%` }"></div>
@@ -36,9 +54,10 @@ defineProps({
 <style scoped>
 .ns-c-mini-card {
     background: var(--bg-2, #fff);
-    border-radius: 8px;
-    padding: 14px 16px;
+    border-radius: 12px;
+    padding: 15px 17px;
     border: 1px solid var(--border);
+    border-top: 2px solid color-mix(in srgb, var(--p3-cyan, var(--accent)) 45%, var(--border));
     box-shadow: var(--card-shadow, none);
     display: flex;
     flex-direction: column;
@@ -46,9 +65,14 @@ defineProps({
     gap: 10px;
 }
 
+[data-mode="light"] .ns-c-mini-card {
+    background: #FFFFFF;
+}
+
 .ns-app[data-mode="dark"] .ns-c-mini-card {
     background: var(--bg-2, #0e192d);
     border: 1px solid var(--border);
+    border-top: 2px solid color-mix(in srgb, var(--p3-cyan, var(--accent)) 45%, var(--border));
 }
 
 .ns-c-mini-head {
@@ -67,7 +91,7 @@ defineProps({
 }
 
 .ns-c-mini-value {
-    font-family: var(--font-display, 'Barlow Semi Condensed', sans-serif);
+    font-family: var(--font-display);
     font-size: 2rem;
     font-weight: 700;
     color: var(--text);
@@ -94,7 +118,14 @@ defineProps({
     height: 100%;
     border-radius: 999px;
     background: var(--p3-clear-grad, var(--success));
+    transform-origin: left center;
+    animation: ns-mini-bar-grow 420ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both;
     transition: width 300ms ease;
+}
+
+@keyframes ns-mini-bar-grow {
+    from { transform: scaleX(0); }
+    to { transform: scaleX(1); }
 }
 
 .ns-stat-delta {

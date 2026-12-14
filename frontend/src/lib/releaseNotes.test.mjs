@@ -3,12 +3,12 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { APP_QUICK_NOTES, CURRENT_VERSION, RELEASE_HISTORY } from '../data/releaseNotes.js'
 
-test('release notes expose v0.2.1 down to v0.1 initial release with quick notes', () => {
-    assert.equal(CURRENT_VERSION, 'v0.2.1')
+test('release notes expose v0.2.2 down to v0.1 initial release with quick notes', () => {
+    assert.equal(CURRENT_VERSION, 'v0.2.2')
     assert.equal(RELEASE_HISTORY[0].version, CURRENT_VERSION)
 
     const versions = RELEASE_HISTORY.map(item => item.version)
-    assert.deepEqual(versions, ['v0.2.1', 'v0.2', 'v0.1'])
+    assert.deepEqual(versions, ['v0.2.2', 'v0.2.1', 'v0.2', 'v0.1'])
     for (const rel of RELEASE_HISTORY) {
         assert.ok(rel.summary.length > 20)
         assert.ok(Array.isArray(rel.changes) && rel.changes.length >= 4)

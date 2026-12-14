@@ -107,7 +107,7 @@ const emit = defineEmits(['toggle', 'set-interval', 'refresh'])
 .ns-refresh-next {
     font-size: 10px;
     color: var(--text-3);
-    font-family: "JetBrains Mono", monospace;
+    font-family: var(--font-mono);
 }
 
 @keyframes ns-spin {

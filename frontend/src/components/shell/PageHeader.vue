@@ -48,11 +48,38 @@ defineProps({
     position: relative;
     z-index: 1;
     padding-left: 14px;
-    border-left: 4px solid var(--p3-cyan, var(--accent));
+}
+
+.ns-header-content::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: 2px;
+    bottom: 2px;
+    width: 4px;
+    border-radius: 2px;
+    background: var(--p3-cyan, var(--accent));
+    transform-origin: top center;
+    animation: ns-p3-rail-reveal 340ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both;
+}
+
+@keyframes ns-p3-rail-reveal {
+    from { transform: scaleY(0); opacity: 0; }
+    to { transform: scaleY(1); opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .ns-header-content::before {
+        animation: none;
+    }
+}
+
+:global(:root.is-reduced-motion) .ns-header-content::before {
+    animation: none;
 }
 
 .ns-c-eyebrow {
-    font-family: var(--font-sans, 'IBM Plex Sans', sans-serif);
+    font-family: var(--font-sans);
     font-size: 0.78rem;
     font-weight: 700;
     color: var(--p3-text-accent, var(--accent));
@@ -62,7 +89,7 @@ defineProps({
 }
 
 .ns-h1-c {
-    font-family: var(--font-display, 'Barlow Semi Condensed', 'IBM Plex Sans', sans-serif);
+    font-family: var(--font-display);
     font-size: 2.15rem;
     font-weight: 700;
     line-height: 1.1;

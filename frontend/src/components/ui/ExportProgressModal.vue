@@ -96,7 +96,7 @@ defineProps({
     margin: 4px 0 0;
     font-size: 13px;
     color: var(--text-2);
-    font-family: "JetBrains Mono", monospace;
+    font-family: var(--font-mono);
 }
 
 .ns-export-body {
@@ -127,7 +127,7 @@ defineProps({
 }
 
 .ns-export-progress-text {
-    font-family: "JetBrains Mono", monospace;
+    font-family: var(--font-mono);
     font-size: 14px;
     font-weight: 600;
     color: var(--text);
