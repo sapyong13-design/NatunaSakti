@@ -65,8 +65,8 @@ flowchart LR
 | Checkout Git (`main`) | `/opt/natunasakti/app/` | Jangan taruh rahasia/DB di sini agar `git pull --ff-only` selalu bersih. |
 | Cache SQLite & kredensial DB | `/opt/natunasakti/state/` | `akurasi.db`, `sipp-db.json`, dan sesi WhatsApp Si Cepu `wa-auth/` (milik `natunasakti:natunasakti`, mode `0600`/`0700`). |
 | Runtime privat NatunaSakti | `/opt/natunasakti/runtime/` | `node` (v22.23.5 glibc-217), `python` (3.12.16 + `paramiko`, `PyMySQL`), `git` (1.8.3.1), `zig` (0.13.0) + wrapper `compiler/{cc,c++}`, `apache/mod_ssl.so`. |
-| Unit systemd | `/etc/systemd/system/natunasakti.service` | Salinan dari `deploy/natunasakti.service`; port `3017`, `NATUNASAKTI_SERVE_UI=1`, `NATUNASAKTI_BASE_PATH=/natunasakti`, `NATUNASAKTI_BACKGROUND=0`. |
-| Refresh Monitoring EIS | `NATUNASAKTI_EIS_BACKGROUND=1` | Aktif di unit produksi untuk bulan berjalan tanpa mengaktifkan sinkron cache SIPP. Chromium tidak diperlukan. |
+| Unit systemd | `/etc/systemd/system/natunasakti.service` | Salinan dari `deploy/natunasakti.service`; port `3017`, `NATUNASAKTI_SERVE_UI=1`, `NATUNASAKTI_BASE_PATH=/natunasakti`, `NATUNASAKTI_BACKGROUND=1`. |
+| Refresh Monitoring EIS | `NATUNASAKTI_EIS_BACKGROUND=1` | Aktif di unit produksi untuk bulan berjalan (tiap 10 menit bersama Dashboard SIPP dan Si Cepu). Chromium tidak diperlukan. |
 | Si Cepu & Sinkron 10 Menit | `NATUNASAKTI_SICEPU_ENABLED=1` | Mengaktifkan pemeriksaan pasca-sidang SIPP tiap 10 menit (Senin–Jumat jam kerja) serta evaluasi jadwal alarm WhatsApp Si Cepu. |
 | Drop-in monitor & jadwal | `/etc/systemd/system/natunasakti.service.d/sync-reports.conf` | Salinan dari `deploy/sync-nightly/sync-reports.conf` (`SIPP_SYNC_REPORTS`, `SIPP_SYNC_TRIGGER_SOCKET`, `SIPP_SYNC_SCHEDULE`). |
 | Daemon trigger manual sinkron | `/etc/systemd/system/natunasakti-sync-runner.service` | Salinan dari `deploy/natunasakti-sync-runner.service`; menyediakan Unix socket `/run/natunasakti-sync/trigger.sock` (`0660 root:natunasakti`) untuk menjalankan `centos-run.sh --no-reset` saat tombol web ditekan. |
@@ -160,7 +160,7 @@ sudo systemctl reload httpd
 
 ### A. Cache Perkara Internal NatunaSakti (`sipp32` → SQLite)
 
-- Di server produksi, `NATUNASAKTI_BACKGROUND=0` (cron per jam lama di `server.js` dimatikan), sementara `NATUNASAKTI_SICEPU_ENABLED=1` mengaktifkan scheduler **Si Cepu** (cek sidang SIPP tiap **10 menit** pada Senin–Jumat jam kerja serta opsional `sync_full_cache` yang mengikuti pengaturan di halaman Si Cepu). Sesi login WhatsApp Baileys tersimpan di `/opt/natunasakti/state/wa-auth` (di luar Git).
+- Di server produksi, `NATUNASAKTI_BACKGROUND=1`, `NATUNASAKTI_EIS_BACKGROUND=1`, dan `NATUNASAKTI_SICEPU_ENABLED=1` aktif bersamaan sehingga scheduler terpadu tiap **10 menit WIB** di `server.js` menyinkronkan cache Dashboard SIPP, Monitoring EIS, dan pemeriksaan **Si Cepu** (khusus Senin–Jumat jam kerja; sesi login WhatsApp Baileys tetap tersimpan di `/opt/natunasakti/state/wa-auth` di luar Git).
 - Untuk memperbarui cache perkara di Dashboard secara manual: klik tombol **Sync SIPP** di halaman Dashboard, atau lewat SSH di server:
   ```sh
   curl -fsS -X POST http://127.0.0.1:3017/natunasakti/api/perkara/sipp/sync
