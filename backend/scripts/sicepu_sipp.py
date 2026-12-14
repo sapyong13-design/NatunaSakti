@@ -300,7 +300,6 @@ def read_sicepu_check(cursor, dates):
                 FROM perkara_putusan_anonim pa
                 WHERE pa.perkara_id = j.perkara_id
                   AND TRIM(COALESCE(pa.amar_anonim, '')) <> ''
-                ORDER BY pa.id DESC
                 LIMIT 1
             ) AS putusan_anonim_text,
             (
@@ -611,7 +610,6 @@ def read_sicepu_audit(cursor, today_iso):
                    SELECT NULLIF(LEFT(TRIM(COALESCE(pa.amar_anonim, '')), 4000), '')
                    FROM perkara_putusan_anonim pa
                    WHERE pa.perkara_id = p.perkara_id AND TRIM(COALESCE(pa.amar_anonim, '')) <> ''
-                   ORDER BY pa.id DESC
                    LIMIT 1
                ) AS amar_anonim_text,
                (

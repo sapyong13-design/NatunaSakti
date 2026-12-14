@@ -1,8 +1,10 @@
 <script setup>
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { useTheme } from '../../composables/useTheme'
+import { CURRENT_VERSION } from '../../data/releaseNotes'
 import Icon from '../Icon.vue'
+import ReleaseNotesModal from './ReleaseNotesModal.vue'
 import SidebarEntry from './SidebarEntry.vue'
 
 const props = defineProps({
@@ -23,6 +25,7 @@ const brandLogoSrc = computed(() => {
 })
 
 const collapsedLogoSrc = `${import.meta.env.BASE_URL}brand-logo-icon.svg?v=brand-2026`
+const showReleaseNotes = ref(false)
 
 function toggleGroup(id) {
     if (props.collapsed && !props.mobileOpen) {
@@ -74,7 +77,15 @@ function toggleGroup(id) {
         </nav>
 
         <div class="ns-sidebar-footer">
-            <span class="ns-app-version" aria-label="Versi 0.2">v0.2</span>
+            <button
+                type="button"
+                class="ns-app-version"
+                :aria-label="`Versi ${CURRENT_VERSION} — buka catatan rilis`"
+                :title="`Versi ${CURRENT_VERSION} · Klik untuk lihat catatan rilis`"
+                @click="showReleaseNotes = true"
+            >
+                {{ CURRENT_VERSION }}
+            </button>
             <button
                 type="button"
                 class="ns-collapse-btn"
@@ -91,6 +102,8 @@ function toggleGroup(id) {
             </button>
         </div>
     </aside>
+
+    <ReleaseNotesModal :open="showReleaseNotes" @close="showReleaseNotes = false" />
 </template>
 
 <style scoped>
@@ -116,11 +129,23 @@ function toggleGroup(id) {
 }
 
 .ns-app-version {
-    color: #879DBB;
+    color: #9CB2D1;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 6px;
     font-family: var(--font-mono, monospace);
     font-size: 0.78rem;
+    font-weight: 600;
     font-variant-numeric: tabular-nums;
-    padding-left: 6px;
+    padding: 4px 8px;
+    cursor: pointer;
+    transition: border-color 150ms ease, color 150ms ease, background 150ms ease;
+}
+
+.ns-app-version:hover {
+    color: #FFFFFF;
+    border-color: rgba(56, 189, 248, 0.45);
+    background: rgba(56, 189, 248, 0.14);
 }
 
 .is-collapsed:not(.is-mobile-open) .ns-sidebar-footer {
@@ -130,7 +155,7 @@ function toggleGroup(id) {
 }
 
 .is-collapsed:not(.is-mobile-open) .ns-app-version {
-    padding-left: 0;
+    padding: 4px 6px;
     text-align: center;
 }
 

@@ -320,12 +320,15 @@ const localCompare = computed(() => {
     if (!selection.value || (context?.kind !== 'compliance' && context?.kind !== 'bas')) return null
     // Jumlah EIS = perkara/BAS yang dinilai; yang belum bisa dinilai dilaporkan terpisah.
     const local = context.kind === 'bas'
-        ? {
-            jumlah: context.summary.counted ?? 0,
-            sesuai: (context.summary.counted ?? 0) - (context.summary.futureSessions ?? 0),
-            tidak: context.summary.futureSessions ?? 0,
-            belum: context.summary.uploadUnknown ?? 0
-        }
+        ? (() => {
+            const invalid = context.summary.invalidCounted ?? context.summary.futureSessions ?? 0
+            return {
+                jumlah: context.summary.counted ?? 0,
+                sesuai: Math.max(0, (context.summary.counted ?? 0) - invalid),
+                tidak: invalid,
+                belum: context.summary.uploadUnknown ?? 0
+            }
+        })()
         : (() => {
             const counts = context.counts ?? {}
             return {
@@ -348,6 +351,7 @@ const localCompare = computed(() => {
     const differing = rows.filter(row => row.eis !== row.local)
     const blank = eis.jumlah === null && eis.sesuai === null && eis.tidak === null
     const behindMis = selectionMisTables.value.filter(t => t.state === 'behind').map(t => t.tabel)
+    const excessMis = selectionMisTables.value.filter(t => t.state === 'excess')
     const allMisOk = selectionMisTables.value.length > 0 && selectionMisTables.value.every(t => t.state === 'ok' || t.state === 'known_bug')
     const localBetter = (eis.tidak !== null && local.tidak < eis.tidak) || (eis.sesuai !== null && local.sesuai > eis.sesuai)
     let misVerdict = null
@@ -355,6 +359,12 @@ const localCompare = computed(() => {
         misVerdict = {
             tone: 'warn',
             text: `Tabel MIS (${behindMis.join(', ')}) masih tertinggal (Lokal > Badilum) — jalankan Sinkron Parsial di MIS.`
+        }
+    } else if (excessMis.length && differing.length) {
+        const detail = excessMis.map(t => `${t.tabel}: Lokal ${t.lokal.toLocaleString('id-ID')} vs Badilum ${t.badilum.toLocaleString('id-ID')}`).join('; ')
+        misVerdict = {
+            tone: 'warn',
+            text: `Tabel MIS (${detail}) memiliki baris lebih banyak di Badilum daripada SIPP lokal (excess) — kemungkinan ada baris lama yang dihapus/diubah di SIPP lokal tetapi masih tersisa di server Badilum.`
         }
     } else if (allMisOk && localBetter && differing.length) {
         misVerdict = {
@@ -394,6 +404,7 @@ const basComparison = computed(() => {
     const summary = context.summary ?? {}
     const notes = []
     if (summary.futureSessions) notes.push(`${summary.futureSessions} BAS diunggah untuk sidang yang belum terlaksana — baris itu yang dinilai Tidak.`)
+    if (summary.earlyUploads) notes.push(`${summary.earlyUploads} BAS diunggah sebelum hari sidang — unggah ulang berkas BAS pada jadwal tersebut agar dinilai Sesuai.`)
     if (summary.nonPdf) notes.push(`${summary.nonPdf} berkas bukan PDF.`)
     else if (summary.registered) notes.push('Seluruh BAS terdaftar berformat PDF.')
     return notes.join(' ') || null

@@ -40,6 +40,14 @@ class SiCepuSippColumnDetectionTest(unittest.TestCase):
         self.assertIsNone(open_col)
         self.assertFalse(has_ket)
 
+    def test_queries_do_not_order_by_nonexistent_pa_id(self):
+        cursor = MagicMock()
+        cursor.fetchall.return_value = []
+        sicepu_sipp.read_sicepu_check(cursor, ['2026-12-14'])
+        sicepu_sipp.read_sicepu_audit(cursor, '2026-12-14')
+        executed_sql = ' '.join(call.args[0] for call in cursor.execute.call_args_list if call.args)
+        self.assertNotIn('pa.id', executed_sql)
+
 
 if __name__ == '__main__':
     unittest.main()

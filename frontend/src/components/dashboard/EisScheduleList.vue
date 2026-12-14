@@ -35,17 +35,23 @@ const group = computed(() => groups.value.find(item => item.id === selected.valu
 
 function needsReview(row) {
     if (props.kind === 'witness') return !row.recorded && row.tanggal < today.value
-    // BAS untuk sidang yang belum terlaksana tetap masuk hitungan EIS, tetapi dinilai Tidak.
-    return row.futureSession || (row.tanggal < today.value && row.uploadState !== 'registered')
+    // BAS untuk sidang belum terlaksana, diunggah sebelum hari sidang, atau bukan PDF dinilai Tidak.
+    return row.futureSession || row.earlyUpload || Boolean(row.nonPdf) || (row.tanggal < today.value && row.uploadState !== 'registered')
 }
 
 function state(row) {
     if (props.kind === 'bas' && row.futureSession) {
         return { label: 'Diunggah, sidang belum terlaksana · dihitung Tidak', tone: 'review' }
     }
+    if (props.kind === 'bas' && row.earlyUpload) {
+        const range = row.uploadDay ? ` (${labelDate(row.uploadDay)} < ${labelDate(row.tanggal)})` : ''
+        return { label: `Diunggah sebelum sidang${range} · unggah ulang`, tone: 'review' }
+    }
+    if (props.kind === 'bas' && row.nonPdf) {
+        return { label: `BAS bukan PDF (${row.nonPdf}) · dihitung Tidak`, tone: 'review' }
+    }
     if (!needsReview(row)) {
         if (props.kind === 'bas') {
-            if (row.nonPdf) return { label: `BAS bukan PDF (${row.nonPdf})`, tone: 'warn' }
             return { label: row.docExt ? `BAS · ${row.docExt.slice(1).toUpperCase()}` : 'Rujukan BAS ada', tone: 'ok' }
         }
         return { label: `${row.witnessCount} entri`, tone: 'ok' }
@@ -93,7 +99,7 @@ function uploadInfo(row) {
                     <RouterLink v-if="row.id" :to="{ name: 'Data', query: { perkara: row.id, ...returnContext } }">{{ row.nomorPerkara }}</RouterLink>
                     <strong v-else>{{ row.nomorPerkara }}</strong>
                     <p v-if="kind === 'bas' && row.docName" class="schedule-file">{{ row.docName }}</p>
-                    <p v-if="kind === 'bas' && uploadInfo(row)" class="schedule-upload" :data-late="uploadInfo(row).late" :title="uploadInfo(row).title">Diunggah <strong>{{ uploadInfo(row).dateText }}</strong> · {{ uploadInfo(row).timeText }} WIB{{ uploadInfo(row).suffix }}</p>
+                    <p v-if="kind === 'bas' && uploadInfo(row)" class="schedule-upload" :data-late="uploadInfo(row).late || row.earlyUpload" :title="uploadInfo(row).title">Diunggah <strong>{{ uploadInfo(row).dateText }}</strong> · {{ uploadInfo(row).timeText }} WIB{{ uploadInfo(row).suffix }}</p>
                     <details v-if="row.agenda || kind === 'bas'" class="schedule-extra">
                         <summary>{{ kind === 'bas' ? 'Agenda & isian BAS' : 'Agenda sidang' }}</summary>
                         <p v-if="row.agenda">{{ row.agenda }}</p>

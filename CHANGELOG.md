@@ -1,5 +1,17 @@
 # Changelog NatunaSakti
 
+## v0.2.1 (14 Desember 2026)
+
+Rilis pemeliharaan & akurasi **v0.2.1** memperbaiki pembacaan SIPP live pada Si Cepu, memperjelas pelacakan temuan BAS & MIS di drawer Monitoring EIS, serta menambahkan jendela catatan rilis interaktif di aplikasi.
+
+- **Perbaikan Si Cepu SIPP Live:** Menghapus klausa `ORDER BY pa.id DESC` pada subquery `perkara_putusan_anonim` di `backend/scripts/sicepu_sipp.py` karena tabel tersebut di SIPP tidak memiliki kolom `id` (mengatasi `OperationalError` saat menekan **Cek SIPP Sekarang** atau sinkron 10 menit di server produksi & lokal).
+- **Drawer Monitoring EIS — Deteksi BAS Unggah Dini & Non-PDF:** `backend/services/eisSippAudit.js` dan `EisScheduleList.vue` kini menandai BAS yang diunggah sebelum tanggal sidang (`uploadDay < tanggal_sidang`) serta berkas non-PDF dan langsung memasukkannya ke tab **Perlu dicek** (`invalidCounted`).
+- **Drawer Monitoring EIS — Penjelasan MIS `excess`:** `MonitoringEisView.vue` kini menampilkan banner diagnosa apabila tabel MIS terkait berstatus **`excess`** (`Badilum > Lokal`, mis. `perkara_jadwal_sidang`), sehingga selisih jumlah baris langsung terjelaskan di bagian atas drawer.
+- **Modal Catatan Rilis Interaktif & Quick Notes:** Mengklik badge versi (**`v0.2.1`**) di footer sidebar kini membuka `ReleaseNotesModal` berisi *Quick Notes* fitur aplikasi serta riwayat perubahan dari **`v0.1` (Initial Release)** sampai **`v0.2.1`**.
+- **Aturan Otomatisasi Rilis (`AGENTS.md`):** Menambahkan panduan tetap di root repositori agar setiap pembaruan/rilis berikutnya otomatis memperbarui `releaseNotes.js`, `CHANGELOG.md`, `README.md`, `HANDOFF.md`, dan versi paket tanpa perlu diingatkan ulang.
+
+---
+
 ## v0.2 (13 Desember 2026)
 
 Rilis **NatunaSakti v0.2** menghadirkan modul pemantauan kepatuhan SIPP real-time **Si Cepu**, integrasi notifikasi & bot WhatsApp dua arah, pengingat BHT terjadwal, serta perombakan menyeluruh antarmuka dan tabel bergaya **Persona 3 Reload (P3R)**.
@@ -29,13 +41,13 @@ Rilis **NatunaSakti v0.2** menghadirkan modul pemantauan kepatuhan SIPP real-tim
 - **Eliminasi Kotak Ganda & Status Rail `3px`:** Metrik *Jumlah / Sesuai / Tidak* di Monitoring EIS digabung menjadi 1 strip terpadu, chip dokumen Si Cepu dirangkum dalam bar segmen rapi, dan setiap baris memiliki *status rail* kiri (`--danger`, `--warn`, `--success`) untuk pemindaian cepat.
 - **Animasi P3R Cepat & Responsif:** Transisi halaman & tab diagonal *cut-in* (`clip-path`), *stagger* baris tabel, *kinetic row beam* saat hover, kilatan *diagonal sheen* pada tombol primer, ekspansi detail halus, serta angka KPI bergulir (`AnimatedNumber`) dan cincin skor EIS. Seluruh animasi menghormati sakelar `Efek Gerak P3R` dan preferensi OS `prefers-reduced-motion`.
 
-### 4. Pengujian & Verifikasi
-- Frontend unit tests: **39/39 lulus**
-- Backend unit tests: **98/98 lulus**
-- Production build Vite (`dist/`): **140 modul terbangun bersih**
-
 ---
 
-## v0.1
+## v0.1 (Initial Release)
 
-Rilis awal NatunaSakti: Dashboard Data Perkara & Leaderboard Hakim, sinkronisasi cache lokal SIPP, Monitoring EIS Badilum, serta generator Laporan Akurasi SIPP Bulanan & Mingguan.
+Rilis awal **NatunaSakti** yang menyatukan operasional pemantauan perkara dan akurasi SIPP Pengadilan Negeri Natuna dalam satu aplikasi web:
+
+- **Dashboard Data Perkara & Leaderboard Hakim:** Daftar register perkara tersinkron SIPP (Pidana, Perdata, Perikanan), grafik tren pendaftaran, pencarian/filter cepat, modal detail jadwal & putusan, serta papan penunjukan hakim berbasis tanggal penetapan.
+- **Sinkronisasi SIPP Read-Only (`SSH + DPAPI`):** Pembacaan aman dari MariaDB `sipp32` ke cache SQLite lokal (`backend/data/akurasi.db`) tanpa mengubah database SIPP.
+- **Monitoring EIS Badilum:** Pengambilan snapshot 5 tab EIS tanpa Chromium, pembandingan kepatuhan SIPP lokal (27 indikator), simulasi dampak skor, tren bulanan, dan status sinkronisasi tabel MIS.
+- **Monitoring Sinkron & Laporan/Kasir:** Pemantau eksekusi sinkronisasi MA, PT-Kepri, Web SIPP, dan MIS Badilum, plus fondasi modul Laporan Akurasi SIPP Bulanan/Mingguan dan Kasir.

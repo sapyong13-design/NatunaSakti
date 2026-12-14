@@ -61,12 +61,15 @@ async function getMonthlySippAudit(db, kind, period, { read = readMonthlyAudit, 
         const docName = trimmedPath ? path.posix.basename(trimmedPath.replaceAll('\\', '/')) : null;
         const nonPdf = row.upload_state === 'registered' && docExt && docExt !== '.pdf' ? docExt : null;
         const uploadedAt = basUploadedAt(trimmedPath);
+        const uploadDay = uploadedAt ? currentEisDay(new Date(uploadedAt)) : null;
         // Badilum hanya menghitung BAS yang sudah ada saat snapshot diambil.
         const countedByEis = uploadedAt && snapshotAt ? uploadedAt <= snapshotAt : null;
+        const futureSession = countedByEis === true && snapshotDay !== null && tanggal > snapshotDay;
+        const earlyUpload = row.upload_state === 'registered' && !futureSession && uploadDay !== null && uploadDay < tanggal;
         return { ...common, tanggal, agenda: row.agenda, uploadState: row.upload_state, docExt, docName, nonPdf,
-            uploadedAt, countedByEis,
-            // BAS untuk sidang yang belum terlaksana tetap masuk Jumlah EIS, tetapi dinilai Tidak.
-            futureSession: countedByEis === true && snapshotDay !== null && tanggal > snapshotDay,
+            uploadedAt, uploadDay, countedByEis,
+            // BAS untuk sidang yang belum terlaksana, diunggah sebelum hari sidang, atau bukan PDF dinilai Tidak.
+            futureSession, earlyUpload,
             scheduleState: tanggal > today ? 'future' : tanggal === today ? 'today' : 'past',
             hasTemplateContent: !!row.has_template_content, hasHearingDetail: !!row.has_hearing_detail,
             hasTemplateQa: !!row.has_template_qa, hasTemplateClosing: !!row.has_template_closing };
@@ -84,6 +87,8 @@ async function getMonthlySippAudit(db, kind, period, { read = readMonthlyAudit, 
         content: rows.filter(row => row.hasTemplateContent || row.hasHearingDetail || row.hasTemplateQa || row.hasTemplateClosing).length,
         counted: rows.filter(row => row.countedByEis === true).length,
         futureSessions: rows.filter(row => row.futureSession).length,
+        earlyUploads: rows.filter(row => row.earlyUpload).length,
+        invalidCounted: rows.filter(row => row.countedByEis === true && (row.futureSession || row.earlyUpload || Boolean(row.nonPdf))).length,
         uploadUnknown: rows.filter(row => row.uploadState === 'registered' && row.countedByEis === null).length
     };
     const hearings = kind === 'witness' ? source.hearings.map(row => ({
