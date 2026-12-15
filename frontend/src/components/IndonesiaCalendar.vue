@@ -166,7 +166,7 @@ function fmtDisplay(iso) {
     box-shadow: 0 8px 32px rgba(0,0,0,0.14);
     padding: 14px;
     user-select: none;
-    font-size: 13px;
+    font-size: 0.8125rem;
     position: relative;
     overflow: hidden;
     /* Notary Stamp Reveal Animation */
@@ -230,14 +230,14 @@ function fmtDisplay(iso) {
     width: 28px; height: 28px;
     display: grid; place-items: center;
     border-radius: 8px;
-    font-size: 18px;
+    font-size: 1.125rem;
     color: var(--text-2);
     transition: background 120ms;
 }
 .ns-cal-nav-btn:hover { background: var(--surface-2); color: var(--text); }
 .ns-cal-nav-title {
     font-weight: 700;
-    font-size: 14px;
+    font-size: 0.875rem;
     color: var(--text);
     letter-spacing: 0.01em;
 }
@@ -248,19 +248,19 @@ function fmtDisplay(iso) {
     align-items: center;
     justify-content: center;
     gap: 6px;
-    font-size: 12px;
+    font-size: 0.75rem;
     color: var(--text);
     margin-bottom: 10px;
     min-height: 24px;
 }
-.ns-cal-range-label { color: var(--accent); font-weight: 700; font-size: 12px; }
+.ns-cal-range-label { color: var(--accent); font-weight: 700; font-size: 0.75rem; }
 .ns-cal-reset {
     all: unset;
     cursor: pointer;
     width: 18px; height: 18px;
     display: grid; place-items: center;
     border-radius: 50%;
-    font-size: 14px;
+    font-size: 0.875rem;
     color: var(--text-3);
     line-height: 1;
 }
@@ -277,7 +277,7 @@ function fmtDisplay(iso) {
 .ns-cal-dow {
     text-align: center;
     font-family: var(--font-sans);
-    font-size: 11px;
+    font-size: 0.6875rem;
     font-weight: 600;
     color: var(--text);
     padding: 5px 0 6px;
@@ -324,7 +324,7 @@ function fmtDisplay(iso) {
 }
 
 .ns-cal-num {
-    font-size: 13px;
+    font-size: 0.8125rem;
     font-weight: 600;
     color: var(--text);
     line-height: 1;
@@ -411,7 +411,7 @@ function fmtDisplay(iso) {
     padding-top: 10px;
     margin-top: 8px;
     border-top: 1px solid var(--border);
-    font-size: 11px;
+    font-size: 0.6875rem;
     color: var(--text);
 }
 .ns-cal-leg {

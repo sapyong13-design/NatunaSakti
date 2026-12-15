@@ -31,9 +31,9 @@ defineProps({
             <span class="ns-c-strip-value"><AnimatedNumber :value="Number(stats.perikanan) || 0" format-thousands /></span>
         </div>
         <span class="ns-c-strip-divider" />
-        <div class="ns-c-strip-item">
+        <div class="ns-c-strip-item is-accent-item">
             <span class="ns-c-strip-label">Aktif</span>
-            <span class="ns-c-strip-value"><AnimatedNumber :value="Number(stats.aktif) || 0" format-thousands /></span>
+            <span class="ns-c-strip-value is-accent"><AnimatedNumber :value="Number(stats.aktif) || 0" format-thousands /></span>
         </div>
     </div>
 </template>

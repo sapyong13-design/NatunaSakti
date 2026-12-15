@@ -81,10 +81,12 @@ const DEFAULT_RULES = {
 };
 
 const DEFAULT_SLOTS = [
-    { id: 'slot-0800-bht', time: '08:00', label: 'Pengingat BHT & Unggah Pagi', scope: 'bht_morning', enabled: true },
+    { id: 'slot-0745-jadwal', time: '07:45', label: 'Jadwal Sidang Pagi Ini', scope: 'morning_schedule', enabled: true },
+    { id: 'slot-0800-bht', time: '08:00', label: 'Pengingat Pagi BHT & Inzage', scope: 'bht_morning', enabled: true },
     { id: 'slot-0830', time: '08:30', label: 'Eskalasi H+1 Pagi', scope: 'prev_workday', enabled: true },
-    { id: 'slot-1500-sore', time: '15:00', label: 'Cek Sidang Ditunda & BHT Sore', scope: 'sidang_and_bht', enabled: true },
-    { id: 'slot-1600', time: '16:00', label: 'Evaluasi Pulang', scope: 'today', enabled: true }
+    { id: 'slot-1500-sore', time: '15:00', label: 'Cek Sore Sidang, BHT & Inzage', scope: 'sidang_and_bht', enabled: true },
+    { id: 'slot-1600', time: '16:00', label: 'Pengingat Ulang Sore (Evaluasi Pulang)', scope: 'sidang_and_bht', enabled: true },
+    { id: 'slot-1615-jumat', time: '16:15', label: 'Rekap Kepatuhan Mingguan (Jumat)', scope: 'weekly_recap', days: [5], enabled: true }
 ];
 
 const DEFAULT_CONFIG = {
@@ -95,15 +97,18 @@ const DEFAULT_CONFIG = {
     work_start_hour: '07:30',
     work_end_hour: '17:00',
     only_after_hearing_time: true,
+    hearing_grace_minutes: 30,
     send_clean_summary: false,
     group_jid: '',
     group_name: '',
     tag_roles: ['panitera', 'jurusita'],
     wa_group_by: 'staff',
-    wa_format: 'compact',
+    wa_format: 'image',
     dashboard_url: '',
     notify_all_clear: true,
     bot_commands_enabled: true,
+    dm_escalation_enabled: false,
+    admin_it_phone: '',
     rules: { ...DEFAULT_RULES },
     slots: DEFAULT_SLOTS.map(slot => ({ ...slot }))
 };
@@ -145,6 +150,16 @@ function todayJakarta(now = new Date()) {
 function currentTimeJakarta(now = new Date()) {
     const formatted = timeFormatter.format(now);
     return formatted.startsWith('24:') ? `00:${formatted.slice(3)}` : formatted;
+}
+
+function addMinutesToHHMM(hhmm, minutes = 0) {
+    const parsed = parseTimeHHMM(hhmm);
+    if (!parsed) return null;
+    const [h, m] = parsed.split(':').map(Number);
+    const total = Math.max(0, Math.min(23 * 60 + 59, h * 60 + m + Number(minutes || 0)));
+    const hh = String(Math.floor(total / 60)).padStart(2, '0');
+    const mm = String(total % 60).padStart(2, '0');
+    return `${hh}:${mm}`;
 }
 
 function formatIndoDate(isoDate) {
@@ -195,6 +210,7 @@ function summarizeFindingShort(finding = {}) {
         return 'Sidang Wajib Terbuka';
     }
     if (ruleId === 'anonymization') {
+        if (/flag publikasi.*kosong/i.test(msg)) return 'Flag Disamarkan Kosong (Edit Data Umum → Simpan)';
         if (/flag publikasi|wajib anonimisasi.*T/i.test(msg)) return 'Flag Disamarkan (= T)';
         if (/bukan kategori.*bertanda/i.test(msg)) return 'Cek Flag Disamarkan (T)';
         if (/sama dengan e-doc putusan asli/i.test(msg)) return 'Anonim Kembar dgn Asli!';
@@ -207,9 +223,11 @@ function summarizeFindingShort(finding = {}) {
 }
 
 function resolveEscalationHeader({ scope = 'today', slotLabel = '', slotTime = '' } = {}) {
+    if (scope === 'morning_schedule') return '🗓️ *SI CEPU · JADWAL SIDANG PAGI*';
     if (scope === 'bht_morning') return '🌅 *SI CEPU · BHT PAGI*';
     if (scope === 'prev_workday') return '🚨 *SI CEPU · ESKALASI H+1*';
     if (scope === 'sidang_and_bht') return '🕒 *SI CEPU · CEK SORE*';
+    if (scope === 'weekly_recap') return '📈 *SI CEPU · REKAP MINGGUAN*';
     if (scope === 'audit_all') return '📋 *SI CEPU · AUDIT EIS*';
     if (scope === 'combined') return '📋 *SI CEPU · SIDANG & AUDIT*';
     const hhmm = parseTimeHHMM(slotTime) || '';
@@ -770,12 +788,15 @@ function evaluateAnonymizationQuality(row = {}, { checkFlag = true, checkDecisio
 
     if (checkFlag) {
         if (confidentiality.isMandatoryConfidential && flag !== 'T') {
+            const isEmptyFlag = !flag;
             issues.push({
                 kind: 'flag_missing_t',
                 severity: 'error',
                 role: 'panitera',
-                dueLabel: 'Harus = T',
-                message: `Perkara wajib anonimisasi (${confidentiality.reason}), tetapi flag publikasi pihak masih "${flag || 'kosong'}" (seharusnya "T").`
+                dueLabel: isEmptyFlag ? 'Edit Data Umum → Simpan' : 'Harus = T',
+                message: isEmptyFlag
+                    ? `Perkara wajib anonimisasi (${confidentiality.reason}), tetapi flag publikasi pihak di DB SIPP masih "kosong" (seharusnya "T"). Walau di SIPP tampil "Tidak", buka Edit Data Umum lalu klik Simpan agar tersimpan "T".`
+                    : `Perkara wajib anonimisasi (${confidentiality.reason}), tetapi flag publikasi pihak masih "${flag}" (seharusnya "T"). Ubah Pihak Dipublikasikan menjadi "Tidak" di Edit Data Umum SIPP.`
             });
         } else if (!confidentiality.isMandatoryConfidential && flag === 'T') {
             issues.push({
@@ -891,9 +912,14 @@ function isUpcomingHearing(hearing, context = {}) {
     const currentTime = context.currentTime || currentTimeJakarta(context.now || new Date());
     const onlyAfter = context.onlyAfterHearingTime !== false;
     if (!onlyAfter || hearing.tanggal_sidang !== today) return false;
-    const hearingTime = parseTimeHHMM(hearing.jam_sidang);
-    if (!hearingTime) return false;
-    return currentTime < hearingTime;
+    const startTime = parseTimeHHMM(hearing.jam_sidang);
+    if (!startTime) return false;
+    const endTime = parseTimeHHMM(hearing.sampai_jam);
+    const baseTime = endTime && endTime > startTime ? endTime : startTime;
+    const graceRaw = context.hearingGraceMinutes;
+    const grace = Number.isFinite(Number(graceRaw)) ? Math.max(0, Math.min(240, Number(graceRaw))) : 0;
+    const cutoff = grace > 0 ? addMinutesToHHMM(baseTime, grace) || baseTime : baseTime;
+    return currentTime < cutoff;
 }
 
 function evaluateHearing(hearing, enabledRules = DEFAULT_RULES, context = {}) {
@@ -917,9 +943,18 @@ function evaluateHearing(hearing, enabledRules = DEFAULT_RULES, context = {}) {
     const upcoming = isUpcomingHearing(hearing, context);
     const findings = [];
     const completed = [];
+    const evalToday = context.today || todayJakarta(context.now || new Date());
+    const evalCurrentTime = context.currentTime || currentTimeJakarta(context.now || new Date());
+    const isUrgent24hWindow = Boolean(
+        hearing.tanggal_sidang &&
+            !upcoming &&
+            ((hearing.tanggal_sidang === evalToday && evalCurrentTime >= '14:00') || hearing.tanggal_sidang < evalToday)
+    );
+    const URGENT_24H_RULES = new Set(['adjournment', 'decision', 'bas']);
 
     const addFinding = (ruleId, message, role = 'panitera', severity = 'error') => {
-        findings.push({ ruleId, message, role, severity });
+        const urgent24h = URGENT_24H_RULES.has(ruleId) && isUrgent24hWindow;
+        findings.push({ ruleId, message, role, severity, ...(urgent24h ? { urgent24h: true } : {}) });
     };
     const addCompleted = (ruleId, label, detail = '', docExt = null) => {
         completed.push({ ruleId, label, detail, ...(docExt ? { docExt } : {}) });
@@ -1098,6 +1133,7 @@ function evaluateHearing(hearing, enabledRules = DEFAULT_RULES, context = {}) {
     }
 
     const effectiveFindings = upcoming ? [] : findings;
+    const hasUrgent24h = effectiveFindings.some(f => Boolean(f.urgent24h));
     const status = upcoming ? 'upcoming' : effectiveFindings.length > 0 ? 'findings' : 'clean';
 
     return {
@@ -1105,6 +1141,7 @@ function evaluateHearing(hearing, enabledRules = DEFAULT_RULES, context = {}) {
         jam_sidang_short: parseTimeHHMM(hearing.jam_sidang) || '',
         sampai_jam_short: parseTimeHHMM(hearing.sampai_jam) || '',
         upcoming,
+        hasUrgent24h,
         status,
         findings: effectiveFindings,
         completed,
@@ -1117,6 +1154,7 @@ function evaluateHearing(hearing, enabledRules = DEFAULT_RULES, context = {}) {
 
 function evaluateHearingsSnapshot(hearings = [], enabledRules = DEFAULT_RULES, context = {}) {
     const evaluated = (hearings || []).map(row => evaluateHearing(row, enabledRules, context));
+    evaluated.sort((a, b) => (b.hasUrgent24h ? 1 : 0) - (a.hasUrgent24h ? 1 : 0));
     const byRule = Object.fromEntries(RULE_META.map(rule => [rule.id, 0]));
     const caseIdsWithFindings = new Set();
     let activeHearingCount = 0;
@@ -1440,11 +1478,13 @@ module.exports = {
     normalizeName,
     stripAcademicTitles,
     parseTimeHHMM,
+    addMinutesToHHMM,
     summarizeFindingShort,
     resolveEscalationHeader,
     formatDashboardFooter,
     buildContactLookup,
     resolveStaffRecipients,
+    isUpcomingHearing,
     evaluateHearing,
     evaluateHearingsSnapshot,
     formatWhatsAppAlert,

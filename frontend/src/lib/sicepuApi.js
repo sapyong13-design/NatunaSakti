@@ -128,3 +128,21 @@ export function setAdminPin({ currentPin = '', newPin = '' }) {
 export function clearAdminPin(currentPin = '') {
     return request('/admin/clear-pin', { method: 'POST', body: { currentPin } })
 }
+
+export function sendAdminTestAlert(payload = {}) {
+    return request('/send-admin-test', { method: 'POST', body: payload, timeoutMs: 60000 })
+}
+
+export function getWaGroupMembers(groupJid = '') {
+    const query = groupJid ? `?groupJid=${encodeURIComponent(groupJid)}` : ''
+    return request(`/wa/group-members${query}`, { timeoutMs: 25000 })
+}
+
+export function getSiCepuSnoozes(date = null) {
+    const query = date ? `?date=${encodeURIComponent(date)}` : ''
+    return request(`/snoozes${query}`)
+}
+
+export function deleteSiCepuSnooze(id) {
+    return request(`/snoozes/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}

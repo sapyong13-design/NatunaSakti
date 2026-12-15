@@ -8,7 +8,7 @@ const tabSlider = ref({ left: 0, width: 0, visible: false })
 let tabResizeObserver = null
 const tabs = [
     { key: 'data', label: 'Data Perkara' },
-    { key: 'leaderboard', label: 'Leaderboard Hakim' }
+    { key: 'leaderboard', label: 'Leaderboard' }
 ]
 
 async function syncTabSlider() {
@@ -19,9 +19,10 @@ async function syncTabSlider() {
         tabSlider.value = { left: 0, width: 0, visible: false }
         return
     }
+    const slantOffset = 9
     tabSlider.value = {
         left: btn.offsetLeft,
-        width: btn.offsetWidth,
+        width: Math.max(0, btn.offsetWidth - slantOffset),
         visible: true
     }
 }
@@ -101,9 +102,9 @@ async function onTabKeydown(event, index) {
     left: 0;
     bottom: 0;
     height: 3px;
-    border-radius: 3px 3px 0 0;
+    clip-path: polygon(1px 0, 100% 0, calc(100% - 1px) 100%, 0 100%);
     background: var(--p3-cyan, #38bdf8);
-    box-shadow: 0 0 10px color-mix(in srgb, var(--p3-cyan, #38bdf8) 55%, transparent);
+    box-shadow: 0 -1px 8px color-mix(in srgb, var(--p3-cyan, #38bdf8) 45%, transparent);
     pointer-events: none;
     z-index: 2;
     transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), width 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease;
@@ -118,7 +119,7 @@ async function onTabKeydown(event, index) {
     color: var(--text-2);
     background: transparent;
     border: 0;
-    padding: 10px 20px;
+    padding: 10px 18px;
     cursor: pointer;
     clip-path: polygon(9px 0, 100% 0, calc(100% - 9px) 100%, 0 100%);
     transition: background 170ms var(--p3-ease, ease), color 170ms var(--p3-ease, ease), transform 140ms var(--p3-ease, ease);
@@ -144,11 +145,51 @@ async function onTabKeydown(event, index) {
     color: #fff;
 }
 .dashboard-tab-list button[aria-selected="true"]::after {
-    transform: scaleX(1);
+    display: none;
 }
 [role="tabpanel"]:not([hidden]) {
     animation: ns-p3-tab-in 200ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both;
 }
 .dashboard-tab-list button:focus-visible, [role="tabpanel"]:focus-visible { outline: 2px solid var(--p3-cyan, var(--accent)); outline-offset: 3px; }
 [hidden] { display: none !important; }
+
+@media (max-width: 768px) {
+    .dashboard-tabs-bar {
+        flex-wrap: nowrap;
+        gap: 8px;
+        margin-bottom: 12px;
+    }
+    .dashboard-tab-list {
+        flex: 1 1 auto;
+        min-width: 0;
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        scrollbar-width: none;
+        -webkit-overflow-scrolling: touch;
+        scroll-snap-type: x proximity;
+        -webkit-mask-image: linear-gradient(to right, #000 90%, transparent 100%);
+        mask-image: linear-gradient(to right, #000 90%, transparent 100%);
+    }
+    .dashboard-tab-list::-webkit-scrollbar {
+        display: none;
+    }
+    .dashboard-tab-list button {
+        min-height: 0;
+        padding: 8px 14px;
+        font-size: 0.88rem;
+        white-space: nowrap;
+        scroll-snap-align: start;
+    }
+}
+
+@media (orientation: landscape) and (max-height: 500px) {
+    .dashboard-tabs-bar {
+        margin-bottom: 10px;
+    }
+    .dashboard-tab-list button {
+        min-height: 0;
+        padding: 6px 13px;
+        font-size: 0.84rem;
+    }
+}
 </style>

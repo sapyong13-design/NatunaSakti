@@ -74,7 +74,7 @@ defineProps({
     }
 }
 
-:global(:root.is-reduced-motion) .ns-header-content::before {
+:global(html.ns-reduced-motion) .ns-header-content::before {
     animation: none;
 }
 
@@ -90,9 +90,10 @@ defineProps({
 
 .ns-h1-c {
     font-family: var(--font-display);
-    font-size: 2.15rem;
+    font-size: var(--text-page-title, 1.85rem);
+    letter-spacing: var(--tracking-page-title, -0.025em);
     font-weight: 700;
-    line-height: 1.1;
+    line-height: 1.15;
     margin: 0;
 }
 
@@ -101,5 +102,50 @@ defineProps({
     font-size: 0.95rem;
     color: var(--text-2);
     line-height: 1.45;
+}
+
+@media (max-width: 900px) {
+    .ns-c-page-header {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 10px;
+        padding: 4px 0 12px 0;
+    }
+
+    .ns-header-content {
+        padding-left: 11px;
+    }
+
+    .ns-h1-c {
+        font-size: 1.38rem;
+    }
+
+    .ns-h1-sub {
+        margin-top: 3px;
+        font-size: 0.84rem;
+    }
+}
+
+@media (orientation: landscape) and (max-height: 500px) {
+    .ns-c-page-header {
+        flex-direction: row;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 2px 0 8px 0;
+    }
+
+    .ns-c-eyebrow {
+        font-size: 0.68rem;
+        margin-bottom: 1px;
+    }
+
+    .ns-h1-c {
+        font-size: 1.24rem;
+    }
+
+    .ns-h1-sub {
+        display: none;
+    }
 }
 </style>

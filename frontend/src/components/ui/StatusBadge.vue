@@ -62,26 +62,26 @@ const sizeClasses = computed(() => {
     align-items: center;
     gap: 6px;
     padding: 4px 10px;
-    border-radius: 6px;
+    border-radius: var(--radius-sm, 6px);
     background: var(--status-bg);
     color: var(--status-color);
-    font-size: 12px;
+    font-size: 0.75rem;
     font-weight: 500;
 }
 
 .ns-status-badge-sm {
     padding: 2px 8px;
-    font-size: 11px;
+    font-size: 0.6875rem;
 }
 
 .ns-status-badge-md {
     padding: 4px 10px;
-    font-size: 12px;
+    font-size: 0.75rem;
 }
 
 .ns-status-badge-lg {
     padding: 6px 12px;
-    font-size: 13px;
+    font-size: 0.8125rem;
 }
 
 .ns-status-dot {

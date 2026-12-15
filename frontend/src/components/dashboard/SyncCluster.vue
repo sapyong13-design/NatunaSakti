@@ -402,13 +402,13 @@ onUnmounted(() => {
 }
 
 .ns-sync-label {
-    font-size: 12px;
+    font-size: 0.75rem;
     font-weight: 600;
     color: var(--text);
 }
 
 .ns-sync-detail {
-    font-size: 10px;
+    font-size: 0.625rem;
     color: var(--text3);
     overflow: hidden;
     text-overflow: ellipsis;
@@ -418,7 +418,7 @@ onUnmounted(() => {
 .ns-sync-message {
     max-width: 220px;
     color: var(--text2);
-    font-size: 10px;
+    font-size: 0.625rem;
     line-height: 1.3;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -454,7 +454,7 @@ onUnmounted(() => {
     border-radius: 8px;
     background: var(--surface2);
     color: var(--text);
-    font-size: 11px;
+    font-size: 0.6875rem;
     font-weight: 500;
     cursor: pointer;
     transition: all 200ms;

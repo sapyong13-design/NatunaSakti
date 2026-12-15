@@ -1,6 +1,6 @@
-# HANDOFF — NatunaSakti v0.2.2
+# HANDOFF — NatunaSakti v0.2.3
 
-Panduan operasional, arsitektur, tata letak server, prosedur update, dan deploy ulang dari nol untuk **NatunaSakti v0.2.2** di server SIPP lokal (`192.168.1.2`).
+Panduan operasional, arsitektur, tata letak server, prosedur update, dan deploy ulang dari nol untuk **NatunaSakti v0.2.3** di server SIPP lokal (`192.168.1.2`).
 
 ---
 

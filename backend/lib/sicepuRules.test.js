@@ -655,7 +655,11 @@ test('evaluateHearing checks 2-way pihak_dipublikasikan and detects duplicate fi
         { today: '2026-12-11', currentTime: '14:30' }
     );
     assert.equal(
-        wrongFlagNull.findings.some(f => f.ruleId === 'anonymization' && f.message.includes('Harus = T'.replace('Harus = T', 'seharusnya "T"'))),
+        wrongFlagNull.findings.some(
+            f => f.ruleId === 'anonymization'
+                && f.message.includes('seharusnya "T"')
+                && f.message.includes('Edit Data Umum')
+        ),
         true
     );
 
@@ -901,4 +905,65 @@ test('evaluateHearing treats general KDRT examination visibility as flexible (Te
     const blankVis = kdrtBlank.findings.find(f => f.ruleId === 'hearing_visibility');
     assert.ok(blankVis);
     assert.equal(blankVis.severity, 'warning');
+});
+
+test('isUpcomingHearing respects sampai_jam + hearingGraceMinutes, urgent24h sorts urgent first, and headers cover new scopes', () => {
+    const { isUpcomingHearing, evaluateHearingsSnapshot, resolveEscalationHeader } = require('./sicepuRules');
+
+    // Hearing 09:00-11:30 with 30m grace -> cutoff 12:00
+    const row = {
+        sidang_id: 901,
+        perkara_id: 901,
+        nomor_perkara: '62/Pid.Sus/2026/PN Ntn',
+        urutan: 2,
+        tanggal_sidang: '2026-12-15',
+        jam_sidang: '09:00:00',
+        sampai_jam: '11:30:00',
+        agenda: 'Tuntutan',
+        edoc_bas: null,
+        has_next_hearing: 0
+    };
+    assert.equal(
+        isUpcomingHearing(row, { today: '2026-12-15', currentTime: '11:50', onlyAfterHearingTime: true, hearingGraceMinutes: 30 }),
+        true
+    );
+    assert.equal(
+        isUpcomingHearing(row, { today: '2026-12-15', currentTime: '12:05', onlyAfterHearingTime: true, hearingGraceMinutes: 30 }),
+        false
+    );
+
+    // Invalid placeholder sampai_jam ('00:00:00') falls back to jam_sidang + grace
+    const placeholderRow = { ...row, sampai_jam: '00:00:00' };
+    assert.equal(
+        isUpcomingHearing(placeholderRow, { today: '2026-12-15', currentTime: '09:35', onlyAfterHearingTime: true, hearingGraceMinutes: 30 }),
+        false
+    );
+
+    // Afternoon urgent24h sorts cases with adjournment/bas/decision to top
+    const witnessOnly = {
+        sidang_id: 902,
+        perkara_id: 902,
+        nomor_perkara: '10/Pdt.G/2026/PN Ntn',
+        urutan: 2,
+        tanggal_sidang: '2026-12-15',
+        jam_sidang: '08:00:00',
+        agenda: 'Pemeriksaan Saksi',
+        edoc_bas: 'bas_10.pdf',
+        has_next_hearing: 1,
+        witness_named_count: 0,
+        sidang_terbuka_raw: 'Y'
+    };
+    const snap = evaluateHearingsSnapshot([witnessOnly, row], DEFAULT_RULES, {
+        today: '2026-12-15',
+        currentTime: '14:30',
+        onlyAfterHearingTime: true,
+        hearingGraceMinutes: 30
+    });
+    assert.equal(snap.hearings[0].nomor_perkara, '62/Pid.Sus/2026/PN Ntn');
+    assert.equal(snap.hearings[0].hasUrgent24h, true);
+    assert.equal(snap.hearings[0].findings.some(f => f.urgent24h === true), true);
+    assert.equal(snap.hearings[1].hasUrgent24h, false);
+
+    assert.ok(resolveEscalationHeader({ scope: 'morning_schedule' }).includes('JADWAL SIDANG PAGI'));
+    assert.ok(resolveEscalationHeader({ scope: 'weekly_recap' }).includes('REKAP MINGGUAN'));
 });

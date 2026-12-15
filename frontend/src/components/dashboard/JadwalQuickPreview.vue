@@ -376,7 +376,7 @@ const paraPihakPreview = computed(() => {
 }
 
 .ns-jadwal-preview-title {
-    font-size: 13px;
+    font-size: 0.8125rem;
     font-weight: 700;
     color: var(--text);
     letter-spacing: 0;
@@ -433,7 +433,7 @@ const paraPihakPreview = computed(() => {
 }
 
 .ns-calendar-day {
-    font-size: 10px;
+    font-size: 0.625rem;
     font-weight: 700;
     color: var(--surface);
     text-transform: uppercase;
@@ -444,15 +444,15 @@ const paraPihakPreview = computed(() => {
 }
 
 .ns-calendar-date {
-    font-size: 22px;
-    font-weight: 800;
+    font-size: 1.375rem;
+    font-weight: 700;
     color: var(--accent);
     line-height: 1;
 }
 
 .ns-calendar-month {
     margin-top: 3px;
-    font-size: 9.5px;
+    font-size: 0.59375rem;
     font-weight: 700;
     color: var(--text3);
     letter-spacing: 0;
@@ -477,7 +477,7 @@ const paraPihakPreview = computed(() => {
 }
 
 .ns-jadwal-full-date {
-    font-size: 12px;
+    font-size: 0.75rem;
     font-weight: 700;
     color: var(--text);
 }
@@ -520,7 +520,7 @@ const paraPihakPreview = computed(() => {
 .ns-jadwal-agenda {
     font-family: inherit;
     font-style: normal;
-    font-size: 12.5px;
+    font-size: 0.78125rem;
     font-weight: 600;
     color: var(--text2);
     line-height: 1.4;
@@ -601,7 +601,7 @@ const paraPihakPreview = computed(() => {
 }
 
 .ns-jadwal-preview-empty span {
-    font-size: 12px;
+    font-size: 0.75rem;
     color: var(--text3);
 }
 

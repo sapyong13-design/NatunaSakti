@@ -7,8 +7,10 @@ import {
     docTagClass,
     extOf,
     fileBaseName,
-    formatFindingForTag,
-    formatIsoDay
+    formatIsoDay,
+    formatPersonName,
+    formatRoomName,
+    groupDailyFindings
 } from '../../lib/sicepuFormat'
 
 const props = defineProps({
@@ -33,7 +35,17 @@ const ruleFilter = ref('all')
 const searchQuery = ref('')
 const expandedRows = ref(new Set())
 const showErrorDetail = ref(false)
+const tableScrolled = ref(false)
+const mobileFiltersOpen = ref(false)
 const { copiedKey, copyText } = useCopyText()
+
+const secondaryFilterCount = computed(() =>
+    (statusFilter.value !== 'all' ? 1 : 0) + (ruleFilter.value !== 'all' ? 1 : 0)
+)
+
+function onTableScroll(e) {
+    tableScrolled.value = (e.target?.scrollTop || 0) > 4
+}
 
 const ruleLabels = computed(() =>
     Object.fromEntries((props.ruleMeta || []).map(r => [r.id, r.shortLabel || r.label]))
@@ -81,12 +93,26 @@ function isExpanded(sidangId) {
     return expandedRows.value.has(sidangId)
 }
 
+const hasActiveFilters = computed(() =>
+    statusFilter.value !== 'all' || ruleFilter.value !== 'all' || searchQuery.value.trim() !== ''
+)
+
+function resetFilters() {
+    statusFilter.value = 'all'
+    ruleFilter.value = 'all'
+    searchQuery.value = ''
+}
+
+function isReqCompleted(row, req) {
+    return (row.completed || []).some(c => c.ruleId === req.ruleId || c.label === req.label)
+}
+
 const tableAnimKey = computed(() => `${props.selectedDate}-${statusFilter.value}-${ruleFilter.value}`)
 </script>
 
 <template>
     <div class="sc-panel">
-        <div class="sc-toolbar">
+        <div class="sc-toolbar" :class="{ 'is-mobile-filters-collapsed': !mobileFiltersOpen }">
             <div class="sc-date-pills">
                 <button
                     v-if="overview?.today"
@@ -117,48 +143,84 @@ const tableAnimKey = computed(() => `${props.selectedDate}-${statusFilter.value}
                 />
             </div>
             <div class="sc-filters">
-                <select v-model="statusFilter" class="sc-input" aria-label="Filter status">
-                    <option value="all">Semua Status</option>
-                    <option value="findings">Ada Temuan</option>
-                    <option value="clean">Sudah Lengkap</option>
-                    <option value="upcoming">Menunggu Jam Sidang</option>
-                </select>
-                <select v-model="ruleFilter" class="sc-input" aria-label="Filter jenis aturan">
-                    <option value="all">Semua Aturan EIS</option>
-                    <option v-for="rule in ruleMeta" :key="rule.id" :value="rule.id">
-                        {{ rule.shortLabel }}
-                    </option>
-                </select>
-                <input
-                    v-model="searchQuery"
-                    type="search"
-                    class="sc-input sc-search"
-                    placeholder="Cari perkara, agenda, atau PP…"
-                />
+                <div class="sc-search-filter-row">
+                    <div class="sc-search-wrap">
+                        <input
+                            v-model="searchQuery"
+                            type="search"
+                            class="sc-input sc-search"
+                            placeholder="Cari perkara / PP…"
+                            @keydown.escape="searchQuery = ''"
+                        />
+                        <button
+                            v-if="searchQuery"
+                            type="button"
+                            class="sc-search-clear"
+                            aria-label="Hapus pencarian"
+                            title="Hapus pencarian"
+                            @click="searchQuery = ''"
+                        >×</button>
+                    </div>
+                    <button
+                        type="button"
+                        class="sc-mobile-filter-btn"
+                        :class="{ 'is-open': mobileFiltersOpen || secondaryFilterCount > 0 }"
+                        :aria-expanded="mobileFiltersOpen"
+                        @click="mobileFiltersOpen = !mobileFiltersOpen"
+                    >
+                        <Icon name="filter" :size="14" />
+                        <span>Filter</span>
+                        <span v-if="secondaryFilterCount > 0" class="sc-mobile-filter-badge">{{ secondaryFilterCount }}</span>
+                    </button>
+                </div>
+                <div class="sc-filter-collapse">
+                    <div class="sc-filter-collapse-inner">
+                        <select v-model="statusFilter" class="sc-input sc-filter-select" aria-label="Filter status">
+                            <option value="all">Semua Status</option>
+                            <option value="findings">Ada Temuan</option>
+                            <option value="clean">Sudah Lengkap</option>
+                            <option value="upcoming">Menunggu Jam Sidang</option>
+                        </select>
+                        <select v-model="ruleFilter" class="sc-input sc-filter-select" aria-label="Filter jenis aturan">
+                            <option value="all">Semua Aturan EIS</option>
+                            <option v-for="rule in ruleMeta" :key="rule.id" :value="rule.id">
+                                {{ rule.shortLabel }}
+                            </option>
+                        </select>
+                    </div>
+                </div>
+                <button
+                    v-if="hasActiveFilters"
+                    type="button"
+                    class="sc-btn sc-btn-sm sc-btn-ghost"
+                    @click="resetFilters"
+                >
+                    Reset filter ({{ filteredHearings.length }}/{{ snapshot?.hearings?.length || 0 }})
+                </button>
             </div>
         </div>
 
-        <div class="sc-kpi-grid">
-            <div class="sc-kpi is-tone-accent">
+        <div class="sc-kpi-strip" aria-label="Ringkasan pemeriksaan sidang">
+            <div class="sc-kpi-cell is-tone-accent">
                 <span class="sc-kpi-label">Sidang {{ formatIsoDay(selectedDate) }}</span>
                 <strong class="sc-kpi-value"><AnimatedNumber :value="summary.hearingCount" /></strong>
                 <span class="sc-kpi-sub">
                     {{ summary.upcomingCount > 0 ? `${summary.upcomingCount} menunggu jam sidang` : `${summary.activeHearingCount} sidang telah selesai` }}
                 </span>
             </div>
-            <div class="sc-kpi is-tone-success">
+            <div class="sc-kpi-cell is-tone-success">
                 <span class="sc-kpi-label">Entri Lengkap</span>
                 <strong class="sc-kpi-value is-success"><AnimatedNumber :value="summary.cleanCount" /></strong>
                 <span class="sc-kpi-sub">Dari {{ summary.activeHearingCount }} sidang selesai</span>
             </div>
-            <div class="sc-kpi" :class="{ 'is-tone-danger': summary.caseWithFindings > 0 }">
+            <div class="sc-kpi-cell" :class="{ 'is-tone-danger': summary.caseWithFindings > 0 }">
                 <span class="sc-kpi-label">Perkara Ada Temuan</span>
                 <strong class="sc-kpi-value" :class="{ 'is-danger': summary.caseWithFindings > 0 }">
                     <AnimatedNumber :value="summary.caseWithFindings" />
                 </strong>
                 <span class="sc-kpi-sub">Target pengingat WA</span>
             </div>
-            <div class="sc-kpi" :class="{ 'is-tone-warn': summary.findingCount > 0 }">
+            <div class="sc-kpi-cell" :class="{ 'is-tone-warn': summary.findingCount > 0 }">
                 <span class="sc-kpi-label">Total Poin Temuan</span>
                 <strong class="sc-kpi-value" :class="{ 'is-warn': summary.findingCount > 0 }">
                     <AnimatedNumber :value="summary.findingCount" />
@@ -240,7 +302,15 @@ const tableAnimKey = computed(() => `${props.selectedDate}-${statusFilter.value}
 
         <div v-else-if="filteredHearings.length === 0" class="sc-empty">
             <p class="sc-empty-title">Tidak ada jadwal sidang yang cocok pada {{ formatIsoDay(selectedDate) }}.</p>
-            <div v-if="prevWorkdayFindings > 0 || auditCasesCount > 0" class="sc-empty-actions">
+            <div v-if="hasActiveFilters || prevWorkdayFindings > 0 || auditCasesCount > 0" class="sc-empty-actions">
+                <button
+                    v-if="hasActiveFilters"
+                    type="button"
+                    class="sc-btn sc-btn-ghost"
+                    @click="resetFilters"
+                >
+                    Reset filter
+                </button>
                 <button
                     v-if="overview?.prevWorkday && !isShowingPrevWorkday && prevWorkdayFindings > 0"
                     type="button"
@@ -260,14 +330,25 @@ const tableAnimKey = computed(() => `${props.selectedDate}-${statusFilter.value}
             </div>
         </div>
 
-        <div v-else class="sc-table-wrap">
+        <div
+            v-else
+            class="sc-table-wrap"
+            :class="{ 'is-scrolled': tableScrolled }"
+            @scroll.passive="onTableScroll"
+        >
             <table class="sc-table">
+                <colgroup>
+                    <col class="sc-col-case" />
+                    <col class="sc-col-agenda" />
+                    <col class="sc-col-findings" />
+                    <col class="sc-col-staff" />
+                </colgroup>
                 <thead>
                     <tr>
                         <th>Perkara &amp; Jadwal</th>
                         <th>Agenda &amp; Dokumen</th>
                         <th>Status &amp; Temuan EIS</th>
-                        <th>Petugas (@Tag WA)</th>
+                        <th>Petugas</th>
                     </tr>
                 </thead>
                 <tbody :key="tableAnimKey">
@@ -282,7 +363,7 @@ const tableAnimKey = computed(() => `${props.selectedDate}-${statusFilter.value}
                         }"
                         :style="{ '--row-idx': Math.min(rowIdx, 7) }"
                     >
-                        <td>
+                        <td data-label="Perkara & Jadwal">
                             <div class="sc-case-head">
                                 <button
                                     v-if="row.local_case_id"
@@ -307,14 +388,20 @@ const tableAnimKey = computed(() => `${props.selectedDate}-${statusFilter.value}
                             </div>
                             <div class="sc-meta-line">
                                 Sidang ke-{{ row.urutan || '?' }}
-                                <template v-if="row.jam_sidang_short"> · {{ row.jam_sidang_short }} WIB</template>
-                                <template v-if="row.ruangan"> · {{ row.ruangan }}</template>
+                                <template v-if="row.jam_sidang_short"> · <strong class="sc-time-mono">{{ row.jam_sidang_short }} <span class="sc-unit-soft">WIB</span></strong></template>
+                            </div>
+                            <div v-if="row.ruangan" class="sc-room-line">
+                                {{ formatRoomName(row.ruangan) }}
                             </div>
                         </td>
-                        <td>
+                        <td data-label="Agenda & Dokumen">
                             <div class="sc-agenda">{{ row.agenda || '—' }}</div>
-                            <div class="sc-doc-bar">
+                            <div
+                                v-if="extOf(row.edoc_bas) || !row.findings?.some(f => f.ruleId === 'bas_edoc_missing') || row.tuntutan_dok || row.putusan_amar_dok || row.putusan_anonim_dok"
+                                class="sc-doc-bar"
+                            >
                                 <span
+                                    v-if="extOf(row.edoc_bas) || !row.findings?.some(f => f.ruleId === 'bas_edoc_missing')"
                                     class="sc-doc-chip"
                                     :title="row.edoc_bas ? `BAS (${(extOf(row.edoc_bas) || 'FILE').toUpperCase()}) · ${fileBaseName(row.edoc_bas)}` : 'Berita Acara Sidang belum diunggah'"
                                 >
@@ -391,12 +478,21 @@ const tableAnimKey = computed(() => `${props.selectedDate}-${statusFilter.value}
                                             {{ stage }}
                                         </span>
                                     </div>
-                                    <div v-if="row.agendaAnalysis?.expectedRequirements?.length" class="sc-meta-line">
-                                        <strong>Syarat EIS:</strong> {{ row.agendaAnalysis.expectedRequirements.map(r => r.label).join(' · ') }}
-                                    </div>
-                                    <div v-if="row.completed?.length" class="sc-done-list">
+                                    <div v-if="row.agendaAnalysis?.expectedRequirements?.length" class="sc-done-list">
                                         <span
-                                            v-for="done in row.completed"
+                                            v-for="req in row.agendaAnalysis.expectedRequirements"
+                                            :key="req.ruleId || req.label"
+                                            :class="isReqCompleted(row, req) ? 'sc-done-pill' : 'sc-req-pill'"
+                                        >
+                                            {{ isReqCompleted(row, req) ? '✓' : '○' }} {{ req.label }}
+                                        </span>
+                                    </div>
+                                    <div
+                                        v-if="row.completed?.some(d => !(row.agendaAnalysis?.expectedRequirements || []).some(r => r.ruleId === d.ruleId || r.label === d.label))"
+                                        class="sc-done-list"
+                                    >
+                                        <span
+                                            v-for="done in row.completed.filter(d => !(row.agendaAnalysis?.expectedRequirements || []).some(r => r.ruleId === d.ruleId || r.label === d.label))"
                                             :key="`${done.ruleId}-${done.label}`"
                                             class="sc-done-pill"
                                             :title="done.detail"
@@ -407,54 +503,42 @@ const tableAnimKey = computed(() => `${props.selectedDate}-${statusFilter.value}
                                 </div>
                             </Transition>
                         </td>
-                        <td>
+                        <td data-label="Status & Temuan">
                             <div v-if="row.status === 'upcoming'" class="sc-badge is-muted">
-                                Menunggu jam sidang ({{ row.jam_sidang_short }} WIB)
+                                Menunggu jam sidang ({{ row.jam_sidang_short }} <span class="sc-unit-soft">WIB</span>)
                             </div>
                             <div v-else-if="row.status === 'clean'" class="sc-badge is-success">
                                 Lengkap (0 temuan)
                             </div>
                             <div v-else class="sc-findings-list">
                                 <div
-                                    v-for="(f, idx) in row.findings"
-                                    :key="idx"
+                                    v-for="g in groupDailyFindings(row.findings, ruleLabels)"
+                                    :key="g.key"
                                     class="sc-finding-item"
-                                    :title="f.message"
+                                    :title="g.tooltip"
                                 >
-                                    <span class="sc-rule-tag" :class="{ 'is-warn': f.severity === 'warning' }">{{ ruleLabels[f.ruleId] || f.ruleId }}</span>
-                                    <span>{{ formatFindingForTag(f.message, ruleLabels[f.ruleId] || f.ruleId) }}</span>
+                                    <span class="sc-rule-tag" :class="{ 'is-warn': g.severity === 'warning' }">{{ g.ruleLabel }}</span>
+                                    <div class="sc-finding-body">
+                                        <span>{{ g.summaryText }}</span>
+                                    </div>
                                 </div>
                             </div>
                         </td>
-                        <td>
+                        <td data-label="Petugas">
                             <div class="sc-staff-col">
                                 <div v-for="p in row.staffSummary?.panitera || []" :key="`pp-${p.name}`" class="sc-staff-row">
-                                    <span class="sc-role-pill is-pp">PP</span>
-                                    <span class="sc-staff-name">{{ p.name }}</span>
-                                    <span v-if="p.tagReady" class="sc-tag-state is-ok">@{{ p.phone }}</span>
-                                    <button
-                                        v-else
-                                        type="button"
-                                        class="sc-tag-state is-missing-btn"
-                                        :title="`Isi nomor WA ${p.name} di Pengaturan WA`"
-                                        @click.stop="emit('edit-contact', p.name)"
-                                    >
-                                        + Isi WA
-                                    </button>
+                                    <span class="sc-role-pill is-pp" title="Panitera Pengganti">PP</span>
+                                    <span class="sc-staff-name" :title="formatPersonName(p.name)">{{ formatPersonName(p.name) }}</span>
                                 </div>
                                 <div v-for="j in row.staffSummary?.jurusita || []" :key="`js-${j.name}`" class="sc-staff-row">
-                                    <span class="sc-role-pill is-js">JS</span>
-                                    <span class="sc-staff-name">{{ j.name }}</span>
-                                    <span v-if="j.tagReady" class="sc-tag-state is-ok">@{{ j.phone }}</span>
-                                    <button
-                                        v-else
-                                        type="button"
-                                        class="sc-tag-state is-missing-btn"
-                                        :title="`Isi nomor WA ${j.name} di Pengaturan WA`"
-                                        @click.stop="emit('edit-contact', j.name)"
-                                    >
-                                        + Isi WA
-                                    </button>
+                                    <span class="sc-role-pill is-js" title="Jurusita">JS</span>
+                                    <span class="sc-staff-name" :title="formatPersonName(j.name)">{{ formatPersonName(j.name) }}</span>
+                                </div>
+                                <div
+                                    v-if="!(row.staffSummary?.panitera?.length) && !(row.staffSummary?.jurusita?.length)"
+                                    class="sc-meta-line"
+                                >
+                                    Belum ada PP/JS aktif
                                 </div>
                             </div>
                         </td>

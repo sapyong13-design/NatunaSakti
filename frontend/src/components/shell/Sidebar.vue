@@ -100,11 +100,18 @@ function toggleGroup(id) {
     <aside class="ns-sidebar" :class="{ 'is-collapsed': collapsed, 'is-mobile-open': mobileOpen }">
         <div class="ns-brand">
             <img
-                class="ns-brand-logo"
+                class="ns-brand-logo ns-brand-logo--main"
                 :src="collapsed && !mobileOpen ? collapsedLogoSrc : brandLogoSrc"
                 alt="Natuna Sakti"
                 width="900"
                 height="372"
+            />
+            <img
+                class="ns-brand-logo ns-brand-logo--rail"
+                :src="collapsedLogoSrc"
+                alt="Natuna Sakti"
+                width="48"
+                height="48"
             />
         </div>
 
@@ -354,6 +361,71 @@ function toggleGroup(id) {
         height: auto;
         max-height: 84px;
         object-fit: contain;
+    }
+}
+
+.ns-brand-logo--rail {
+    display: none;
+}
+
+@media (orientation: landscape) and (max-height: 500px) {
+    .ns-sidebar {
+        position: static !important;
+        width: calc(54px + env(safe-area-inset-left, 0px)) !important;
+        min-width: calc(54px + env(safe-area-inset-left, 0px)) !important;
+        padding: 8px 6px 8px calc(6px + env(safe-area-inset-left, 0px)) !important;
+        transform: none !important;
+        height: 100dvh;
+    }
+
+    :deep(.ns-sidebar-backdrop) {
+        display: none !important;
+    }
+
+    .ns-brand {
+        justify-content: center;
+        padding: 2px 0 8px !important;
+        margin-bottom: 6px !important;
+    }
+
+    .ns-brand-logo--main {
+        display: none !important;
+    }
+
+    .ns-brand-logo--rail {
+        display: block !important;
+        width: 34px !important;
+        height: 34px !important;
+        flex: 0 0 34px;
+        object-fit: contain;
+    }
+
+    .ns-nav {
+        gap: 4px;
+    }
+
+    .ns-nav-section-title,
+    .ns-nav-label,
+    .ns-group-chevron,
+    .ns-nav-badge,
+    .ns-app-version,
+    .ns-collapse-btn {
+        display: none !important;
+    }
+
+    .ns-nav-item {
+        justify-content: center !important;
+        padding: 8px 0 !important;
+        min-height: 36px;
+    }
+
+    .ns-nav-group-children {
+        padding-left: 0 !important;
+        gap: 3px;
+    }
+
+    .ns-sidebar-footer {
+        display: none;
     }
 }
 </style>

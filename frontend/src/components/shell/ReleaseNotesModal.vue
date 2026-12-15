@@ -875,6 +875,45 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 640px) {
+    .ns-rn-backdrop {
+        align-items: end;
+        justify-items: stretch;
+        padding: 0;
+    }
+    .ns-rn-modal {
+        width: 100%;
+        max-height: 90dvh;
+        border-radius: 18px 18px 0 0;
+        border-left: 0;
+        border-right: 0;
+        border-bottom: 0;
+    }
+    .ns-rn-fade-enter-from .ns-rn-modal,
+    .ns-rn-fade-leave-to .ns-rn-modal {
+        opacity: 0;
+        transform: translateY(100%);
+    }
+    .ns-rn-hero {
+        padding: 14px 16px;
+    }
+    .ns-rn-brand-logo {
+        height: 34px;
+    }
+    .ns-rn-tabs {
+        padding: 8px 14px 0;
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+        scrollbar-width: none;
+    }
+    .ns-rn-tabs::-webkit-scrollbar {
+        display: none;
+    }
+    .ns-rn-body {
+        padding: 14px 16px;
+    }
+    .ns-rn-footer {
+        padding: 10px 16px calc(10px + env(safe-area-inset-bottom, 0px));
+    }
     .ns-rn-pillar-grid,
     .ns-rn-about-card {
         grid-template-columns: 1fr;
@@ -892,5 +931,10 @@ onBeforeUnmount(() => {
     .ns-rn-item.is-latest .ns-rn-node {
         animation: none;
     }
+}
+
+:global(html.ns-reduced-motion) .ns-rn-item,
+:global(html.ns-reduced-motion) .ns-rn-item.is-latest .ns-rn-node {
+    animation: none;
 }
 </style>

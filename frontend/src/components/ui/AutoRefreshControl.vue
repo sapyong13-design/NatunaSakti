@@ -56,9 +56,9 @@ const emit = defineEmits(['toggle', 'set-interval', 'refresh'])
     padding: 0 10px;
     background: var(--surface-2);
     border: 1px solid var(--border);
-    border-radius: 8px;
+    border-radius: var(--radius-md, 8px);
     color: var(--text-2);
-    font-size: 12px;
+    font-size: 0.75rem;
     font-weight: 500;
     cursor: pointer;
     transition: all 0.15s ease;
@@ -76,7 +76,7 @@ const emit = defineEmits(['toggle', 'set-interval', 'refresh'])
 }
 
 .ns-refresh-icon {
-    font-size: 14px;
+    font-size: 0.875rem;
     transition: transform 0.3s ease;
 }
 
@@ -98,14 +98,14 @@ const emit = defineEmits(['toggle', 'set-interval', 'refresh'])
     padding: 4px 8px;
     background: var(--surface-2);
     border: 1px solid var(--border);
-    border-radius: 6px;
+    border-radius: var(--radius-sm, 6px);
     color: var(--text);
-    font-size: 11px;
+    font-size: 0.6875rem;
     cursor: pointer;
 }
 
 .ns-refresh-next {
-    font-size: 10px;
+    font-size: 0.625rem;
     color: var(--text-3);
     font-family: var(--font-mono);
 }

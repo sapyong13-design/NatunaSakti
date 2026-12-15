@@ -120,7 +120,7 @@ function exportToCSV() {
 .ns-action-message {
     max-width: 180px;
     color: var(--text-2);
-    font-size: 11px;
+    font-size: 0.6875rem;
     font-weight: 600;
     overflow: hidden;
     text-overflow: ellipsis;

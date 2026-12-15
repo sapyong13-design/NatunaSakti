@@ -15,5 +15,12 @@ test('GET judge leaderboard responds with local cache and rejects malformed peri
     const data=await response.json();
     assert.deepEqual(data.data,[]); assert.equal(data.coverage.synced_at,null);
     assert.equal((await fetch(base+'?month=13')).status,400);
+    const ppBase = `http://127.0.0.1:${server.address().port}/api/dashboard/panitera`;
+    const ppRes = await fetch(ppBase + '?period=yearly&year=2026');
+    assert.equal(ppRes.status, 200);
+    const ppData = await ppRes.json();
+    assert.deepEqual(ppData.data, []);
+    assert.equal(ppData.coverage.synced_at, null);
+    assert.equal((await fetch(ppBase + '?month=13')).status, 400);
   } finally {await new Promise(resolve=>server.close(resolve)); db.close();}
 });

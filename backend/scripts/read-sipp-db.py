@@ -211,6 +211,7 @@ def read_snapshot(nomor=None, schema_only=False, audit=None, compliance=None, si
                 "terdakwa": "SELECT j.perkara_id,j.id,j.tanggal_putusan,j.status_putusan_text,j.durasi_nominal,j.satuan,j.keterangan_putusan FROM perkara_putusan_terdakwa j",
             }
             queries["hakim"] = "SELECT j.id,j.perkara_id,j.tahapan_id,j.tanggal_penetapan,j.urutan,j.jabatan_hakim_id,j.jabatan_hakim_nama,j.hakim_id,j.hakim_nama,j.aktif,j.tanggal_tidak_aktif,j.diganti_oleh_id FROM sipp32.perkara_hakim_pn j"
+            queries["panitera"] = "SELECT j.id,j.perkara_id,j.tahapan_id,j.tanggal_penetapan,j.urutan,j.panitera_id,j.panitera_nama,j.aktif,j.tanggal_tidak_aktif,j.diganti_oleh_id FROM sipp32.perkara_panitera_pn j"
             result = {"perkara": perkara}
             for name, query in queries.items():
                 if nomor:

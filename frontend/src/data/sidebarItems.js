@@ -12,10 +12,10 @@ export const SIDEBAR_ITEMS = [
         children: [
             { id: 'monitoring-eis', label: 'Monitoring EIS', icon: 'fileCheck', to: '/monitoring-eis' },
             { id: 'si-cepu', label: 'Si Cepu', icon: 'bell', to: '/si-cepu' },
-            { id: 'monitoring-mis', label: 'Monitoring MIS', icon: 'table', disabled: true },
             { id: 'monitor-sinkron', label: 'Monitoring Sinkron', icon: 'clock', to: '/monitor-sinkron' }
         ]
     },
+    { id: 'monitoring-mis', label: 'Monitoring MIS', icon: 'table', disabled: true },
     {
         id: 'laporan-kepaniteraan',
         label: 'Laporan Kepaniteraan',

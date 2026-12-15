@@ -93,6 +93,16 @@ onUnmounted(() => {
                 @keydown.escape="emit('update:search', '')"
                 class="ns-search-input"
             />
+            <button
+                v-if="search"
+                type="button"
+                class="ns-search-clear"
+                aria-label="Hapus pencarian"
+                title="Hapus pencarian"
+                @click="emit('update:search', '')"
+            >
+                <Icon name="close" :size="13" />
+            </button>
         </div>
 
         <div class="ns-filter-chip">
@@ -297,7 +307,7 @@ onUnmounted(() => {
 .ns-search-input {
     width: 100%;
     min-height: 38px;
-    padding: 8px 12px 8px 32px;
+    padding: 8px 32px 8px 32px;
     border: 1px solid var(--control-border, var(--border));
     border-radius: 6px;
     background: var(--control-bg, var(--surface));
@@ -306,6 +316,30 @@ onUnmounted(() => {
     font-size: 0.88rem;
     line-height: 1.25;
     transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
+}
+
+.ns-search-clear {
+    position: absolute;
+    right: 6px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 24px;
+    height: 24px;
+    min-height: 0;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--text-3);
+    cursor: pointer;
+    transition: color 140ms ease, background-color 140ms ease;
+}
+
+.ns-search-clear:hover {
+    color: var(--text);
+    background: var(--surface-2);
 }
 
 .ns-search-input:focus-visible {

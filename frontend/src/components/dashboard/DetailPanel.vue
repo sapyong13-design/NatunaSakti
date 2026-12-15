@@ -6,6 +6,7 @@ import { useCopyText } from '../../composables/useCopyText'
 import { getJadwalSidang, refreshJadwal, getPutusanPerkara, refreshPutusan, deletePerkara } from '../../lib/api'
 import { parseDateIndo, formatDateIndo } from '../../lib/date'
 import { buildPutusanDisplay } from '../../lib/putusanDisplay'
+import { formatPartyText, formatRoomName } from '../../lib/sicepuFormat'
 
 const props = defineProps({
     row: { type: Object, default: null },
@@ -117,11 +118,11 @@ function getJenisColor(jenis) {
 // Get jenis perkara gradient for header
 function getJenisPerkaraGradient(jenis) {
     const gradients = {
-        'Pidana': 'linear-gradient(135deg, #C75B4A 0%, #a84838 100%)',
-        'Perdata': 'linear-gradient(135deg, #4A7C59 0%, #3a6349 100%)',
-        'Perikanan': 'linear-gradient(135deg, #0ea5e9 0%, #0284c7 100%)'
+        'Pidana': 'linear-gradient(135deg, #16243d 0%, #991b1b 100%)',
+        'Perdata': 'linear-gradient(135deg, #0c1b33 0%, #0f766e 100%)',
+        'Perikanan': 'linear-gradient(135deg, #0b1930 0%, #0369a1 100%)'
     }
-    return gradients[jenis] || 'linear-gradient(135deg, #6b7280 0%, #4b5563 100%)'
+    return gradients[jenis] || 'linear-gradient(135deg, #0c1b33 0%, #1d4ed8 100%)'
 }
 
 function getJenisPerkaraTextColor(jenis) {
@@ -253,7 +254,35 @@ watch(() => props.row, (newRow) => {
     }
 })
 
+const dragStartY = ref(null)
+const dragY = ref(0)
+
+function onSheetTouchStart(e) {
+    if (typeof window !== 'undefined' && window.innerWidth > 768) return
+    const touch = e.touches?.[0]
+    if (!touch) return
+    dragStartY.value = touch.clientY
+}
+
+function onSheetTouchMove(e) {
+    if (dragStartY.value === null) return
+    const touch = e.touches?.[0]
+    if (!touch) return
+    const delta = touch.clientY - dragStartY.value
+    dragY.value = delta > 0 ? Math.min(delta, 240) : 0
+}
+
+function onSheetTouchEnd() {
+    if (dragStartY.value === null) return
+    const shouldClose = dragY.value > 84
+    dragStartY.value = null
+    dragY.value = 0
+    if (shouldClose) closePanel()
+}
+
 watch(() => props.open, async (open) => {
+    dragStartY.value = null
+    dragY.value = 0
     if (!open) return
     await nextTick()
     panelRef.value?.focus()
@@ -270,13 +299,29 @@ watch(() => props.open, async (open) => {
                 v-if="open && row"
                 ref="panelRef"
                 class="ns-detail-panel"
+                :style="dragY > 0 ? { transform: `translateY(${dragY}px)`, transition: 'none' } : undefined"
                 role="dialog"
                 aria-modal="true"
                 :aria-label="`Detail perkara ${row.nomor_perkara}`"
                 tabindex="-1"
                 @keydown.escape="closePanel"
             >
-                <header class="ns-detail-head">
+                <div
+                    class="ns-sheet-handle"
+                    aria-hidden="true"
+                    @touchstart.passive="onSheetTouchStart"
+                    @touchmove.passive="onSheetTouchMove"
+                    @touchend="onSheetTouchEnd"
+                >
+                    <span class="ns-sheet-grip" />
+                </div>
+                <header
+                    class="ns-detail-head"
+                    :style="{ background: getJenisPerkaraGradient(row.jenis_perkara) }"
+                    @touchstart.passive="onSheetTouchStart"
+                    @touchmove.passive="onSheetTouchMove"
+                    @touchend="onSheetTouchEnd"
+                >
                     <div>
                         <div class="ns-detail-eyebrow">
                             <span class="ns-detail-type-pill" :class="`is-${String(row.jenis_perkara || '').toLowerCase()}`">
@@ -297,7 +342,7 @@ watch(() => props.open, async (open) => {
                                 <Icon :name="copiedKey === `dp-${row.id || row.nomor_perkara}` ? 'check' : 'copy'" :size="13" />
                             </button>
                         </div>
-                        <div class="ns-detail-pihak">{{ row.para_pihak || '—' }}</div>
+                        <div class="ns-detail-pihak">{{ formatPartyText(row.para_pihak) || '—' }}</div>
                     </div>
                     <button class="ns-icon-btn ns-icon-btn-light" type="button" @click="closePanel" aria-label="Tutup detail perkara">
                         <Icon name="close" :size="18" class="close-icon" />
@@ -488,7 +533,7 @@ watch(() => props.open, async (open) => {
                                     <!-- Ruangan -->
                                     <div v-if="j.ruangan" class="ns-jadwal-room">
                                         <Icon name="location" :size="11" />
-                                        {{ j.ruangan }}
+                                        {{ formatRoomName(j.ruangan) }}
                                     </div>
 
                                     <!-- Alasan Ditunda -->
@@ -537,7 +582,7 @@ watch(() => props.open, async (open) => {
                                     <!-- Ruangan -->
                                     <div v-if="j.ruangan" class="ns-jadwal-room">
                                         <Icon name="location" :size="11" />
-                                        {{ j.ruangan }}
+                                        {{ formatRoomName(j.ruangan) }}
                                     </div>
                                 </div>
                             </template>
@@ -672,7 +717,7 @@ watch(() => props.open, async (open) => {
     margin-bottom: 14px;
     padding: 9px 12px;
     border-radius: 8px;
-    font-size: 12px;
+    font-size: 0.75rem;
     font-weight: 600;
     color: var(--warning, #b45309);
     background: rgba(245, 158, 11, 0.12);
@@ -705,7 +750,7 @@ watch(() => props.open, async (open) => {
 }
 
 .ns-progress-label {
-    font-size: 12px;
+    font-size: 0.75rem;
     font-weight: 600;
     color: var(--text);
     text-transform: uppercase;
@@ -994,9 +1039,9 @@ watch(() => props.open, async (open) => {
 .ns-jadwal-date-day {
     grid-area: day;
     min-width: 42px;
-    font-size: 31px;
+    font-size: 1.9375rem;
     line-height: 0.95;
-    font-weight: 800;
+    font-weight: 700;
     color: #0f172a;
     font-variant-numeric: tabular-nums;
     letter-spacing: 0;
@@ -1009,9 +1054,9 @@ watch(() => props.open, async (open) => {
 .ns-jadwal-date-month {
     grid-area: month;
     align-self: end;
-    font-size: 13px;
+    font-size: 0.8125rem;
     line-height: 1;
-    font-weight: 800;
+    font-weight: 700;
     color: #0891b2;
     letter-spacing: 0.04em;
 }
@@ -1022,7 +1067,7 @@ watch(() => props.open, async (open) => {
 
 .ns-jadwal-date-weekday {
     grid-area: weekday;
-    font-size: 12.5px;
+    font-size: 0.78125rem;
     line-height: 1.2;
     color: #64748b;
     font-weight: 650;
@@ -1125,7 +1170,7 @@ watch(() => props.open, async (open) => {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    font-size: 12px;
+    font-size: 0.75rem;
     font-weight: 700;
     color: var(--text);
     text-transform: uppercase;
@@ -1144,7 +1189,7 @@ watch(() => props.open, async (open) => {
     background: rgba(8, 145, 178, 0.12);
     color: #0891b2;
     border-radius: 6px;
-    font-size: 12.5px;
+    font-size: 0.78125rem;
     font-weight: 600;
     letter-spacing: 0.02em;
 }
@@ -1155,7 +1200,7 @@ watch(() => props.open, async (open) => {
 }
 
 .ns-jadwal-agenda {
-    font-size: 14px;
+    font-size: 0.875rem;
     font-weight: 600;
     color: var(--text);
     line-height: 1.5;
@@ -1170,7 +1215,7 @@ watch(() => props.open, async (open) => {
     align-items: center;
     gap: 5px;
     padding: 6px 10px;
-    font-size: 12px;
+    font-size: 0.75rem;
     color: var(--text-2);
     background: var(--bg3);
     border-radius: 6px;
@@ -1190,7 +1235,7 @@ watch(() => props.open, async (open) => {
     color: #d97706;
     border: 1px solid rgba(245, 158, 11, 0.25);
     border-radius: 8px;
-    font-size: 12.5px;
+    font-size: 0.78125rem;
     font-weight: 600;
 }
 
@@ -1389,7 +1434,7 @@ watch(() => props.open, async (open) => {
 
 .ns-jadwal-empty p {
     margin: 0 0 6px;
-    font-size: 14px;
+    font-size: 0.875rem;
     font-weight: 600;
     color: var(--text);
 }
@@ -1399,7 +1444,7 @@ watch(() => props.open, async (open) => {
 }
 
 .ns-jadwal-empty span {
-    font-size: 12px;
+    font-size: 0.75rem;
     color: var(--text-2);
     line-height: 1.5;
 }
@@ -1613,7 +1658,7 @@ watch(() => props.open, async (open) => {
 }
 
 .ns-detail-pihak {
-    font-size: 14px;
+    font-size: 0.875rem;
     color: rgba(255, 255, 255, 0.95);
     line-height: 1.5;
     white-space: pre-line;
@@ -1668,7 +1713,11 @@ watch(() => props.open, async (open) => {
 .ns-detail-tabs {
     display: grid;
     grid-template-columns: 1fr 1fr;
-    gap: 6px;
+    gap: 4px;
+    padding: 4px;
+    border-radius: 10px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
 }
 
 .ns-detail-tab {
@@ -1676,20 +1725,27 @@ watch(() => props.open, async (open) => {
     align-items: center;
     justify-content: center;
     gap: 7px;
-    min-height: 42px;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    background: var(--surface);
+    min-height: 0;
+    height: 36px;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
     color: var(--text-2);
-    font-size: 13.5px;
-    font-weight: 800;
+    font-size: 0.84375rem;
+    font-weight: 700;
     cursor: pointer;
+    transition: background 150ms ease, color 150ms ease, box-shadow 150ms ease;
+}
+
+.ns-detail-tab:hover:not(.is-active) {
+    color: var(--text);
+    background: var(--p3-cobalt-soft, var(--accent-soft));
 }
 
 .ns-detail-tab.is-active {
-    background: color-mix(in srgb, var(--accent) 12%, var(--surface));
-    border-color: color-mix(in srgb, var(--accent) 38%, var(--border));
-    color: var(--text);
+    background: var(--p3-slash-grad, var(--accent));
+    color: #ffffff;
+    box-shadow: 0 2px 8px -2px var(--accent-glow);
 }
 
 .ns-detail-tab:focus-visible {
@@ -1716,7 +1772,7 @@ watch(() => props.open, async (open) => {
 }
 
 .ns-putusan-section .ns-detail-field-value {
-    font-size: 14px;
+    font-size: 0.875rem;
     line-height: 1.5;
 }
 
@@ -1730,7 +1786,7 @@ watch(() => props.open, async (open) => {
 .ns-putusan-amar p {
     margin: 8px 0 0;
     color: var(--text);
-    font-size: 14.5px;
+    font-size: 0.90625rem;
     line-height: 1.65;
 }
 
@@ -1740,10 +1796,10 @@ watch(() => props.open, async (open) => {
     top: 0 !important;
     z-index: 10 !important;
     background: var(--surface);
-    padding: 16px;
-    margin: -16px -22px 16px -22px;
+    padding: 12px 16px;
+    margin: -10px -22px 12px -22px;
     border-bottom: 1px solid var(--border);
-    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.1);
     -webkit-backdrop-filter: blur(10px);
     backdrop-filter: blur(10px);
 }
@@ -1778,7 +1834,7 @@ watch(() => props.open, async (open) => {
 }
 
 .ns-detail-status-card > div {
-    font-size: 13px;
+    font-size: 0.8125rem;
     color: var(--text);
     font-weight: 500;
 }
@@ -1788,7 +1844,7 @@ watch(() => props.open, async (open) => {
 }
 
 .ns-detail-status-sub {
-    font-size: 12px;
+    font-size: 0.75rem;
     color: var(--text-2);
     margin-top: 2px;
 }
@@ -1802,7 +1858,7 @@ watch(() => props.open, async (open) => {
 }
 
 .ns-detail-section-title {
-    font-size: 13.5px;
+    font-size: 0.84375rem;
     font-weight: 700;
     color: var(--text);
     text-transform: uppercase;
@@ -1848,7 +1904,7 @@ watch(() => props.open, async (open) => {
 }
 
 .ns-detail-field-value {
-    font-size: 13.5px;
+    font-size: 0.84375rem;
     font-weight: 500;
     color: var(--text);
 }
@@ -1877,7 +1933,7 @@ watch(() => props.open, async (open) => {
     border-radius: 8px;
     background: color-mix(in srgb, var(--danger, #C75B4A) 10%, var(--surface));
     color: var(--text);
-    font-size: 12.5px;
+    font-size: 0.78125rem;
     font-weight: 600;
 }
 
@@ -1915,7 +1971,7 @@ watch(() => props.open, async (open) => {
     align-items: center;
     gap: 6px;
     padding: 8px 14px;
-    font-size: 13px;
+    font-size: 0.8125rem;
     font-weight: 500;
     border-radius: 8px;
     border: none;
@@ -1943,22 +1999,97 @@ watch(() => props.open, async (open) => {
     cursor: not-allowed;
 }
 
+.ns-sheet-handle {
+    display: none;
+}
+
+.ns-sheet-grip {
+    width: 38px;
+    height: 4px;
+    border-radius: 99px;
+    background: rgba(255, 255, 255, 0.35);
+}
+
+@media (max-width: 768px) {
+    .ns-detail-panel {
+        top: auto !important;
+        right: 0 !important;
+        bottom: 0 !important;
+        left: 0 !important;
+        width: 100% !important;
+        max-width: 100% !important;
+        max-height: 90dvh !important;
+        border-left: 0 !important;
+        border-top: 2px solid var(--p3-cyan, #38bdf8);
+        border-radius: 18px 18px 0 0;
+        box-shadow: 0 -18px 48px rgba(2, 12, 32, 0.48);
+    }
+
+    .ns-panel-enter-from,
+    .ns-panel-leave-to {
+        transform: translateY(100%) !important;
+    }
+
+    .ns-sheet-handle {
+        display: flex;
+        justify-content: center;
+        padding: 8px 0 2px;
+        background: #0c1b33;
+        touch-action: none;
+    }
+
+    .ns-detail-head {
+        padding: 10px 16px 14px;
+    }
+
+    .ns-detail-body {
+        padding: 12px 16px 80px;
+    }
+
+    .ns-jadwal-section {
+        margin: -8px -16px 12px;
+    }
+
+    .ns-detail-actions {
+        padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+    }
+}
+
 @media (max-width: 560px) {
     .ns-detail-grid {
         grid-template-columns: 1fr;
     }
+}
+
+@media (orientation: landscape) and (max-height: 500px) {
+    .ns-detail-panel {
+        top: 0 !important;
+        right: 0 !important;
+        bottom: 0 !important;
+        left: auto !important;
+        width: min(56vw, 480px) !important;
+        max-width: 56vw !important;
+        max-height: 100dvh !important;
+        border-top: 0 !important;
+        border-left: 2px solid var(--p3-cyan, #38bdf8) !important;
+        border-radius: 14px 0 0 14px;
+    }
+
+    .ns-panel-enter-from,
+    .ns-panel-leave-to {
+        transform: translateX(100%) !important;
+    }
+
+    .ns-sheet-handle {
+        display: none;
+    }
 
     .ns-detail-head {
-        padding: 16px;
+        padding: 12px 16px;
     }
 
     .ns-detail-body {
-        padding: 14px 16px 96px;
+        padding: 12px 16px 72px;
     }
-
-    .ns-jadwal-section {
-        margin: -14px -16px 16px;
-    }
-
 }
 </style>

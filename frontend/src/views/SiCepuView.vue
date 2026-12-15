@@ -19,12 +19,15 @@ import {
     getSiCepuOverview,
     getSiCepuStats,
     getStoredAdminPin,
+    getWaGroupMembers,
     getWaGroups,
     getWaStatus,
     logoutWa,
     previewSiCepuAlert,
     runSiCepuCheck,
+    sendAdminTestAlert,
     sendSiCepuAlert,
+    deleteSiCepuSnooze,
     setAdminPin,
     setStoredAdminPin,
     syncSiCepuStaff,
@@ -46,6 +49,9 @@ const waBusy = ref(false)
 const groupsBusy = ref(false)
 const previewBusy = ref(false)
 const sendBusy = ref(false)
+const sendAdminBusy = ref(false)
+const groupMatchBusy = ref(false)
+const groupMatchResult = ref(null)
 const pinBusy = ref(false)
 const savingContactId = ref(null)
 
@@ -62,6 +68,7 @@ const statsData = shallowRef(null)
 const previewOpen = ref(false)
 const previewData = shallowRef(null)
 const previewScope = ref('today')
+const previewFormat = ref('image')
 
 const pinUnlocked = ref(false)
 const contactFocusRequest = ref(null)
@@ -84,9 +91,10 @@ async function syncTabSlider() {
         tabSlider.value = { left: 0, width: 0, visible: false }
         return
     }
+    const slantOffset = 9
     tabSlider.value = {
         left: activeBtn.offsetLeft,
-        width: activeBtn.offsetWidth,
+        width: Math.max(0, activeBtn.offsetWidth - slantOffset),
         visible: true
     }
 }
@@ -111,6 +119,7 @@ const summary = computed(() => snapshot.value?.summary || {
     byRule: {}
 })
 const audit = computed(() => overview.value?.audit || null)
+const snoozes = computed(() => overview.value?.snoozes || [])
 const auditSummary = computed(() => audit.value?.summary || {
     totalFindings: 0,
     totalCases: 0,
@@ -454,14 +463,17 @@ async function handleSaveConfig(configPayload) {
     }
 }
 
-async function loadPreviewForScope(scope) {
+async function loadPreviewForScope(scope, formatOverride = null) {
     previewScope.value = scope
+    const targetFormat = formatOverride || previewFormat.value || overview.value?.config?.wa_format || 'image'
+    previewFormat.value = targetFormat
     previewBusy.value = true
     try {
         const isTodayScope = scope === 'today'
         previewData.value = await previewSiCepuAlert({
             targetDate: isTodayScope ? (selectedDate.value || overview.value?.today) : null,
-            scope
+            scope,
+            format: targetFormat
         })
     } catch (error) {
         toast.error(error.message)
@@ -471,10 +483,16 @@ async function loadPreviewForScope(scope) {
     }
 }
 
+async function loadPreviewForFormat(format) {
+    await loadPreviewForScope(previewScope.value, format)
+}
+
 async function openPreview(scopeOverride = null) {
     const defaultScope = scopeOverride || (activeTab.value === 'audit' ? 'audit_all' : 'today')
+    const defaultFormat = overview.value?.config?.wa_format || 'image'
+    previewFormat.value = defaultFormat
     previewOpen.value = true
-    await loadPreviewForScope(defaultScope)
+    await loadPreviewForScope(defaultScope, defaultFormat)
 }
 
 async function handleSendManual() {
@@ -483,15 +501,61 @@ async function handleSendManual() {
         const res = await sendSiCepuAlert({
             targetDate: previewScope.value === 'today' ? (previewData.value?.targetDate || selectedDate.value) : null,
             scope: previewScope.value,
+            format: previewFormat.value,
             slotLabel: previewData.value?.slotLabel || 'Pengingat Manual Si Cepu'
         })
         previewOpen.value = false
-        toast.success(`Alarm terkirim ke grup (${res.caseCount} perkara, ${res.mentions?.length || 0} mention)`)
+        const modeLabel =
+            res.deliveryMode === 'image'
+                ? (res.pageCount > 1 ? `${res.pageCount} halaman screenshot` : 'screenshot + pengantar')
+                : 'teks'
+        toast.success(`Alarm (${modeLabel}) terkirim ke grup (${res.caseCount} perkara, ${res.mentions?.length || 0} mention)`)
         await loadOverview(selectedDate.value, true)
     } catch (error) {
         handleAdminError(error)
     } finally {
         sendBusy.value = false
+    }
+}
+
+async function handleSendAdminTest(adminPhoneOverride = null) {
+    sendAdminBusy.value = true
+    try {
+        const res = await sendAdminTestAlert({
+            targetDate: previewScope.value === 'today' ? (previewData.value?.targetDate || selectedDate.value) : null,
+            scope: previewScope.value || 'sidang_and_bht',
+            format: previewFormat.value || overview.value?.config?.wa_format || 'image',
+            adminPhone: typeof adminPhoneOverride === 'string' ? adminPhoneOverride : undefined
+        })
+        const modeLabel = res.deliveryMode === 'image' ? `screenshot (${res.pageCount || 1} hal)` : 'teks'
+        toast.success(`Tes ${modeLabel} terkirim ke DM Admin IT (${res.adminPhone})`)
+        await loadOverview(selectedDate.value, true)
+    } catch (error) {
+        handleAdminError(error)
+    } finally {
+        sendAdminBusy.value = false
+    }
+}
+
+async function handleMatchGroupMembers(groupJidOverride = '') {
+    groupMatchBusy.value = true
+    try {
+        groupMatchResult.value = await getWaGroupMembers(groupJidOverride || selectedGroupJid.value || '')
+        toast.success(`Berhasil membaca ${groupMatchResult.value.totalParticipants} anggota grup WA`)
+    } catch (error) {
+        handleAdminError(error)
+    } finally {
+        groupMatchBusy.value = false
+    }
+}
+
+async function handleDeleteSnooze(id) {
+    try {
+        await deleteSiCepuSnooze(id)
+        toast.success('Snooze perkara dibatalkan')
+        await loadOverview(selectedDate.value, true)
+    } catch (error) {
+        handleAdminError(error)
     }
 }
 
@@ -570,9 +634,7 @@ onBeforeUnmount(() => {
                     <span class="sc-chip" :class="overview?.config?.auto_send_enabled ? 'is-success' : 'is-warn'">
                         {{ overview?.config?.auto_send_enabled ? 'Alarm Otomatis Aktif' : 'Mode Pantau' }}
                     </span>
-                    <span class="sc-meta-inline">
-                        <span>Sinkron: <strong>{{ formatTimestamp(snapshot?.checkedAt) }}</strong></span>
-                        <span aria-hidden="true">·</span>
+                    <span class="sc-meta-inline sc-group-meta" :class="{ 'is-empty-group': !overview?.config?.group_name }">
                         <span>Grup: <strong>{{ overview?.config?.group_name || 'Belum dipilih' }}</strong></span>
                     </span>
                 </div>
@@ -703,6 +765,10 @@ onBeforeUnmount(() => {
                 :sync-staff-busy="syncStaffBusy"
                 :saving-contact-id="savingContactId"
                 :send-busy="sendBusy"
+                :send-admin-busy="sendAdminBusy"
+                :group-match-busy="groupMatchBusy"
+                :group-match-result="groupMatchResult"
+                :snoozes="snoozes"
                 :rule-meta="overview?.ruleMeta || []"
                 :audit-categories="overview?.auditCategories || []"
                 :audit-rule-meta="overview?.auditRuleMeta || []"
@@ -716,6 +782,9 @@ onBeforeUnmount(() => {
                 @load-groups="loadGroups"
                 @save-group="saveGroupSelection"
                 @test-send="handleTestSend"
+                @send-admin-test="handleSendAdminTest"
+                @match-group-members="handleMatchGroupMembers"
+                @delete-snooze="handleDeleteSnooze"
                 @sync-staff="handleSyncStaff"
                 @create-contact="handleCreateContact"
                 @save-contact="handleSaveContact"
@@ -730,11 +799,16 @@ onBeforeUnmount(() => {
             :preview-data="previewData"
             :preview-busy="previewBusy"
             :preview-scope="previewScope"
+            :preview-format="previewFormat"
             :send-busy="sendBusy"
+            :send-admin-busy="sendAdminBusy"
+            :admin-it-phone="overview?.config?.admin_it_phone || ''"
             :admin-write-locked="adminWriteLocked"
             @close="previewOpen = false"
             @change-scope="loadPreviewForScope"
+            @change-format="loadPreviewForFormat"
             @send="handleSendManual"
+            @send-admin-test="handleSendAdminTest()"
         />
     </section>
 </template>

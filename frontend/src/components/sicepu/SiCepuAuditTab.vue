@@ -3,7 +3,7 @@ import { computed, ref } from 'vue'
 import Icon from '../Icon.vue'
 import AnimatedNumber from './AnimatedNumber.vue'
 import { useCopyText } from '../../composables/useCopyText'
-import { docTagClass, formatFindingForTag, formatIsoDay, shortenFindingMessage } from '../../lib/sicepuFormat'
+import { docTagClass, formatFindingForTag, formatIsoDay, formatPersonName, shortenFindingMessage } from '../../lib/sicepuFormat'
 
 const props = defineProps({
     audit: { type: Object, default: null },
@@ -20,8 +20,23 @@ const auditCategoryFilter = ref('all')
 const auditSeverityFilter = ref('all')
 const auditActionFilter = ref('all')
 const auditSearch = ref('')
+const mobileAuditFiltersOpen = ref(false)
 const expandedDoneCases = ref(new Set())
+const bhtScrolled = ref(false)
+const auditScrolled = ref(false)
 const { copiedKey, copyText } = useCopyText()
+
+const auditSecondaryFilterCount = computed(() =>
+    (auditSeverityFilter.value !== 'all' ? 1 : 0)
+)
+
+function onBhtScroll(e) {
+    bhtScrolled.value = (e.target?.scrollTop || 0) > 4
+}
+
+function onAuditScroll(e) {
+    auditScrolled.value = (e.target?.scrollTop || 0) > 4
+}
 
 const auditCategoryMap = computed(() =>
     Object.fromEntries((props.auditCategories || []).map(c => [c.id, c]))
@@ -96,42 +111,88 @@ function toggleCaseDone(key) {
     expandedDoneCases.value = next
 }
 
+const hasActiveAuditFilters = computed(() =>
+    auditCategoryFilter.value !== 'all' ||
+    auditSeverityFilter.value !== 'all' ||
+    auditActionFilter.value !== 'all' ||
+    auditSearch.value.trim() !== ''
+)
+
+function resetAuditFilters() {
+    auditCategoryFilter.value = 'all'
+    auditSeverityFilter.value = 'all'
+    auditActionFilter.value = 'all'
+    auditSearch.value = ''
+}
+
 const auditTableAnimKey = computed(
     () => `${auditCategoryFilter.value}-${auditActionFilter.value}-${auditSeverityFilter.value}`
 )
 
 /**
- * Gabungkan temuan identik pada 1 perkara (mis. pelanggaran sifat sidang di >1 jadwal)
- * menjadi 1 baris ringkas dengan badge ×N sidang dan daftar tanggal/dueLabel di pill/tooltip.
+ * Gabungkan temuan per aturan pada 1 perkara (sama seperti tabel Status & Temuan EIS harian)
+ * agar badge aturan tidak bertumpuk ganda; rincian asli tetap tersimpan di tooltip.
  */
 function groupCaseFindings(findings = []) {
     const groups = []
     const byKey = new Map()
     for (const f of findings) {
-        const displayText = formatFindingForTag(f.detail, f.ruleLabel)
-        const groupKey = `${f.ruleId || f.ruleLabel}||${displayText}||${f.severity}||${f.actionable !== false ? 'act' : 'retro'}`
+        const ruleLabel = f.ruleLabel || f.ruleId || 'Temuan'
+        const displayText = formatFindingForTag(f.detail, ruleLabel)
+        const groupKey = String(ruleLabel).toLowerCase()
         const existing = byKey.get(groupKey)
         if (!existing) {
             const item = {
-                ...f,
-                displayText,
-                repeatCount: 1,
+                id: f.id || groupKey,
+                ruleId: f.ruleId,
+                ruleLabel,
+                severity: f.severity === 'warning' ? 'warning' : 'critical',
+                docExt: f.docExt || null,
+                docName: f.docName || null,
+                details: displayText ? [displayText] : [],
+                detailCounts: new Map(displayText ? [[displayText, 1]] : []),
                 dueLabels: f.dueLabel ? [f.dueLabel] : [],
+                hasRetro: f.actionable === false,
                 allDetails: f.detail ? [f.detail] : []
             }
             byKey.set(groupKey, item)
             groups.push(item)
         } else {
-            existing.repeatCount += 1
+            if (f.severity !== 'warning') existing.severity = 'critical'
+            if (!existing.docExt && f.docExt) {
+                existing.docExt = f.docExt
+                existing.docName = f.docName || null
+            }
+            if (displayText) {
+                if (!existing.details.includes(displayText)) existing.details.push(displayText)
+                existing.detailCounts.set(displayText, (existing.detailCounts.get(displayText) || 0) + 1)
+            }
             if (f.dueLabel && !existing.dueLabels.includes(f.dueLabel)) {
                 existing.dueLabels.push(f.dueLabel)
             }
+            if (f.actionable === false) existing.hasRetro = true
             if (f.detail && !existing.allDetails.includes(f.detail)) {
                 existing.allDetails.push(f.detail)
             }
         }
     }
-    return groups
+    return groups.map(g => {
+        let summaryText = g.details.join(' · ')
+        if (g.details.length === 2 && g.details[0] === 'Amar belum diinput' && g.details[1] === 'E-Doc belum diunggah') {
+            summaryText = 'Amar & E-Doc belum diunggah'
+        } else if (g.details.length === 2 && g.details[0] === 'Tanggal belum diinput' && g.details[1] === 'E-Doc belum diunggah') {
+            summaryText = 'Tanggal & E-Doc belum diunggah'
+        }
+        let maxRepeat = 1
+        for (const count of g.detailCounts.values()) {
+            if (count > maxRepeat) maxRepeat = count
+        }
+        return {
+            ...g,
+            summaryText,
+            repeatCount: maxRepeat
+        }
+    })
 }
 </script>
 
@@ -163,6 +224,39 @@ function groupCaseFindings(findings = []) {
                     <strong><AnimatedNumber :value="auditSummary.byCategory?.[cat.id]?.cases || 0" /></strong>
                     <span>perkara ({{ auditSummary.byCategory?.[cat.id]?.findings || 0 }})</span>
                 </div>
+            </button>
+        </div>
+
+        <!-- Priority Detention Strip -->
+        <div v-if="audit?.detentionReminders?.length" class="sc-bht-strip is-danger-strip">
+            <div class="sc-bht-strip-main">
+                <span class="sc-badge is-danger">Penahanan Kritis ({{ audit.detentionReminders.length }})</span>
+                <span
+                    v-for="det in audit.detentionReminders"
+                    :key="`det-strip-${det.perkara_id ?? det.nomor_perkara}`"
+                    class="sc-bht-pill is-danger-pill"
+                    :title="det.detail"
+                >
+                    <button
+                        v-if="det.local_case_id"
+                        type="button"
+                        class="sc-link-btn"
+                        @click="emit('open-case', det.local_case_id)"
+                    >
+                        {{ det.nomor_perkara }}
+                    </button>
+                    <strong v-else>{{ det.nomor_perkara }}</strong>
+                    <span>· {{ det.dueLabel }}</span>
+                </span>
+            </div>
+            <button
+                type="button"
+                class="sc-btn sc-btn-sm sc-btn-ghost"
+                :disabled="loading"
+                @click="emit('open-preview', 'bht_morning')"
+            >
+                <Icon name="bell" :size="13" />
+                <span>Pratinjau WA</span>
             </button>
         </div>
 
@@ -222,14 +316,24 @@ function groupCaseFindings(findings = []) {
                 </button>
             </div>
 
-            <div class="sc-table-wrap">
+            <div
+                class="sc-table-wrap"
+                :class="{ 'is-scrolled': bhtScrolled }"
+                @scroll.passive="onBhtScroll"
+            >
                 <table class="sc-table">
+                    <colgroup>
+                        <col class="sc-bht-col-case" />
+                        <col class="sc-bht-col-status" />
+                        <col class="sc-bht-col-tasks" />
+                        <col class="sc-bht-col-staff" />
+                    </colgroup>
                     <thead>
                         <tr>
                             <th>Perkara</th>
-                            <th>Status BHT</th>
+                            <th>Status <abbr title="Berkekuatan Hukum Tetap">BHT</abbr></th>
                             <th>Kewajiban Upload / Arsip</th>
-                            <th>PP Terkait</th>
+                            <th>Petugas</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -240,7 +344,7 @@ function groupCaseFindings(findings = []) {
                             :class="item.stage === 'bht_overdue' ? 'is-rail-danger' : 'is-rail-warn'"
                             :style="{ '--row-idx': Math.min(rowIdx, 7) }"
                         >
-                            <td>
+                            <td data-label="Perkara">
                                 <div class="sc-case-head">
                                     <button
                                         v-if="item.local_case_id"
@@ -265,7 +369,7 @@ function groupCaseFindings(findings = []) {
                                 </div>
                                 <div class="sc-meta-line">Putus {{ item.tanggal_putusan }}</div>
                             </td>
-                            <td>
+                            <td data-label="Status BHT">
                                 <span class="sc-badge" :class="item.stage === 'bht_overdue' ? 'is-danger' : 'is-warn-badge'">
                                     {{
                                         item.stage === 'bht_due_today'
@@ -277,16 +381,29 @@ function groupCaseFindings(findings = []) {
                                 </span>
                                 <div class="sc-meta-line">{{ item.ruleLabel }} · Batas {{ item.bhtDueDate }}</div>
                             </td>
-                            <td>
-                                <div class="sc-findings-list">
-                                    <div v-for="(task, idx) in item.tasks" :key="idx" class="sc-finding-item">
-                                        <span>• {{ task }}</span>
+                            <td data-label="Kewajiban Upload / Arsip">
+                                <div class="sc-staff-col">
+                                    <div v-for="(task, idx) in item.tasks" :key="idx" class="sc-meta-line">
+                                        • {{ task }}
                                     </div>
                                 </div>
                             </td>
-                            <td>
-                                <div v-for="p in item.staffSummary?.panitera || []" :key="`bht-pp-${p.name}`" class="sc-meta-line">
-                                    {{ p.name }}
+                            <td data-label="Petugas">
+                                <div class="sc-staff-col">
+                                    <div v-for="p in item.staffSummary?.panitera || []" :key="`bht-pp-${p.name}`" class="sc-staff-row">
+                                        <span class="sc-role-pill is-pp" title="Panitera Pengganti">PP</span>
+                                        <span class="sc-staff-name" :title="formatPersonName(p.name)">{{ formatPersonName(p.name) }}</span>
+                                    </div>
+                                    <div v-for="j in item.staffSummary?.jurusita || []" :key="`bht-js-${j.name}`" class="sc-staff-row">
+                                        <span class="sc-role-pill is-js" title="Jurusita">JS</span>
+                                        <span class="sc-staff-name" :title="formatPersonName(j.name)">{{ formatPersonName(j.name) }}</span>
+                                    </div>
+                                    <div
+                                        v-if="!(item.staffSummary?.panitera?.length) && !(item.staffSummary?.jurusita?.length)"
+                                        class="sc-meta-line"
+                                    >
+                                        Belum ada PP/JS aktif
+                                    </div>
                                 </div>
                             </td>
                         </tr>
@@ -295,7 +412,7 @@ function groupCaseFindings(findings = []) {
             </div>
 
             <div v-if="audit?.bhtUpcoming?.length" class="sc-bht-upcoming">
-                <span class="sc-done-title">Belum Waktunya BHT ({{ audit.bhtUpcoming.length }} perkara):</span>
+                <span class="sc-done-title">Belum Waktunya <abbr title="Berkekuatan Hukum Tetap">BHT</abbr> ({{ audit.bhtUpcoming.length }} perkara):</span>
                 <div class="sc-done-list">
                     <span
                         v-for="up in audit.bhtUpcoming"
@@ -320,9 +437,142 @@ function groupCaseFindings(findings = []) {
             </div>
         </section>
 
+        <!-- Minutasi H-2 / H-1 / Lewat Strip -->
+        <div v-if="audit?.minutasiReminders?.length" class="sc-bht-strip">
+            <div class="sc-bht-strip-main">
+                <span class="sc-badge is-warn">Minutasi Tenggat ({{ audit.minutasiReminders.length }})</span>
+                <span
+                    v-for="min in audit.minutasiReminders"
+                    :key="`min-strip-${min.perkara_id ?? min.nomor_perkara}`"
+                    class="sc-bht-pill"
+                    :title="min.detail"
+                >
+                    <button
+                        v-if="min.local_case_id"
+                        type="button"
+                        class="sc-link-btn"
+                        @click="emit('open-case', min.local_case_id)"
+                    >
+                        {{ min.nomor_perkara }}
+                    </button>
+                    <strong v-else>{{ min.nomor_perkara }}</strong>
+                    <span>· {{ min.dueLabel }}</span>
+                </span>
+            </div>
+        </div>
+
+        <!-- Inzage Banding Card (7 Workdays SLA) -->
+        <section v-if="audit?.inzageReminders?.length" class="sc-card">
+            <div class="sc-rule-group-head">
+                <div>
+                    <h3 class="sc-card-title">Pengingat Inzage Banding (Batas 7 Hari Kerja · 08:00, 15:00 &amp; 16:00 WIB)</h3>
+                    <div class="sc-meta-line">
+                        Perkara permohonan banding yang tanggal pemberitahuan inzage di SIPP masih kosong.
+                    </div>
+                </div>
+                <button
+                    type="button"
+                    class="sc-btn sc-btn-sm sc-btn-ghost"
+                    :disabled="loading"
+                    @click="emit('open-preview', 'bht_morning')"
+                >
+                    <Icon name="bell" :size="13" />
+                    <span>Pratinjau WA Inzage</span>
+                </button>
+            </div>
+
+            <div class="sc-table-wrap">
+                <table class="sc-table">
+                    <colgroup>
+                        <col class="sc-bht-col-case" />
+                        <col class="sc-bht-col-status" />
+                        <col class="sc-bht-col-tasks" />
+                        <col class="sc-bht-col-staff" />
+                    </colgroup>
+                    <thead>
+                        <tr>
+                            <th>Perkara &amp; Banding</th>
+                            <th>Status Inzage</th>
+                            <th>Tindak Lanjut</th>
+                            <th>Petugas</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr
+                            v-for="(item, rowIdx) in audit.inzageReminders"
+                            :key="`inzage-${item.perkara_id ?? item.nomor_perkara}`"
+                            class="sc-p3-row"
+                            :class="item.severity === 'critical' ? 'is-rail-danger' : 'is-rail-warn'"
+                            :style="{ '--row-idx': Math.min(rowIdx, 7) }"
+                        >
+                            <td data-label="Perkara">
+                                <div class="sc-case-head">
+                                    <button
+                                        v-if="item.local_case_id"
+                                        type="button"
+                                        class="sc-link-btn"
+                                        @click="emit('open-case', item.local_case_id)"
+                                    >
+                                        {{ item.nomor_perkara }}
+                                    </button>
+                                    <span v-else class="sc-mono">{{ item.nomor_perkara }}</span>
+                                    <button
+                                        v-if="item.nomor_perkara"
+                                        type="button"
+                                        class="sc-copy-btn"
+                                        :class="{ 'is-copied': copiedKey === `inz-${item.perkara_id ?? item.nomor_perkara}` }"
+                                        :title="`Salin ${item.nomor_perkara}`"
+                                        :aria-label="`Salin nomor perkara ${item.nomor_perkara}`"
+                                        @click.stop="copyText(item.nomor_perkara, `inz-${item.perkara_id ?? item.nomor_perkara}`)"
+                                    >
+                                        <Icon :name="copiedKey === `inz-${item.perkara_id ?? item.nomor_perkara}` ? 'check' : 'copy'" :size="12" />
+                                    </button>
+                                </div>
+                                <div class="sc-meta-line">Banding {{ formatIsoDay(item.permohonan_banding) }}</div>
+                            </td>
+                            <td data-label="Status Inzage">
+                                <span class="sc-badge" :class="item.severity === 'critical' ? 'is-danger' : 'is-warn-badge'">
+                                    {{
+                                        item.stage === 'inzage_overdue'
+                                            ? `Lewat Inzage (${item.workdaysElapsed}/7hk)`
+                                            : `Hari ke-${item.workdaysElapsed}/7 hk`
+                                    }}
+                                </span>
+                            </td>
+                            <td data-label="Tindak Lanjut">
+                                <div class="sc-staff-col">
+                                    <div v-for="(task, idx) in item.tasks" :key="idx" class="sc-meta-line">
+                                        • {{ task }}
+                                    </div>
+                                </div>
+                            </td>
+                            <td data-label="Petugas">
+                                <div class="sc-staff-col">
+                                    <div v-for="p in item.staffSummary?.panitera || []" :key="`inz-pp-${p.name}`" class="sc-staff-row">
+                                        <span class="sc-role-pill is-pp" title="Panitera Pengganti">PP</span>
+                                        <span class="sc-staff-name" :title="formatPersonName(p.name)">{{ formatPersonName(p.name) }}</span>
+                                    </div>
+                                    <div v-for="j in item.staffSummary?.jurusita || []" :key="`inz-js-${j.name}`" class="sc-staff-row">
+                                        <span class="sc-role-pill is-js" title="Jurusita">JS</span>
+                                        <span class="sc-staff-name" :title="formatPersonName(j.name)">{{ formatPersonName(j.name) }}</span>
+                                    </div>
+                                    <div
+                                        v-if="!(item.staffSummary?.panitera?.length) && !(item.staffSummary?.jurusita?.length)"
+                                        class="sc-meta-line"
+                                    >
+                                        Belum ada PP/JS aktif
+                                    </div>
+                                </div>
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
         <!-- Audit Toolbar: View toggle, Quick Type Pills, Filters -->
-        <div class="sc-toolbar">
-            <div class="sc-date-pills">
+        <div class="sc-toolbar sc-audit-toolbar" :class="{ 'is-mobile-filters-collapsed': !mobileAuditFiltersOpen }">
+            <div class="sc-date-pills sc-audit-pills">
                 <div class="sc-seg-group" role="group" aria-label="Mode tampilan temuan">
                     <button
                         type="button"
@@ -330,7 +580,7 @@ function groupCaseFindings(findings = []) {
                         :class="{ 'is-active': auditViewMode === 'byCase' }"
                         @click="auditViewMode = 'byCase'"
                     >
-                        Per Perkara ({{ filteredAuditCases.length }})
+                        Perkara ({{ filteredAuditCases.length }})
                     </button>
                     <button
                         type="button"
@@ -338,7 +588,7 @@ function groupCaseFindings(findings = []) {
                         :class="{ 'is-active': auditViewMode === 'byRule' }"
                         @click="auditViewMode = 'byRule'"
                     >
-                        Per Indikator ({{ filteredAuditRules.length }})
+                        Indikator ({{ filteredAuditRules.length }})
                     </button>
                 </div>
 
@@ -356,7 +606,7 @@ function groupCaseFindings(findings = []) {
                     :class="{ 'is-active': auditActionFilter === 'actionable' }"
                     @click="auditActionFilter = 'actionable'"
                 >
-                    Perlu Tindakan ({{ auditSummary.actionableFindings ?? 0 }})
+                    Tindakan ({{ auditSummary.actionableFindings ?? 0 }})
                 </button>
                 <button
                     type="button"
@@ -364,29 +614,57 @@ function groupCaseFindings(findings = []) {
                     :class="{ 'is-active': auditActionFilter === 'retrospective' }"
                     @click="auditActionFilter = 'retrospective'"
                 >
-                    1×24 Jam ({{ auditSummary.retrospectiveFindings ?? 0 }})
+                    1×24j ({{ auditSummary.retrospectiveFindings ?? 0 }})
                 </button>
                 <button
-                    v-if="auditCategoryFilter !== 'all'"
+                    v-if="hasActiveAuditFilters"
                     type="button"
                     class="sc-btn sc-btn-sm sc-btn-ghost"
-                    @click="auditCategoryFilter = 'all'"
+                    @click="resetAuditFilters"
                 >
-                    Reset Kategori
+                    Reset
                 </button>
             </div>
             <div class="sc-filters">
-                <select v-model="auditSeverityFilter" class="sc-input" aria-label="Filter urgensi">
-                    <option value="all">Semua Urgensi</option>
-                    <option value="critical">Kritis</option>
-                    <option value="warning">Peringatan</option>
-                </select>
-                <input
-                    v-model="auditSearch"
-                    type="search"
-                    class="sc-input sc-search"
-                    placeholder="Cari nomor perkara atau PP…"
-                />
+                <div class="sc-search-filter-row">
+                    <div class="sc-search-wrap">
+                        <input
+                            v-model="auditSearch"
+                            type="search"
+                            class="sc-input sc-search"
+                            placeholder="Cari perkara / PP…"
+                            @keydown.escape="auditSearch = ''"
+                        />
+                        <button
+                            v-if="auditSearch"
+                            type="button"
+                            class="sc-search-clear"
+                            aria-label="Hapus pencarian"
+                            title="Hapus pencarian"
+                            @click="auditSearch = ''"
+                        >×</button>
+                    </div>
+                    <button
+                        type="button"
+                        class="sc-mobile-filter-btn"
+                        :class="{ 'is-open': mobileAuditFiltersOpen || auditSecondaryFilterCount > 0 }"
+                        :aria-expanded="mobileAuditFiltersOpen"
+                        @click="mobileAuditFiltersOpen = !mobileAuditFiltersOpen"
+                    >
+                        <Icon name="filter" :size="14" />
+                        <span>Filter</span>
+                        <span v-if="auditSecondaryFilterCount > 0" class="sc-mobile-filter-badge">{{ auditSecondaryFilterCount }}</span>
+                    </button>
+                </div>
+                <div class="sc-filter-collapse">
+                    <div class="sc-filter-collapse-inner">
+                        <select v-model="auditSeverityFilter" class="sc-input sc-filter-select" aria-label="Filter urgensi">
+                            <option value="all">Semua Urgensi</option>
+                            <option value="critical">Kritis</option>
+                            <option value="warning">Peringatan</option>
+                        </select>
+                    </div>
+                </div>
             </div>
         </div>
 
@@ -409,15 +687,31 @@ function groupCaseFindings(findings = []) {
 
         <div v-else-if="auditViewMode === 'byCase' && filteredAuditCases.length === 0" key="empty-case" class="sc-empty">
             <p>Tidak ada temuan EIS yang cocok dengan filter saat ini.</p>
+            <div v-if="hasActiveAuditFilters" class="sc-empty-actions">
+                <button type="button" class="sc-btn sc-btn-ghost" @click="resetAuditFilters">
+                    Reset filter
+                </button>
+            </div>
         </div>
 
-        <div v-else-if="auditViewMode === 'byCase'" key="byCase" class="sc-table-wrap">
+        <div
+            v-else-if="auditViewMode === 'byCase'"
+            key="byCase"
+            class="sc-table-wrap sc-audit-table"
+            :class="{ 'is-scrolled': auditScrolled }"
+            @scroll.passive="onAuditScroll"
+        >
             <table class="sc-table">
+                <colgroup>
+                    <col class="sc-audit-col-case" />
+                    <col class="sc-audit-col-findings" />
+                    <col class="sc-audit-col-staff" />
+                </colgroup>
                 <thead>
                     <tr>
                         <th>Perkara &amp; Dokumen</th>
                         <th>Temuan EIS</th>
-                        <th>Petugas (@Tag WA)</th>
+                        <th>Petugas</th>
                     </tr>
                 </thead>
                 <tbody :key="auditTableAnimKey">
@@ -428,7 +722,7 @@ function groupCaseFindings(findings = []) {
                         :class="entry.highestSeverity === 'critical' ? 'is-rail-danger' : 'is-rail-warn'"
                         :style="{ '--row-idx': Math.min(rowIdx, 7) }"
                     >
-                        <td>
+                        <td data-label="Perkara & Dokumen">
                             <div class="sc-case-head">
                                 <button
                                     v-if="entry.local_case_id"
@@ -456,17 +750,10 @@ function groupCaseFindings(findings = []) {
                                     v-if="entry.highestSeverity === 'critical'"
                                     class="sc-p3-stamp is-critical is-sm"
                                 >
-                                    KRITIS
+                                    KRITIS · {{ entry.findings.length }} POIN
                                 </span>
                                 <span v-else class="sc-badge is-warn-badge">
-                                    PERINGATAN
-                                </span>
-                                <span class="sc-meta-line">
-                                    · {{
-                                        groupCaseFindings(entry.findings).length < entry.findings.length
-                                            ? `${groupCaseFindings(entry.findings).length} jenis (${entry.findings.length} poin)`
-                                            : `${entry.findings.length} poin`
-                                    }}
+                                    PERINGATAN · {{ entry.findings.length }} poin
                                 </span>
                             </div>
                             <div v-if="entry.docs?.length" class="sc-doc-bar sc-mt">
@@ -481,7 +768,7 @@ function groupCaseFindings(findings = []) {
                                 </span>
                             </div>
                         </td>
-                        <td>
+                        <td data-label="Temuan EIS">
                             <div class="sc-findings-list">
                                 <div
                                     v-for="f in groupCaseFindings(entry.findings)"
@@ -492,18 +779,20 @@ function groupCaseFindings(findings = []) {
                                     <span class="sc-rule-tag" :class="f.severity === 'warning' ? 'is-warn' : ''">
                                         {{ f.ruleLabel }}
                                     </span>
-                                    <span
-                                        v-if="f.docExt"
-                                        class="sc-doc-tag"
-                                        :class="docTagClass(f.docExt)"
-                                        :title="f.docName ? `${f.docExt.toUpperCase()} · ${f.docName}` : f.docExt.toUpperCase()"
-                                    >
-                                        {{ f.docExt.toUpperCase() }}
-                                    </span>
-                                    <span>{{ f.displayText }}</span>
-                                    <span v-if="f.repeatCount > 1" class="sc-repeat-pill">×{{ f.repeatCount }} sidang</span>
-                                    <span v-if="f.actionable === false" class="sc-retro-pill">1×24 Jam</span>
-                                    <span v-for="due in f.dueLabels" :key="due" class="sc-due-pill">{{ due }}</span>
+                                    <div class="sc-finding-body">
+                                        <span
+                                            v-if="f.docExt"
+                                            class="sc-doc-tag"
+                                            :class="docTagClass(f.docExt)"
+                                            :title="f.docName ? `${f.docExt.toUpperCase()} · ${f.docName}` : f.docExt.toUpperCase()"
+                                        >
+                                            {{ f.docExt.toUpperCase() }}
+                                        </span>
+                                        <span>{{ f.summaryText }}</span>
+                                        <span v-if="f.repeatCount > 1" class="sc-repeat-pill">×{{ f.repeatCount }} sidang</span>
+                                        <span v-if="f.hasRetro" class="sc-retro-pill">1×24 Jam</span>
+                                        <span v-for="due in f.dueLabels" :key="due" class="sc-due-pill">{{ due }}</span>
+                                    </div>
                                 </div>
                             </div>
 
@@ -526,35 +815,15 @@ function groupCaseFindings(findings = []) {
                                 </div>
                             </Transition>
                         </td>
-                        <td>
+                        <td data-label="Petugas">
                             <div class="sc-staff-col">
                                 <div v-for="p in entry.staffSummary?.panitera || []" :key="`pp-${p.name}`" class="sc-staff-row">
-                                    <span class="sc-role-pill is-pp">PP</span>
-                                    <span class="sc-staff-name">{{ p.name }}</span>
-                                    <span v-if="p.tagReady" class="sc-tag-state is-ok">@{{ p.phone }}</span>
-                                    <button
-                                        v-else
-                                        type="button"
-                                        class="sc-tag-state is-missing-btn"
-                                        :title="`Isi nomor WA ${p.name} di Pengaturan WA`"
-                                        @click.stop="emit('edit-contact', p.name)"
-                                    >
-                                        + Isi WA
-                                    </button>
+                                    <span class="sc-role-pill is-pp" title="Panitera Pengganti">PP</span>
+                                    <span class="sc-staff-name" :title="formatPersonName(p.name)">{{ formatPersonName(p.name) }}</span>
                                 </div>
                                 <div v-for="j in entry.staffSummary?.jurusita || []" :key="`js-${j.name}`" class="sc-staff-row">
-                                    <span class="sc-role-pill is-js">JS</span>
-                                    <span class="sc-staff-name">{{ j.name }}</span>
-                                    <span v-if="j.tagReady" class="sc-tag-state is-ok">@{{ j.phone }}</span>
-                                    <button
-                                        v-else
-                                        type="button"
-                                        class="sc-tag-state is-missing-btn"
-                                        :title="`Isi nomor WA ${j.name} di Pengaturan WA`"
-                                        @click.stop="emit('edit-contact', j.name)"
-                                    >
-                                        + Isi WA
-                                    </button>
+                                    <span class="sc-role-pill is-js" title="Jurusita">JS</span>
+                                    <span class="sc-staff-name" :title="formatPersonName(j.name)">{{ formatPersonName(j.name) }}</span>
                                 </div>
                                 <div
                                     v-if="!(entry.staffSummary?.panitera?.length) && !(entry.staffSummary?.jurusita?.length)"
@@ -571,6 +840,11 @@ function groupCaseFindings(findings = []) {
 
         <div v-else-if="filteredAuditRules.length === 0" key="empty-rule" class="sc-empty">
             <p>Tidak ada indikator EIS yang bermasalah untuk filter saat ini.</p>
+            <div v-if="hasActiveAuditFilters" class="sc-empty-actions">
+                <button type="button" class="sc-btn sc-btn-ghost" @click="resetAuditFilters">
+                    Reset filter
+                </button>
+            </div>
         </div>
 
         <div v-else key="byRule" class="sc-rule-groups">
@@ -584,19 +858,29 @@ function groupCaseFindings(findings = []) {
                         {{ group.count }} temuan ({{ group.criticalCount }} kritis)
                     </span>
                 </div>
-                <div class="sc-table-wrap">
+                <div
+                class="sc-table-wrap"
+                :class="{ 'is-scrolled': bhtScrolled }"
+                @scroll.passive="onBhtScroll"
+            >
                     <table class="sc-table">
+                        <colgroup>
+                            <col class="sc-rule-col-case" />
+                            <col class="sc-rule-col-detail" />
+                            <col class="sc-rule-col-due" />
+                            <col class="sc-rule-col-staff" />
+                        </colgroup>
                         <thead>
                             <tr>
                                 <th>Perkara</th>
                                 <th>Rincian Temuan</th>
                                 <th>Batas / Status</th>
-                                <th>PP / Petugas</th>
+                                <th>Petugas</th>
                             </tr>
                         </thead>
                         <tbody>
                             <tr v-for="item in group.items" :key="item.id">
-                                <td>
+                                <td data-label="Perkara">
                                     <div class="sc-case-head">
                                         <button
                                             v-if="item.local_case_id"
@@ -620,7 +904,7 @@ function groupCaseFindings(findings = []) {
                                         </button>
                                     </div>
                                 </td>
-                                <td :title="item.detail">
+                                <td data-label="Rincian Temuan" :title="item.detail">
                                     <span
                                         v-if="item.docExt"
                                         class="sc-doc-tag sc-mr-tag"
@@ -632,15 +916,28 @@ function groupCaseFindings(findings = []) {
                                     <span>{{ shortenFindingMessage(item.detail) }}</span>
                                     <span v-if="item.actionable === false" class="sc-retro-pill sc-mr-tag">1×24 Jam</span>
                                 </td>
-                                <td>
+                                <td data-label="Batas / Status">
                                     <span class="sc-badge" :class="item.severity === 'critical' ? 'is-danger' : 'is-warn-badge'">
                                         {{ item.dueLabel || (item.severity === 'critical' ? 'Kritis' : 'Peringatan') }}
                                     </span>
                                 </td>
-                                <td>
-                                    <span v-for="p in item.staffSummary?.panitera || []" :key="p.name" class="sc-meta-line">
-                                        {{ p.name }}
-                                    </span>
+                                <td data-label="Petugas">
+                                    <div class="sc-staff-col">
+                                        <div v-for="p in item.staffSummary?.panitera || []" :key="`rule-pp-${p.name}`" class="sc-staff-row">
+                                            <span class="sc-role-pill is-pp" title="Panitera Pengganti">PP</span>
+                                            <span class="sc-staff-name" :title="formatPersonName(p.name)">{{ formatPersonName(p.name) }}</span>
+                                        </div>
+                                        <div v-for="j in item.staffSummary?.jurusita || []" :key="`rule-js-${j.name}`" class="sc-staff-row">
+                                            <span class="sc-role-pill is-js" title="Jurusita">JS</span>
+                                            <span class="sc-staff-name" :title="formatPersonName(j.name)">{{ formatPersonName(j.name) }}</span>
+                                        </div>
+                                        <div
+                                            v-if="!(item.staffSummary?.panitera?.length) && !(item.staffSummary?.jurusita?.length)"
+                                            class="sc-meta-line"
+                                        >
+                                            Belum ada PP/JS aktif
+                                        </div>
+                                    </div>
                                 </td>
                             </tr>
                         </tbody>

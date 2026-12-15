@@ -1,0 +1,157 @@
+<script setup>
+import { computed } from 'vue'
+import { useRoute } from 'vue-router'
+import Icon from '../Icon.vue'
+
+const emit = defineEmits(['open-menu'])
+
+const route = useRoute()
+
+const NAV_ITEMS = [
+    { id: 'data', label: 'Data', icon: 'chartBar', to: '/data' },
+    { id: 'eis', label: 'EIS', icon: 'fileCheck', to: '/monitoring-eis' },
+    { id: 'sicepu', label: 'Si Cepu', icon: 'bell', to: '/si-cepu' },
+    { id: 'sinkron', label: 'Sinkron', icon: 'clock', to: '/monitor-sinkron' }
+]
+
+const currentPath = computed(() => route.path || '/data')
+
+function isActive(to) {
+    return currentPath.value === to || currentPath.value.startsWith(`${to}/`)
+}
+
+const activeIndex = computed(() => NAV_ITEMS.findIndex(item => isActive(item.to)))
+</script>
+
+<template>
+    <nav class="ns-mobile-bnav" aria-label="Navigasi cepat seluler">
+        <div
+            v-if="activeIndex >= 0"
+            class="ns-bnav-indicator"
+            :style="{ '--active-idx': activeIndex }"
+            aria-hidden="true"
+        >
+            <span />
+        </div>
+        <router-link
+            v-for="item in NAV_ITEMS"
+            :key="item.id"
+            :to="item.to"
+            class="ns-mobile-bnav-item"
+            :class="{ 'is-active': isActive(item.to) }"
+        >
+            <Icon :name="item.icon" :size="18" />
+            <span class="ns-mobile-bnav-label">{{ item.label }}</span>
+        </router-link>
+
+        <button
+            type="button"
+            class="ns-mobile-bnav-item ns-mobile-bnav-btn"
+            aria-label="Buka menu lengkap"
+            @click="emit('open-menu')"
+        >
+            <Icon name="menu" :size="18" />
+            <span class="ns-mobile-bnav-label">Menu</span>
+        </button>
+    </nav>
+</template>
+
+<style scoped>
+.ns-mobile-bnav {
+    display: none;
+}
+
+@media (max-width: 768px) {
+    .ns-mobile-bnav {
+        position: fixed;
+        inset: auto 0 0 0;
+        z-index: 95;
+        display: grid;
+        grid-template-columns: repeat(5, minmax(0, 1fr));
+        align-items: center;
+        gap: 2px;
+        padding: 6px calc(8px + env(safe-area-inset-right, 0px)) calc(6px + env(safe-area-inset-bottom, 0px)) calc(8px + env(safe-area-inset-left, 0px));
+        background: rgba(12, 27, 51, 0.96);
+        border-top: 1px solid rgba(255, 255, 255, 0.14);
+        box-shadow: 0 -8px 24px rgba(5, 11, 24, 0.34);
+        backdrop-filter: blur(14px);
+        -webkit-backdrop-filter: blur(14px);
+    }
+
+    .ns-mobile-bnav-item {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 3px;
+        min-height: 44px;
+        padding: 4px 2px;
+        border: none;
+        border-radius: 10px;
+        background: transparent;
+        color: rgba(214, 228, 248, 0.72);
+        text-decoration: none;
+        font-family: inherit;
+        font-size: 10.5px;
+        font-weight: 600;
+        letter-spacing: 0.01em;
+        cursor: pointer;
+        transition: color 160ms ease, background-color 160ms ease, transform 140ms ease;
+    }
+
+    .ns-mobile-bnav-item:active {
+        transform: scale(0.94);
+    }
+
+    .ns-mobile-bnav-item.is-active {
+        color: #ffffff;
+        background: rgba(255, 255, 255, 0.11);
+    }
+
+    .ns-bnav-indicator {
+        position: absolute;
+        top: 2px;
+        left: calc(8px + env(safe-area-inset-left, 0px));
+        width: calc((100% - 16px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)) / 5);
+        display: flex;
+        justify-content: center;
+        pointer-events: none;
+        transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+        transform: translateX(calc(var(--active-idx, 0) * 100%));
+        z-index: 2;
+    }
+
+    .ns-bnav-indicator > span {
+        width: 26px;
+        height: 2.5px;
+        border-radius: 99px;
+        background: var(--p3-cyan, #38bdf8);
+        box-shadow: 0 0 8px rgba(56, 189, 248, 0.8);
+    }
+
+    :global(html.ns-reduced-motion) .ns-bnav-indicator {
+        transition: none;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        .ns-bnav-indicator {
+            transition: none;
+        }
+    }
+
+    .ns-mobile-bnav-label {
+        line-height: 1.1;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        max-width: 100%;
+    }
+}
+
+@media (orientation: landscape) and (max-height: 500px) {
+    .ns-mobile-bnav {
+        display: none !important;
+    }
+}
+</style>

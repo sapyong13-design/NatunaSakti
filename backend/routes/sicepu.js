@@ -143,12 +143,24 @@ function createSiCepuRouter(sicepuService, whatsappService, runFullSync = null) 
         }
     });
 
-    router.post('/preview', (req, res) => {
+    router.get('/wa/group-members', requireAdminPin, async (req, res) => {
         try {
-            const preview = sicepuService.previewAlert({
+            const groupJid = req.query.groupJid || null;
+            const result = await sicepuService.matchGroupParticipants(groupJid);
+            res.json(result);
+        } catch (error) {
+            const status = /belum terhubung/i.test(error.message) ? 409 : /belum dipilih/i.test(error.message) ? 400 : 500;
+            res.status(status).json({ error: error.message });
+        }
+    });
+
+    router.post('/preview', async (req, res) => {
+        try {
+            const preview = await sicepuService.previewAlertWithMedia({
                 targetDate: req.body?.targetDate || null,
                 slotId: req.body?.slotId || null,
-                scope: req.body?.scope || null
+                scope: req.body?.scope || null,
+                format: req.body?.format || null
             });
             res.json(preview);
         } catch (error) {
@@ -163,6 +175,7 @@ function createSiCepuRouter(sicepuService, whatsappService, runFullSync = null) 
                 slotId: req.body?.slotId || 'manual',
                 slotLabel: req.body?.slotLabel || 'Pengingat Manual',
                 scope: req.body?.scope || null,
+                format: req.body?.format || null,
                 triggerType: 'manual',
                 testOnly: req.body?.testOnly === true
             });
@@ -170,6 +183,40 @@ function createSiCepuRouter(sicepuService, whatsappService, runFullSync = null) 
         } catch (error) {
             const status = /belum dipilih|belum terhubung/i.test(error.message) ? 400 : 500;
             res.status(status).json({ error: error.message });
+        }
+    });
+
+    router.post('/send-admin-test', requireAdminPin, async (req, res) => {
+        try {
+            const result = await sicepuService.sendAdminTestScreenshot({
+                targetDate: req.body?.targetDate || null,
+                slotId: req.body?.slotId || null,
+                scope: req.body?.scope || null,
+                format: req.body?.format || null,
+                adminPhone: req.body?.adminPhone || null
+            });
+            res.json(result);
+        } catch (error) {
+            const status = /belum diisi|belum terhubung/i.test(error.message) ? 400 : 500;
+            res.status(status).json({ error: error.message });
+        }
+    });
+
+    router.get('/snoozes', (req, res) => {
+        try {
+            const date = req.query.date || null;
+            res.json({ snoozes: sicepuService.listSnoozes(date) });
+        } catch (error) {
+            res.status(500).json({ error: error.message });
+        }
+    });
+
+    router.delete('/snoozes/:id', requireAdminPin, (req, res) => {
+        try {
+            const result = sicepuService.deleteSnooze(req.params.id);
+            res.json(result);
+        } catch (error) {
+            res.status(400).json({ error: error.message });
         }
     });
 

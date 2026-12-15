@@ -21,6 +21,20 @@ function phoneFromJid(jid) {
     return /^\d+$/.test(base) ? base : null;
 }
 
+function normalizePhoneToJid(phoneOrJid) {
+    const raw = String(phoneOrJid || '').trim();
+    if (!raw) return null;
+    if (raw.includes('@')) return raw;
+    let digits = raw.replace(/[^\d]/g, '');
+    if (!digits) return null;
+    if (digits.startsWith('0')) {
+        digits = `62${digits.slice(1)}`;
+    } else if (digits.startsWith('8')) {
+        digits = `62${digits}`;
+    }
+    return `${digits}@s.whatsapp.net`;
+}
+
 class WhatsAppService {
     constructor({ authDir, logger = console } = {}) {
         if (!authDir) throw new Error('authDir wajib diisi untuk WhatsAppService');
@@ -34,14 +48,28 @@ class WhatsAppService {
         this.connectedAt = null;
         this.updatedAt = null;
         this.reconnectTimer = null;
+        this.watchdogTimer = null;
         this.reconnectAttempts = 0;
+        this.hadConnectedBefore = false;
         this.manualClose = false;
         this.connectingPromise = null;
         this.incomingMessageHandler = null;
+        this.connectionEventHandler = null;
     }
 
     setIncomingMessageHandler(handler) {
         this.incomingMessageHandler = typeof handler === 'function' ? handler : null;
+    }
+
+    setConnectionEventHandler(handler) {
+        this.connectionEventHandler = typeof handler === 'function' ? handler : null;
+    }
+
+    _emitConnectionEvent(event) {
+        if (!this.connectionEventHandler) return;
+        Promise.resolve(this.connectionEventHandler(event)).catch(err => {
+            this.logger.error('[SiCepu-WA] Handler event koneksi error:', err.message);
+        });
     }
 
     _touch(status, extra = {}) {
@@ -54,6 +82,28 @@ class WhatsAppService {
         if (this.reconnectTimer) {
             clearTimeout(this.reconnectTimer);
             this.reconnectTimer = null;
+        }
+    }
+
+    _clearWatchdog() {
+        if (this.watchdogTimer) {
+            clearInterval(this.watchdogTimer);
+            this.watchdogTimer = null;
+        }
+    }
+
+    _startWatchdog() {
+        if (this.watchdogTimer) return;
+        this.watchdogTimer = setInterval(() => {
+            if (this.manualClose || this.status === 'qr') return;
+            if (!this.hasStoredSession() || this.isConnected() || this.connectingPromise) return;
+            this.logger.warn('[SiCepu-WA] Watchdog 5 menit mendeteksi WA terputus, mencoba sambung ulang...');
+            this.connect().catch(err => {
+                this.logger.error('[SiCepu-WA] Watchdog reconnect gagal:', err.message);
+            });
+        }, 300000);
+        if (typeof this.watchdogTimer.unref === 'function') {
+            this.watchdogTimer.unref();
         }
     }
 
@@ -162,7 +212,8 @@ class WhatsAppService {
                                 senderJid,
                                 senderAltJid,
                                 text,
-                                messageKey: msg.key
+                                messageKey: msg.key,
+                                rawMessage: msg
                             })
                         ).catch(err => {
                             this.logger.error('[SiCepu-WA] Handler pesan masuk error:', err.message);
@@ -184,7 +235,11 @@ class WhatsAppService {
                     }
 
                     if (connection === 'open') {
+                        const prevAttempts = this.reconnectAttempts;
+                        const isReconnect = this.hadConnectedBefore || prevAttempts > 0;
+                        this.hadConnectedBefore = true;
                         this.reconnectAttempts = 0;
+                        this._startWatchdog();
                         const user = sock.user || state?.creds?.me || {};
                         const jid = user.id || null;
                         this._touch('connected', {
@@ -199,6 +254,10 @@ class WhatsAppService {
                                   }
                                 : null
                         });
+                        this._emitConnectionEvent({
+                            type: isReconnect ? 'reconnected' : 'connected',
+                            attempts: prevAttempts
+                        });
                     } else if (connection === 'close') {
                         this.sock = null;
                         const statusCode =
@@ -209,19 +268,30 @@ class WhatsAppService {
                         const loggedOut = statusCode === DisconnectReason.loggedOut;
 
                         if (this.manualClose || loggedOut) {
+                            this._clearWatchdog();
                             this._touch('disconnected', {
                                 qrDataUrl: null,
                                 me: loggedOut ? null : this.me,
                                 lastError: loggedOut ? 'Sesi WhatsApp logout. Silakan scan QR ulang.' : null
                             });
+                            this._emitConnectionEvent({
+                                type: loggedOut ? 'logged_out' : 'manual_disconnect',
+                                reason: reasonMsg
+                            });
                             return;
                         }
 
-                        const delayMs = Math.min(30000, 3000 * Math.pow(2, this.reconnectAttempts));
-                        this.reconnectAttempts = Math.min(this.reconnectAttempts + 1, 5);
+                        const delayMs = Math.min(60000, 3000 * Math.pow(2, Math.min(this.reconnectAttempts, 5)));
+                        this.reconnectAttempts += 1;
                         this._touch('disconnected', {
                             qrDataUrl: null,
                             lastError: reasonMsg ? `Koneksi terputus (${reasonMsg}); menyambung ulang...` : 'Koneksi terputus; menyambung ulang...'
+                        });
+                        this._emitConnectionEvent({
+                            type: 'disconnected',
+                            attempt: this.reconnectAttempts,
+                            delayMs,
+                            reason: reasonMsg
                         });
                         this._clearReconnectTimer();
                         this.reconnectTimer = setTimeout(() => {
@@ -250,6 +320,7 @@ class WhatsAppService {
     async disconnect() {
         this.manualClose = true;
         this._clearReconnectTimer();
+        this._clearWatchdog();
         if (this.sock) {
             try {
                 this.sock.ev.removeAllListeners();
@@ -266,6 +337,7 @@ class WhatsAppService {
     async logout() {
         this.manualClose = true;
         this._clearReconnectTimer();
+        this._clearWatchdog();
         if (this.sock) {
             try {
                 await this.sock.logout();
@@ -284,6 +356,7 @@ class WhatsAppService {
             fs.rmSync(this.authDir, { recursive: true, force: true });
         }
         this.reconnectAttempts = 0;
+        this.hadConnectedBefore = false;
         this._touch('idle', { qrDataUrl: null, me: null, connectedAt: null, lastError: null });
         return this.getStatus();
     }
@@ -303,7 +376,47 @@ class WhatsAppService {
             .sort((a, b) => a.name.localeCompare(b.name, 'id'));
     }
 
-    async sendGroupMessage(groupJid, text, mentions = []) {
+    async getGroupParticipants(groupJid) {
+        if (!this.isConnected()) {
+            throw new Error('WhatsApp belum terhubung. Silakan scan QR terlebih dahulu.');
+        }
+        if (typeof groupJid !== 'string' || !groupJid.endsWith('@g.us')) {
+            throw new Error('ID grup WhatsApp tidak valid (harus berakhiran @g.us).');
+        }
+        const metadata = await this.sock.groupMetadata(groupJid);
+        const participants = Array.isArray(metadata?.participants) ? metadata.participants : [];
+        return participants
+            .map(item => {
+                const rawPhoneJid = item?.phoneNumber || item?.id || '';
+                const phone = phoneFromJid(rawPhoneJid) || phoneFromJid(item?.id) || null;
+                return {
+                    id: item?.id || null,
+                    jid: item?.phoneNumber || item?.id || null,
+                    phone,
+                    admin: item?.admin || null,
+                    name: item?.notify || item?.name || null
+                };
+            })
+            .filter(item => item.id || item.phone);
+    }
+
+    async sendReaction(remoteJid, messageKey, emoji) {
+        if (!this.isConnected() || !remoteJid || !messageKey?.id) return null;
+        try {
+            const result = await this.sock.sendMessage(remoteJid, {
+                react: {
+                    text: String(emoji || ''),
+                    key: messageKey
+                }
+            });
+            return { messageId: result?.key?.id || null };
+        } catch (error) {
+            this.logger.warn('[SiCepu-WA] Gagal kirim reaksi:', error.message);
+            return null;
+        }
+    }
+
+    async sendGroupMessage(groupJid, text, mentions = [], options = {}) {
         if (!this.isConnected()) {
             throw new Error('WhatsApp belum terhubung.');
         }
@@ -315,8 +428,64 @@ class WhatsAppService {
         if (cleanMentions.length > 0) {
             payload.mentions = cleanMentions;
         }
-        const result = await this.sock.sendMessage(groupJid, payload);
+        const sendOpts = options?.quoted ? { quoted: options.quoted } : undefined;
+        const result = await this.sock.sendMessage(groupJid, payload, sendOpts);
         return { messageId: result?.key?.id || null };
+    }
+
+    async sendGroupImage(groupJid, imageBuffer, caption = '', mentions = [], options = {}) {
+        if (!this.isConnected()) {
+            throw new Error('WhatsApp belum terhubung.');
+        }
+        if (typeof groupJid !== 'string' || !groupJid.endsWith('@g.us')) {
+            throw new Error('ID grup WhatsApp tidak valid (harus berakhiran @g.us).');
+        }
+        if (!Buffer.isBuffer(imageBuffer) || imageBuffer.length === 0) {
+            throw new Error('Gambar pratinjau tidak valid.');
+        }
+        const payload = {
+            image: imageBuffer,
+            mimetype: 'image/png',
+            caption: String(caption || '')
+        };
+        const cleanMentions = Array.from(new Set((mentions || []).filter(m => typeof m === 'string' && m.includes('@'))));
+        if (cleanMentions.length > 0) {
+            payload.mentions = cleanMentions;
+        }
+        const sendOpts = options?.quoted ? { quoted: options.quoted } : undefined;
+        const result = await this.sock.sendMessage(groupJid, payload, sendOpts);
+        return { messageId: result?.key?.id || null };
+    }
+
+    async sendDirectMessage(phoneOrJid, text) {
+        if (!this.isConnected()) {
+            throw new Error('WhatsApp belum terhubung.');
+        }
+        const jid = normalizePhoneToJid(phoneOrJid);
+        if (!jid) {
+            throw new Error('Nomor tujuan DM WhatsApp tidak valid.');
+        }
+        const result = await this.sock.sendMessage(jid, { text: String(text || '') });
+        return { messageId: result?.key?.id || null, jid };
+    }
+
+    async sendDirectImage(phoneOrJid, imageBuffer, caption = '') {
+        if (!this.isConnected()) {
+            throw new Error('WhatsApp belum terhubung.');
+        }
+        const jid = normalizePhoneToJid(phoneOrJid);
+        if (!jid) {
+            throw new Error('Nomor tujuan DM WhatsApp tidak valid.');
+        }
+        if (!Buffer.isBuffer(imageBuffer) || imageBuffer.length === 0) {
+            throw new Error('Gambar pratinjau tidak valid.');
+        }
+        const result = await this.sock.sendMessage(jid, {
+            image: imageBuffer,
+            mimetype: 'image/png',
+            caption: String(caption || '')
+        });
+        return { messageId: result?.key?.id || null, jid };
     }
 }
 

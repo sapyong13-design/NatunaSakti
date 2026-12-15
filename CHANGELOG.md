@@ -1,5 +1,23 @@
 # Changelog NatunaSakti
 
+## v0.2.3 (15 Desember 2026)
+
+Rilis **NatunaSakti v0.2.3** menghadirkan pengiriman & pratinjau WhatsApp Si Cepu berbasis screenshot kartu PNG multi-halaman, **20 peningkatan bot WhatsApp 2-arah & sistem pengingat** (rule-based tanpa AI tambahan), pemisahan **Leaderboard Hakim & Panitera Pengganti**, serta overhaul tampilan mobile dan keterbacaan tabel lintas modul.
+
+- **Pengiriman & Pratinjau WhatsApp Berbasis Screenshot PNG (`sicepuCardRenderer`):**
+  - Mode default `image` merender ringkasan Si Cepu menjadi gambar kartu PNG beresolusi tinggi dan otomatis membagi halaman (maks. 7 baris per gambar, hingga 5 halaman) agar tetap tajam dibaca di ponsel tanpa terpotong teks panjang.
+  - Pengantar WA menggunakan sapaan fokus kepada **PP masing-masing perkara** beserta `@mention` dan fallback otomatis ke teks bila renderer offline.
+- **20 Peningkatan Bot WhatsApp 2-Arah & Pengingat Si Cepu:**
+  - **Interaksi & Perintah Baru:** Reaksi emoji progres (`⏳` → `✅`/`❌`), *quoted reply* atas pesan perintah, cooldown per-(pengirim + perintah) 60 detik, inspeksi langsung 1 perkara (`!cepu <nomor>`), verifikasi ulang pasca-input (`!cepu ok <nomor>` / `!cepu cek <nomor>`), serta penundaan harian dengan alasan (`!cepu tunda <nomor> <alasan>` pada tabel SQLite `sicepu_snoozes`).
+  - **Cakupan Alarm Lebih Lengkap:** Penambahan alarm prioritas **Penahanan Kritis**, **Inzage Banding (7 hari kerja)**, **Minutasi H-2/H-1**, dan **Upaya Hukum & Delegasi**; penanda **`URGENT < 6 JAM`** & pengurutan teratas untuk kewajiban 1×24 jam; slot **Jadwal Sidang Pagi (`07:45 WIB`)**; **Pengingat Ulang Sore (`16:00 WIB`)** beserta banner progres sejak pagi; serta **Rekap Kepatuhan Mingguan (`16:15 WIB` khusus Jumat)**.
+  - **Keandalan, Admin IT & Pengaman Operasional:** Perhitungan jam selesai sidang (`sampai_jam`) + jeda configurable (`hearing_grace_minutes`, default `30` menit), eskalasi DM sore opsional ke PP (`dm_escalation_enabled`), auto-reconnect WhatsApp tanpa batas + watchdog 5 menit, notifikasi kesehatan sistem ke DM **Admin IT** (`admin_it_phone`, setelah 3× gagal baca SIPP berturut-turut atau WA pulih), tombol **Kirim Tes ke WA Admin** (dry-run), pencocok anggota grup WA dengan Kontak Pegawai, serta banner peringatan waktu kirim (`safetyNotice`) di modal pratinjau saat hari libur/akhir pekan atau di luar jam kerja.
+- **Leaderboard Hakim & Panitera Pengganti:** Tab **Leaderboard** di Dashboard kini memisahkan peringkat **Hakim** dan **Panitera Pengganti** dalam 2 sub-tab khusus.
+- **Overhaul Tampilan Mobile & Penyempurnaan UI/UX:**
+  - Penambahan `MobileBottomNav` dan penyesuaian layout kartu/tabel yang nyaman di orientasi potret maupun lanskap pada ponsel.
+  - Penyeragaman format tabel **Audit EIS** & **BHT** dengan kolom Petugas 1 baris yang bersih, perbaikan garis bawah tab aktif, serta penjelasan status `pihak_dipublikasikan = NULL` untuk perkara elektronik e-Berpadu.
+
+---
+
 ## v0.2.2 (14 Desember 2026)
 
 Rilis **NatunaSakti v0.2.2** menyatukan siklus auto-sinkron SIPP 10 menit lintas modul, memperbaiki logika aturan sifat sidang KDRT di Si Cepu, meluncurkan rebranding logo & tipografi modern **Geist**, serta merombak antarmuka catatan rilis dan efisiensi navigasi harian.

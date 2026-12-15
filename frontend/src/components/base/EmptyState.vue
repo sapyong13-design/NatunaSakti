@@ -115,7 +115,7 @@ const illustrationType = computed(() => {
 }
 
 .ns-empty-title {
-    font-size: 15px;
+    font-size: 0.9375rem;
     font-weight: 700;
     color: var(--text);
     margin: 0 0 6px 0;
@@ -123,7 +123,7 @@ const illustrationType = computed(() => {
 }
 
 .ns-empty-description {
-    font-size: 13px;
+    font-size: 0.8125rem;
     color: var(--text2);
     max-width: 300px;
     margin: 0 0 20px 0;
@@ -143,10 +143,10 @@ const illustrationType = computed(() => {
     gap: 6px;
     padding: 10px 18px;
     border: 1px solid var(--border);
-    border-radius: 10px;
+    border-radius: var(--radius-md, 8px);
     background: var(--surface);
     color: var(--text);
-    font-size: 13px;
+    font-size: 0.8125rem;
     font-weight: 500;
     cursor: pointer;
     transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease, box-shadow 180ms ease, transform 180ms ease;

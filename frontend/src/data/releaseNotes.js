@@ -1,4 +1,4 @@
-export const CURRENT_VERSION = 'v0.2.2'
+export const CURRENT_VERSION = 'v0.2.3'
 
 export const APP_CREDITS = {
     author: 'Faris',
@@ -13,8 +13,8 @@ export const APP_QUICK_NOTES = {
         {
             icon: 'chartBar',
             tag: 'DASHBOARD',
-            title: 'Data Perkara & Leaderboard Hakim',
-            desc: 'Memantau register perkara, statistik tahunan/bulanan, jadwal sidang, putusan, anonimisasi publikasi, serta Leaderboard Hakim.'
+            title: 'Data Perkara & Leaderboard',
+            desc: 'Memantau register perkara, statistik tahunan/bulanan, jadwal sidang, putusan, anonimisasi publikasi, serta Leaderboard Hakim & Panitera Pengganti.'
         },
         {
             icon: 'activity',
@@ -25,8 +25,8 @@ export const APP_QUICK_NOTES = {
         {
             icon: 'bell',
             tag: 'SI CEPU + WA',
-            title: 'Cek Entri & Pengingat WhatsApp',
-            desc: 'Cek otomatis SIPP tiap 10 menit pasca-sidang, audit 6 kategori EIS, pengingat BHT 08:00/15:00 WIB, serta bot WhatsApp 2-arah.'
+            title: 'Cek Entri & Bot WhatsApp',
+            desc: 'Cek otomatis SIPP tiap 10 menit, pengingat screenshot PNG multi-halaman (Sidang, BHT, Inzage, Penahanan, Minutasi, Upaya Hukum), jadwal pagi, rekap Jumat, dan bot WA 2-arah.'
         },
         {
             icon: 'sync',
@@ -39,10 +39,24 @@ export const APP_QUICK_NOTES = {
 
 export const RELEASE_HISTORY = [
     {
-        version: 'v0.2.2',
-        date: '14 Desember 2026',
+        version: 'v0.2.3',
+        date: '15 Desember 2026',
         badge: 'Terbaru',
         badgeTone: 'accent',
+        summary: 'Pratinjau & pengiriman WhatsApp Si Cepu berbasis screenshot PNG multi-halaman, 20 peningkatan bot WA 2-arah & sistem pengingat (tanpa AI), Leaderboard Hakim & Panitera Pengganti, serta overhaul tampilan mobile.',
+        changes: [
+            { tag: 'BARU', tone: 'cobalt', text: 'Pratinjau & pengiriman WhatsApp Si Cepu berbasis screenshot kartu PNG resolusi tinggi (terbagi otomatis maks. 7 baris/halaman) dengan pengantar fokus PP dan @mention otomatis.' },
+            { tag: 'BARU', tone: 'cobalt', text: 'Peningkatan bot WhatsApp 2-arah: reaksi emoji (⏳ → ✅/❌), quoted reply, cooldown per-(pengirim + perintah) 60 detik, cek 1 perkara (!cepu <nomor>), verifikasi pasca-input (!cepu ok <nomor>), serta snooze harian (!cepu tunda <nomor> <alasan>).' },
+            { tag: 'EIS', tone: 'success', text: 'Pengingat baru & prioritas: Penahanan Kritis, Inzage Banding 7 hari kerja, Minutasi H-2/H-1, Upaya Hukum & Delegasi, badge URGENT < 6 JAM untuk batas 1×24 jam, Jadwal Sidang Pagi (07:45 WIB), Pengingat Ulang Sore (16:00 WIB) dengan progres, dan Rekap Mingguan Jumat (16:15 WIB).' },
+            { tag: 'BARU', tone: 'cobalt', text: 'Keandalan & pengaman operasional: waktu selesai sidang (sampai_jam) + jeda (default 30 menit), eskalasi DM sore opsional, auto-reconnect tanpa batas + watchdog 5 menit, notifikasi kesehatan sistem ke DM Admin IT, tombol tes dry-run Admin IT, pencocok anggota grup WA, dan peringatan waktu kirim (libur/luar jam kerja).' },
+            { tag: 'UI', tone: 'cyan', text: 'Leaderboard Dashboard kini terbagi 2 sub-tab (Hakim dan Panitera Pengganti), overhaul tampilan mobile (navigasi bawah & tata letak potret/lanskap yang rapi), penyeragaman tabel Audit EIS & BHT (petugas 1 baris), perbaikan batas tab aktif, serta kejelasan status pihak_dipublikasikan = NULL dari e-Berpadu.' }
+        ]
+    },
+    {
+        version: 'v0.2.2',
+        date: '14 Desember 2026',
+        badge: 'Rilis',
+        badgeTone: 'muted',
         summary: 'Rebranding logo Natuna SAKTI, auto-sinkron SIPP terpadu tiap 10 menit, perbaikan logika sifat sidang KDRT, perombakan tipografi Geist & modal catatan rilis, serta penyempurnaan antarmuka menyeluruh.',
         changes: [
             { tag: 'BARU', tone: 'cobalt', text: 'Auto-sinkron terpadu tiap 10 menit WIB untuk Dashboard SIPP, Monitoring EIS, dan Si Cepu dengan pembaruan layar otomatis tanpa muat ulang (sinkron manual tetap terpisah).' },

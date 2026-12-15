@@ -28,7 +28,7 @@ const props = defineProps({
     border-radius: 20px;
     background: var(--surface);
     color: var(--text2);
-    font-size: 11px;
+    font-size: 0.6875rem;
     font-weight: 500;
     cursor: pointer;
     transition: all 150ms;
@@ -55,7 +55,7 @@ const props = defineProps({
     padding: 0 5px;
     background: rgba(0, 0, 0, 0.1);
     border-radius: 10px;
-    font-size: 10px;
+    font-size: 0.625rem;
     font-weight: 600;
 }
 

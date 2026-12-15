@@ -198,6 +198,12 @@ export const getJudgeLeaderboard = async (filters = {}) => {
     return response.json();
 };
 
+export const getPaniteraLeaderboard = async (filters = {}) => {
+    const params = new URLSearchParams(filters);
+    const response = await fetchWithRetry(`${API_BASE}/dashboard/panitera?${params}`);
+    return response.json();
+};
+
 // Get trend data for last N weeks
 export const getPerkaraTrend = async (weeks = 8) => {
     try {

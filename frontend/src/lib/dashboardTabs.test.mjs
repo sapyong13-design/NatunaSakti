@@ -52,7 +52,7 @@ test('dashboard defaults to Data Perkara and switches accessible panels without 
   const tabs = all().filter(el => el.props.role === 'tab')
   const panels = all().filter(el => el.props.role === 'tabpanel')
   assert.equal(tabs.length, 2)
-  assert.deepEqual(tabs.map(el => el.text), ['Data Perkara', 'Leaderboard Hakim'])
+  assert.deepEqual(tabs.map(el => el.text), ['Data Perkara', 'Leaderboard'])
   assert.equal(tabs[0].props['aria-selected'], true)
   assert.equal(tabs[0].props.tabindex, 0)
   assert.equal(tabs[1].props.tabindex, -1)

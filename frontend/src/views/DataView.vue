@@ -58,7 +58,17 @@ const currentPage = ref(1)
 const itemsPerPage = 100
 let syncingRouteState = false
 
-const showAnalytics = ref(typeof localStorage === 'undefined' || localStorage.getItem('ns-dashboard-analytics') !== '0')
+const savedAnalytics = typeof localStorage !== 'undefined' ? localStorage.getItem('ns-dashboard-analytics') : null
+const isInitialMobile = typeof window !== 'undefined' && window.matchMedia?.('(max-width: 768px)').matches
+const showAnalytics = ref(savedAnalytics === null ? !isInitialMobile : savedAnalytics !== '0')
+const mobileFiltersOpen = ref(false)
+const secondaryFilterCount = computed(() => {
+    let count = 0
+    if (filterJenis.value !== 'Semua') count++
+    if (filterTahun.value) count++
+    if (filterStatus.value !== 'Semua') count++
+    return count
+})
 const viewMenuOpen = ref(false)
 const viewMenuRef = ref(null)
 function toggleAnalytics() {
@@ -296,9 +306,9 @@ const avgBars = computed(() => {
     const d = avgDaysByType.value
     const maxDays = Math.max(d.pidanaNum, d.perdataNum, d.perikananNum, 1)
     return [
-        { key: 'pidana', label: 'Pidana', value: d.pidana, pct: d.pidanaNum ? Math.max(12, Math.round((d.pidanaNum / maxDays) * 100)) : 0 },
-        { key: 'perdata', label: 'Perdata', value: d.perdata, pct: d.perdataNum ? Math.max(12, Math.round((d.perdataNum / maxDays) * 100)) : 0 },
-        { key: 'perikanan', label: 'Perikanan', value: d.perikanan, pct: d.perikananNum ? Math.max(12, Math.round((d.perikananNum / maxDays) * 100)) : 0 }
+        { key: 'pidana', label: 'Pidana', num: d.pidanaNum || 0, unit: 'Hari', value: d.pidana, pct: d.pidanaNum ? Math.max(12, Math.round((d.pidanaNum / maxDays) * 100)) : 0 },
+        { key: 'perdata', label: 'Perdata', num: d.perdataNum || 0, unit: 'Hari', value: d.perdata, pct: d.perdataNum ? Math.max(12, Math.round((d.perdataNum / maxDays) * 100)) : 0 },
+        { key: 'perikanan', label: 'Perikanan', num: d.perikananNum || 0, unit: 'Hari', value: d.perikanan, pct: d.perikananNum ? Math.max(12, Math.round((d.perikananNum / maxDays) * 100)) : 0 }
     ]
 })
 
@@ -484,8 +494,7 @@ onUnmounted(() => {
 <template>
     <div class="ns-dashboard-view">
         <PageHeader
-            eyebrow="Dashboard"
-            title="Data Perkara"
+            title="Dashboard Perkara"
             sub="Register perkara PN Natuna (auto-sinkron SIPP tiap 10 menit)"
         >
             <StatsStrip :stats="stats" />
@@ -510,7 +519,8 @@ onUnmounted(() => {
                 @click="toggleAnalytics"
             >
                 <Icon name="chartBar" :size="14" />
-                <span>{{ showAnalytics ? 'Sembunyikan Grafik' : 'Tampilkan Grafik' }}</span>
+                <span class="ns-analytics-label-full">{{ showAnalytics ? 'Sembunyikan Grafik' : 'Tampilkan Grafik' }}</span>
+                <span class="ns-analytics-label-short">Grafik</span>
                 <span aria-hidden="true">{{ showAnalytics ? '▴' : '▾' }}</span>
             </button>
         </template>
@@ -538,7 +548,10 @@ onUnmounted(() => {
                             <div class="ns-c-avg-track" aria-hidden="true">
                                 <div class="ns-c-avg-fill" :style="{ width: `${item.pct}%` }"></div>
                             </div>
-                            <span class="ns-c-avg-value">{{ item.value }}</span>
+                            <span class="ns-c-avg-value">
+                                <template v-if="item.num > 0">{{ item.num }} <span class="ns-unit-soft">{{ item.unit }}</span></template>
+                                <template v-else>—</template>
+                            </span>
                         </div>
                     </div>
                 </div>
@@ -554,15 +567,28 @@ onUnmounted(() => {
         </div>
         </Transition>
 
-        <div class="ns-toolbar">
-            <ToolbarFilters
-                v-model:search="search"
-                v-model:jenis="filterJenis"
-                v-model:tahun="filterTahun"
-                v-model:status="filterStatus"
-                :jenis-options="jenisOptions"
-                :tahun-options="tahunOptions"
-            />
+        <div class="ns-toolbar" :class="{ 'is-mobile-filters-collapsed': !mobileFiltersOpen }">
+            <div class="ns-toolbar-top-mobile">
+                <ToolbarFilters
+                    v-model:search="search"
+                    v-model:jenis="filterJenis"
+                    v-model:tahun="filterTahun"
+                    v-model:status="filterStatus"
+                    :jenis-options="jenisOptions"
+                    :tahun-options="tahunOptions"
+                />
+                <button
+                    type="button"
+                    class="ns-mobile-filter-toggle"
+                    :class="{ 'is-open': mobileFiltersOpen || secondaryFilterCount > 0 }"
+                    :aria-expanded="mobileFiltersOpen"
+                    @click="mobileFiltersOpen = !mobileFiltersOpen"
+                >
+                    <Icon name="filter" :size="14" />
+                    <span>Filter</span>
+                    <span v-if="secondaryFilterCount > 0" class="ns-mobile-filter-count">{{ secondaryFilterCount }}</span>
+                </button>
+            </div>
             <div class="ns-toolbar-action-row">
                 <div ref="viewMenuRef" class="ns-view-popover-wrap">
                     <button
@@ -851,6 +877,8 @@ onUnmounted(() => {
     min-height: 0;
     height: 32px;
     padding: 0 11px;
+    white-space: nowrap;
+    flex-shrink: 0;
     border-radius: 7px;
     border: 1px solid var(--control-border, var(--border));
     background: var(--control-bg, var(--bg-2));
@@ -872,7 +900,7 @@ onUnmounted(() => {
 .ns-c-avg-card {
     flex: 1;
     background: var(--bg-2, #fff);
-    border-radius: 12px;
+    border-radius: var(--radius-lg, 12px);
     padding: 14px 16px;
     border: 1px solid var(--border);
     box-shadow: var(--card-shadow, none);
@@ -896,16 +924,16 @@ onUnmounted(() => {
 }
 
 .ns-c-avg-head .ns-stat-label {
-    font-size: 0.78rem;
+    font-family: var(--font-display);
+    font-size: 0.95rem;
     font-weight: 700;
-    color: var(--text-2);
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
+    color: var(--text);
+    letter-spacing: -0.01em;
 }
 
 .ns-c-avg-tag {
     padding: 2px 7px;
-    border-radius: 4px;
+    border-radius: var(--radius-sm, 6px);
     font-size: 0.72rem;
     font-weight: 700;
     background: var(--surface-2);
@@ -946,9 +974,16 @@ onUnmounted(() => {
     overflow: hidden;
 }
 
+@keyframes ns-avg-bar-grow {
+    from { transform: scaleX(0); }
+    to { transform: scaleX(1); }
+}
+
 .ns-c-avg-fill {
     height: 100%;
     border-radius: 999px;
+    transform-origin: left center;
+    animation: ns-avg-bar-grow 380ms var(--p3-ease, cubic-bezier(0.22, 1, 0.36, 1)) both;
     transition: width 260ms ease;
 }
 
@@ -959,6 +994,22 @@ onUnmounted(() => {
     font-variant-numeric: tabular-nums;
     color: var(--text);
     white-space: nowrap;
+}
+
+.ns-unit-soft {
+    font-size: 0.76em;
+    font-weight: 500;
+    color: var(--text-2);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .ns-c-avg-fill {
+        animation: none;
+    }
+}
+
+:global(html.ns-reduced-motion) .ns-c-avg-fill {
+    animation: none;
 }
 
 .ns-c-avg-pidana .ns-c-avg-dot,
@@ -1014,7 +1065,7 @@ onUnmounted(() => {
     justify-content: space-between;
     gap: 12px;
     margin: 0 0 12px;
-    padding: 8px 10px;
+    padding: 8px 12px;
     background: var(--surface);
     border: 1px solid var(--border);
     border-radius: 10px;
@@ -1026,12 +1077,12 @@ onUnmounted(() => {
     flex-wrap: wrap;
     gap: 8px;
     min-width: 0;
-    font-size: 13px;
+    font-size: 0.8125rem;
 }
 
 .ns-filter-summary-label {
     color: var(--text-3);
-    font-size: 11px;
+    font-size: 0.6875rem;
     font-weight: 700;
     letter-spacing: 0.04em;
     text-transform: uppercase;
@@ -1065,7 +1116,7 @@ onUnmounted(() => {
     background: var(--surface-2);
     color: var(--text-2);
     cursor: pointer;
-    font-size: 11px;
+    font-size: 0.6875rem;
     font-weight: 600;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1090,7 +1141,7 @@ onUnmounted(() => {
     gap: 10px;
     flex-shrink: 0;
     color: var(--text-2);
-    font-size: 12px;
+    font-size: 0.75rem;
     font-variant-numeric: tabular-nums;
 }
 
@@ -1101,7 +1152,7 @@ onUnmounted(() => {
     background: var(--surface-2);
     color: var(--text);
     cursor: pointer;
-    font-size: 12px;
+    font-size: 0.75rem;
     font-weight: 600;
     transition: background 150ms ease, border-color 150ms ease, color 150ms ease;
 }
@@ -1118,9 +1169,13 @@ onUnmounted(() => {
 }
 
 .ns-attention-strip {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-    gap: 10px;
+    display: flex;
+    flex-wrap: wrap;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg, 12px);
+    background: var(--bg-2, var(--surface));
+    box-shadow: var(--card-shadow, none);
+    overflow: hidden;
     margin-bottom: 12px;
 }
 
@@ -1129,13 +1184,17 @@ onUnmounted(() => {
     grid-template-columns: auto minmax(0, 1fr) auto;
     align-items: center;
     gap: 8px;
+    flex: 1 1 200px;
     min-width: 0;
-    padding: 10px 14px;
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    box-shadow: var(--card-shadow, none);
+    padding: 9px 14px;
+    background: transparent;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
     animation: ns-p3-card-in 200ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both;
+}
+.ns-attention-item + .ns-attention-item {
+    border-inline-start: 1px solid var(--border-soft, var(--border));
 }
 .ns-attention-item:nth-child(2) { animation-delay: 25ms; }
 .ns-attention-item:nth-child(3) { animation-delay: 50ms; }
@@ -1144,16 +1203,18 @@ onUnmounted(() => {
     cursor: pointer;
     text-align: left;
     font: inherit;
-    transition: border-color 150ms var(--p3-ease, ease), background 150ms var(--p3-ease, ease), box-shadow 150ms var(--p3-ease, ease), transform 150ms var(--p3-ease, ease);
+    transition: background 150ms var(--p3-ease, ease), box-shadow 150ms var(--p3-ease, ease);
 }
 .ns-attention-item.is-clickable:hover,
 .ns-attention-item.is-active {
-    border-color: var(--p3-cyan, var(--accent));
     background: var(--p3-cobalt-soft, var(--accentSoft));
-    box-shadow: inset 3px 0 0 var(--p3-cyan, var(--accent)), var(--card-shadow, none);
+    box-shadow: inset 0 -2px 0 var(--p3-cyan, var(--accent));
 }
-.ns-attention-item.is-clickable:hover {
-    transform: translateY(-1px);
+@media (max-width: 760px) {
+    .ns-attention-item + .ns-attention-item {
+        border-inline-start: 0;
+        border-top: 1px solid var(--border-soft, var(--border));
+    }
 }
 .ns-attention-cue {
     margin-left: 2px;
@@ -1179,7 +1240,7 @@ onUnmounted(() => {
     border-radius: 10px;
     background: var(--accentSoft);
     border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--border));
-    font-size: 13px;
+    font-size: 0.8125rem;
 }
 .ns-eis-return-link {
     color: var(--accent);
@@ -1212,7 +1273,7 @@ onUnmounted(() => {
 .ns-attention-label {
     min-width: 0;
     color: var(--text-2);
-    font-size: 12px;
+    font-size: 0.75rem;
     font-weight: 600;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1222,7 +1283,7 @@ onUnmounted(() => {
 .ns-attention-value {
     color: var(--text);
     font-family: var(--font-mono);
-    font-size: 15px;
+    font-size: 0.9375rem;
     font-variant-numeric: tabular-nums;
 }
 
@@ -1257,12 +1318,12 @@ onUnmounted(() => {
 
 .ns-dashboard-error-copy strong {
     color: var(--text);
-    font-size: 13px;
+    font-size: 0.8125rem;
 }
 
 .ns-dashboard-error-copy span {
     color: var(--text-2);
-    font-size: 12px;
+    font-size: 0.75rem;
     overflow-wrap: anywhere;
 }
 
@@ -1274,7 +1335,7 @@ onUnmounted(() => {
     background: var(--surface);
     color: var(--text);
     cursor: pointer;
-    font-size: 12px;
+    font-size: 0.75rem;
     font-weight: 700;
     transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
 }
@@ -1543,10 +1604,32 @@ onUnmounted(() => {
         white-space: normal;
     }
 
-    .ns-table-skeleton-head,
+    .ns-table-skeleton-panel {
+        gap: 10px;
+        padding: 10px;
+        background: transparent;
+        border: 0;
+    }
+
+    .ns-table-skeleton-head {
+        display: none;
+    }
+
     .ns-table-skeleton-row {
-        gap: 4px;
-        padding: 10px 6px;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px 12px;
+        padding: 14px;
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        background: var(--bg-2, var(--surface));
+    }
+
+    .ns-table-skeleton-row span:nth-child(-n+3) {
+        grid-column: 1 / -1;
+    }
+
+    .ns-table-skeleton-row span:nth-child(n+6) {
+        display: none;
     }
 }
 
@@ -1564,7 +1647,7 @@ onUnmounted(() => {
 }
 
 .ns-pagination-info {
-    font-size: 13px;
+    font-size: 0.8125rem;
     color: var(--text-2);
 }
 
@@ -1583,7 +1666,7 @@ onUnmounted(() => {
     background: var(--control-bg, var(--bg));
     box-shadow: var(--control-shadow, none);
     color: var(--text);
-    font-size: 13px;
+    font-size: 0.8125rem;
     font-weight: 600;
     cursor: pointer;
     transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
@@ -1609,28 +1692,28 @@ onUnmounted(() => {
 .ns-pagination-ellipsis {
     padding: 0 4px;
     color: var(--text3);
-    font-size: 13px;
+    font-size: 0.8125rem;
 }
 
 /* Responsive */
-@media (max-width: 1024px) {
-    .ns-c-cards-row {
-        grid-template-columns: 1fr;
-    }
+.ns-toolbar-top-mobile {
+    display: contents;
+}
 
-    .ns-c-side-cards {
-        width: 100%;
-        flex-direction: row;
-        flex-wrap: wrap;
-    }
+.ns-mobile-filter-toggle,
+.ns-analytics-label-short {
+    display: none;
+}
 
-    .ns-analytics-toggle {
+.ns-analytics-toggle {
     display: inline-flex;
     align-items: center;
     gap: 6px;
     min-height: 0;
     height: 32px;
     padding: 0 11px;
+    white-space: nowrap;
+    flex-shrink: 0;
     border-radius: 7px;
     border: 1px solid var(--control-border, var(--border));
     background: var(--control-bg, var(--bg-2));
@@ -1649,9 +1732,214 @@ onUnmounted(() => {
     background: var(--control-hover, var(--surface-2));
 }
 
-.ns-c-avg-card {
+@media (max-width: 1024px) {
+    .ns-c-cards-row {
+        grid-template-columns: 1fr;
+    }
+
+    .ns-c-side-cards {
+        width: 100%;
+        flex-direction: row;
+        flex-wrap: wrap;
+    }
+
+    .ns-c-avg-card {
         flex: 1;
         min-width: 200px;
+    }
+}
+
+@media (max-width: 768px) {
+    .ns-analytics-label-full {
+        display: none;
+    }
+
+    .ns-analytics-label-short {
+        display: inline;
+    }
+
+    .ns-analytics-toggle {
+        height: 30px;
+        padding: 0 9px;
+        font-size: 0.76rem;
+    }
+
+    .ns-toolbar {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 8px;
+    }
+
+    .ns-toolbar-top-mobile {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: 8px;
+        align-items: center;
+    }
+
+    .ns-toolbar-top-mobile :deep(.ns-toolbar-filters) {
+        display: contents;
+    }
+
+    .ns-toolbar-top-mobile :deep(.ns-search-wrap) {
+        grid-column: 1;
+        grid-row: 1;
+        width: 100%;
+        min-width: 0;
+    }
+
+    .ns-toolbar :deep(.ns-filter-chip) {
+        max-height: 48px;
+        opacity: 1;
+        transition: max-height 180ms ease, opacity 160ms ease, margin 180ms ease;
+    }
+
+    .ns-toolbar.is-mobile-filters-collapsed :deep(.ns-filter-chip) {
+        max-height: 0;
+        opacity: 0;
+        overflow: hidden;
+        pointer-events: none;
+        margin: -4px 0;
+    }
+
+    .ns-toolbar:not(.is-mobile-filters-collapsed) .ns-toolbar-top-mobile :deep(.ns-filter-chip) {
+        grid-column: 1 / -1;
+    }
+
+    .ns-mobile-filter-toggle {
+        grid-column: 2;
+        grid-row: 1;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        min-height: 0;
+        height: 36px;
+        padding: 0 11px;
+        border-radius: 8px;
+        border: 1px solid var(--control-border, var(--border));
+        background: var(--control-bg, var(--bg-2));
+        color: var(--text);
+        font: inherit;
+        font-size: 0.8rem;
+        font-weight: 600;
+        cursor: pointer;
+    }
+
+    .ns-mobile-filter-toggle.is-open {
+        border-color: var(--p3-cyan, var(--accent));
+        color: var(--p3-text-accent, var(--accent));
+        background: var(--p3-cobalt-soft, var(--accent-soft));
+    }
+
+    .ns-mobile-filter-count {
+        display: inline-grid;
+        place-items: center;
+        min-width: 18px;
+        height: 18px;
+        padding: 0 5px;
+        border-radius: 999px;
+        background: var(--p3-cobalt, var(--accent));
+        color: #fff;
+        font-family: var(--font-mono);
+        font-size: 0.7rem;
+        font-weight: 700;
+    }
+
+    .ns-toolbar-action-row {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 6px;
+    }
+
+    .ns-toolbar-action-row > * {
+        min-width: 0;
+    }
+
+    .ns-toolbar-action-row :deep(.ns-sync-wrapper),
+    .ns-toolbar-action-row :deep(.ns-quick-actions) {
+        width: 100%;
+    }
+
+    .ns-view-trigger,
+    .ns-toolbar-action-row :deep(.ns-sync-idle-btn),
+    .ns-toolbar-action-row :deep(.ns-action-btn) {
+        width: 100%;
+        justify-content: center;
+        min-height: 0;
+        height: 34px;
+        padding: 0 6px;
+        font-size: 0.75rem;
+        white-space: nowrap;
+    }
+
+    .ns-attention-strip {
+        display: flex !important;
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        gap: 8px;
+        padding-bottom: 2px;
+        scrollbar-width: none;
+        -webkit-overflow-scrolling: touch;
+    }
+
+    .ns-attention-strip::-webkit-scrollbar {
+        display: none;
+    }
+
+    .ns-attention-item {
+        flex: 0 0 auto;
+        white-space: nowrap;
+    }
+
+    .ns-pagination {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 8px;
+        padding: 10px 12px;
+    }
+
+    .ns-pagination-info {
+        text-align: center;
+    }
+
+    .ns-pagination-controls {
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 5px;
+    }
+
+    .ns-pagination-btn {
+        min-width: 32px;
+        min-height: 0;
+        height: 32px;
+        padding: 0 9px;
+        font-size: 0.78rem;
+    }
+}
+
+@media (orientation: landscape) and (max-height: 500px) {
+    .ns-c-cards-row {
+        grid-template-columns: 1fr;
+    }
+
+    .ns-attention-strip {
+        display: flex !important;
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        gap: 8px;
+        scrollbar-width: none;
+    }
+
+    .ns-attention-item {
+        flex: 0 0 auto;
+        white-space: nowrap;
+    }
+
+    .ns-toolbar {
+        flex-direction: row;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
     }
 }
 </style>

@@ -92,7 +92,7 @@ onMounted(() => {
     max-width: min(460px, calc(100vw - 24px));
     background: var(--bg2);
     border: 1px solid var(--border);
-    border-radius: 12px;
+    border-radius: var(--radius-lg, 12px);
     box-shadow: 0 8px 32px rgba(0, 0, 0, 0.12);
     overflow: hidden;
 }
@@ -105,7 +105,7 @@ onMounted(() => {
 
 .ns-toast-message {
     flex: 1;
-    font-size: 13px;
+    font-size: 0.8125rem;
     font-weight: 500;
     color: var(--text);
 }

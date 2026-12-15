@@ -228,6 +228,7 @@ const sicepuService = new SiCepuService({
     getLastSyncAt: () => db.prepare('SELECT MAX(sipp_last_sync) AS last_sync FROM perkara').get()?.last_sync || null
 });
 whatsappService.setIncomingMessageHandler(payload => sicepuService.handleIncomingCommand(payload));
+whatsappService.setConnectionEventHandler(event => sicepuService.handleWhatsAppConnectionEvent(event));
 console.log('[SIPP] Service initialized');
 
 // Make db and sippService available to routes

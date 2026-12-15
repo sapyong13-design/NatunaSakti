@@ -23,6 +23,10 @@ const props = defineProps({
     syncStaffBusy: { type: Boolean, default: false },
     savingContactId: { type: [Number, String, null], default: null },
     sendBusy: { type: Boolean, default: false },
+    sendAdminBusy: { type: Boolean, default: false },
+    groupMatchBusy: { type: Boolean, default: false },
+    groupMatchResult: { type: Object, default: null },
+    snoozes: { type: Array, default: () => [] },
     ruleMeta: { type: Array, default: () => [] },
     auditCategories: { type: Array, default: () => [] },
     auditRuleMeta: { type: Array, default: () => [] },
@@ -39,6 +43,9 @@ const emit = defineEmits([
     'load-groups',
     'save-group',
     'test-send',
+    'send-admin-test',
+    'match-group-members',
+    'delete-snooze',
     'sync-staff',
     'create-contact',
     'save-contact',
@@ -376,6 +383,62 @@ function toggleCategoryAuditRules(categoryId, value) {
                         >
                             {{ sendBusy ? 'Mengirim…' : 'Kirim Pesan Tes' }}
                         </button>
+                        <button
+                            type="button"
+                            class="sc-btn sc-btn-ghost"
+                            :disabled="!waStatus.connected || !(localGroupJid || overview?.config?.group_jid) || groupMatchBusy || adminWriteLocked"
+                            @click="emit('match-group-members', localGroupJid || overview?.config?.group_jid)"
+                        >
+                            {{ groupMatchBusy ? 'Mencocokkan…' : 'Cocokkan Anggota Grup' }}
+                        </button>
+                    </div>
+
+                    <div v-if="groupMatchResult" class="sc-match-box sc-mt">
+                        <div class="sc-meta-line">
+                            <strong>Hasil Pencocokan Grup:</strong> {{ groupMatchResult.matchedCount }}/{{ groupMatchResult.totalParticipants }} anggota grup sudah cocok dengan Kontak Pegawai.
+                        </div>
+                        <div v-if="groupMatchResult.unmatchedParticipants?.length" class="sc-meta-line sc-mt-xs">
+                            Nomor di grup yang belum terdaftar:
+                            <span v-for="(u, i) in groupMatchResult.unmatchedParticipants.slice(0, 8)" :key="u.phone">
+                                <span class="sc-mono">{{ u.phone }}</span><template v-if="u.waName"> ({{ u.waName }})</template><template v-if="i < Math.min(8, groupMatchResult.unmatchedParticipants.length) - 1">, </template>
+                            </span>
+                            <template v-if="groupMatchResult.unmatchedParticipants.length > 8"> (+{{ groupMatchResult.unmatchedParticipants.length - 8 }} lainnya)</template>
+                        </div>
+                        <div v-if="groupMatchResult.contactsWithoutPhone?.length" class="sc-meta-line sc-mt-xs">
+                            Pegawai SIPP tanpa nomor WA: {{ groupMatchResult.contactsWithoutPhone.length }} orang (isi di subtab Kontak Pegawai).
+                        </div>
+                    </div>
+
+                    <div v-if="localConfig" class="sc-admin-health-box sc-mt">
+                        <h3 class="sc-card-subtitle">Nomor WA Admin IT &amp; Tes Dry-Run Pribadi</h3>
+                        <p class="sc-meta-line">
+                            Dipakai untuk laporan kesehatan sistem (gagal baca SIPP 3× / WA reconnect) serta tombol <strong>Kirim Tes Screenshot ke Admin</strong> tanpa mengganggu grup SATGAS.
+                        </p>
+                        <div class="sc-inline-form sc-mt-xs">
+                            <input
+                                v-model="localConfig.admin_it_phone"
+                                type="tel"
+                                class="sc-input"
+                                placeholder="Contoh: 081234567890"
+                                :disabled="adminWriteLocked"
+                            />
+                            <button
+                                type="button"
+                                class="sc-btn sc-btn-ghost"
+                                :disabled="savingConfig || adminWriteLocked"
+                                @click="emit('save-config', { admin_it_phone: localConfig.admin_it_phone })"
+                            >
+                                Simpan No. Admin
+                            </button>
+                            <button
+                                type="button"
+                                class="sc-btn sc-btn-ghost"
+                                :disabled="!waStatus.connected || !localConfig.admin_it_phone || sendAdminBusy || adminWriteLocked"
+                                @click="emit('send-admin-test', localConfig.admin_it_phone)"
+                            >
+                                {{ sendAdminBusy ? 'Mengirim Tes…' : 'Kirim Tes Screenshot ke Admin' }}
+                            </button>
+                        </div>
                     </div>
                 </div>
             </section>
@@ -418,13 +481,24 @@ function toggleCategoryAuditRules(categoryId, value) {
                         <option value="jurusita">Jurusita</option>
                         <option value="hakim">Hakim</option>
                     </select>
-                    <input
-                        ref="contactSearchInputRef"
-                        v-model="contactSearch"
-                        type="search"
-                        class="sc-input sc-search"
-                        placeholder="Cari nama, NIP, atau nomor WA…"
-                    />
+                    <div class="sc-search-wrap">
+                        <input
+                            ref="contactSearchInputRef"
+                            v-model="contactSearch"
+                            type="search"
+                            class="sc-input sc-search"
+                            placeholder="Cari nama, NIP, atau nomor WA…"
+                            @keydown.escape="contactSearch = ''"
+                        />
+                        <button
+                            v-if="contactSearch"
+                            type="button"
+                            class="sc-search-clear"
+                            aria-label="Hapus pencarian kontak"
+                            title="Hapus pencarian"
+                            @click="contactSearch = ''"
+                        >×</button>
+                    </div>
                 </div>
             </div>
 
@@ -564,6 +638,13 @@ function toggleCategoryAuditRules(categoryId, value) {
                                 </span>
                             </label>
                             <label class="sc-toggle-row">
+                                <span class="sc-toggle-text">Eskalasi DM pribadi sore ke PP dengan temuan belum lengkap</span>
+                                <span class="sc-toggle">
+                                    <input v-model="localConfig.dm_escalation_enabled" type="checkbox" class="sc-toggle-input" />
+                                    <span class="sc-toggle-track" aria-hidden="true"><span class="sc-toggle-knob" /></span>
+                                </span>
+                            </label>
+                            <label class="sc-toggle-row">
                                 <span class="sc-toggle-text">Notifikasi All-Clear otomatis saat temuan tuntas</span>
                                 <span class="sc-toggle">
                                     <input v-model="localConfig.notify_all_clear" type="checkbox" class="sc-toggle-input" />
@@ -575,10 +656,16 @@ function toggleCategoryAuditRules(categoryId, value) {
                                     <span>Aktifkan perintah bot WhatsApp</span>
                                     <div class="sc-cmd-chips">
                                         <code class="sc-cmd-chip">!cepu</code>
+                                        <code class="sc-cmd-chip">!cepu jadwal</code>
                                         <code class="sc-cmd-chip">!cepu saya</code>
                                         <code class="sc-cmd-chip">!cepu bht</code>
+                                        <code class="sc-cmd-chip">!cepu tahanan</code>
+                                        <code class="sc-cmd-chip">!cepu upaya</code>
                                         <code class="sc-cmd-chip">!cepu sore</code>
-                                        <code class="sc-cmd-chip">!cepu audit</code>
+                                        <code class="sc-cmd-chip">!cepu rekap</code>
+                                        <code class="sc-cmd-chip">!cepu 62</code>
+                                        <code class="sc-cmd-chip">!cepu ok 62</code>
+                                        <code class="sc-cmd-chip">!cepu tunda 62 alasan</code>
                                     </div>
                                 </div>
                                 <span class="sc-toggle">
@@ -600,8 +687,9 @@ function toggleCategoryAuditRules(categoryId, value) {
                         <label class="sc-field">
                             <span>Gaya Format Pesan WA</span>
                             <select v-model="localConfig.wa_format" class="sc-input">
-                                <option value="compact">Ringkas 1-Baris (Rekomendasi HP)</option>
-                                <option value="detailed">Lengkap (Rincian kalimat penuh)</option>
+                                <option value="image">Screenshot + Pembuka Singkat (Rekomendasi)</option>
+                                <option value="compact">Teks Ringkas 1-Baris</option>
+                                <option value="detailed">Teks Lengkap (Kalimat Penuh)</option>
                             </select>
                         </label>
                     </div>
@@ -624,6 +712,16 @@ function toggleCategoryAuditRules(categoryId, value) {
                             <label class="sc-field">
                                 <span>Selesai (WIB)</span>
                                 <input v-model="localConfig.work_end_hour" type="time" class="sc-input sc-time-input" />
+                            </label>
+                            <label class="sc-field">
+                                <span>Jeda Sidang (mnt)</span>
+                                <input
+                                    v-model.number="localConfig.hearing_grace_minutes"
+                                    type="number"
+                                    min="0"
+                                    max="240"
+                                    class="sc-input sc-time-input"
+                                />
                             </label>
                         </div>
                     </div>
@@ -706,8 +804,10 @@ function toggleCategoryAuditRules(categoryId, value) {
                             </div>
                             <div class="sc-slot-bottom">
                                 <select v-model="slot.scope" class="sc-input sc-slot-scope-select" aria-label="Cakupan alarm">
-                                    <option value="bht_morning">BHT &amp; Unggah Pagi (08:00)</option>
-                                    <option value="sidang_and_bht">Sidang &amp; BHT Sore (15:00)</option>
+                                    <option value="morning_schedule">Jadwal Sidang Pagi (07:45)</option>
+                                    <option value="bht_morning">BHT &amp; Inzage Pagi (08:00)</option>
+                                    <option value="sidang_and_bht">Sidang, BHT &amp; Inzage Sore (15:00 / 16:00)</option>
+                                    <option value="weekly_recap">Rekap Kepatuhan Mingguan (Jumat)</option>
                                     <option value="today">Sidang Hari Ini (H+0)</option>
                                     <option value="prev_workday">Sidang H-1 Kerja</option>
                                     <option value="audit_all">Audit Keseluruhan EIS</option>
@@ -725,8 +825,10 @@ function toggleCategoryAuditRules(categoryId, value) {
                         </div>
                         <div class="sc-slot-bottom">
                             <select v-model="newSlot.scope" class="sc-input sc-slot-scope-select" aria-label="Cakupan slot baru">
-                                <option value="bht_morning">BHT &amp; Unggah Pagi (08:00)</option>
-                                <option value="sidang_and_bht">Sidang &amp; BHT Sore (15:00)</option>
+                                <option value="morning_schedule">Jadwal Sidang Pagi (07:45)</option>
+                                <option value="bht_morning">BHT &amp; Inzage Pagi (08:00)</option>
+                                <option value="sidang_and_bht">Sidang, BHT &amp; Inzage Sore (15:00 / 16:00)</option>
+                                <option value="weekly_recap">Rekap Kepatuhan Mingguan (Jumat)</option>
                                 <option value="today">Hari Ini (H+0)</option>
                                 <option value="prev_workday">H-1 Kerja</option>
                                 <option value="audit_all">Audit Keseluruhan EIS</option>
@@ -758,6 +860,30 @@ function toggleCategoryAuditRules(categoryId, value) {
                     </div>
                 </section>
             </div>
+
+            <section class="sc-card sc-mt">
+                <h2 class="sc-card-title">Perkara Ditunda Hari Ini (Snooze via !cepu tunda)</h2>
+                <div v-if="!snoozes || snoozes.length === 0" class="sc-empty-sm">
+                    Belum ada perkara yang ditunda hari ini. Di grup WA ketik <code>!cepu tunda &lt;nomor&gt; &lt;alasan&gt;</code> untuk menunda pengingat berulang 1 hari.
+                </div>
+                <div v-else class="sc-snooze-list">
+                    <div v-for="sn in snoozes" :key="sn.id" class="sc-snooze-item">
+                        <div>
+                            <strong class="sc-mono">{{ sn.nomor_perkara }}</strong>
+                            <span class="sc-meta-line"> — {{ sn.reason }}</span>
+                            <div class="sc-meta-line">Oleh {{ sn.created_by || 'Petugas' }} · {{ formatTimestamp(sn.created_at) }}</div>
+                        </div>
+                        <button
+                            type="button"
+                            class="sc-btn sc-btn-sm sc-btn-ghost"
+                            :disabled="adminWriteLocked"
+                            @click="emit('delete-snooze', sn.id)"
+                        >
+                            Batalkan Snooze
+                        </button>
+                    </div>
+                </div>
+            </section>
 
             <section class="sc-card sc-mt">
                 <h2 class="sc-card-title">Riwayat Alarm WhatsApp</h2>

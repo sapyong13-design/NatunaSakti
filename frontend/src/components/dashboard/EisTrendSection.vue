@@ -119,10 +119,10 @@ const chart = computed(() => {
 .eis-trend-pt circle { fill: var(--bg2); stroke: var(--accent); stroke-width: 2.2; transition: r 150ms ease, fill 150ms ease; }
 .eis-trend-pt:hover circle { r: 5.5; }
 .eis-trend-pt.is-active circle { fill: var(--accent); stroke: var(--bg2); }
-.eis-trend-val { font-size: 9.5px; font-weight: 700; fill: var(--text-2); font-variant-numeric: tabular-nums; }
-.eis-trend-pt.is-active .eis-trend-val { fill: var(--accent); font-weight: 800; }
-.eis-trend-lbl { font-size: 10px; fill: var(--text-2); font-weight: 600; }
-.eis-trend-pt.is-active .eis-trend-lbl { fill: var(--accent); font-weight: 800; }
+.eis-trend-val { font-size: 0.59375rem; font-weight: 700; fill: var(--text-2); font-variant-numeric: tabular-nums; }
+.eis-trend-pt.is-active .eis-trend-val { fill: var(--accent); font-weight: 700; }
+.eis-trend-lbl { font-size: 0.625rem; fill: var(--text-2); font-weight: 600; }
+.eis-trend-pt.is-active .eis-trend-lbl { fill: var(--accent); font-weight: 700; }
 .eis-trend-table { width: 100%; border-collapse: collapse; font-size: .82rem; font-variant-numeric: tabular-nums; }
 .eis-trend-table th, .eis-trend-table td { padding: .48rem .6rem; border-bottom: 1px solid var(--border); text-align: end; }
 .eis-trend-table th:first-child, .eis-trend-table td:first-child { text-align: start; }

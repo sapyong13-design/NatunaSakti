@@ -165,7 +165,7 @@ onBeforeUnmount(() => {
                     </li>
                 </ul>
                 <p v-else-if="empty" class="cp-empty">Tidak ada yang cocok.</p>
-                <p v-else class="cp-hint">
+                <p v-if="!empty" class="cp-hint" :class="{ 'cp-hint--footer': filtered.length > 0 }">
                     <span><kbd>↑</kbd><kbd>↓</kbd> pilih</span>
                     <span><kbd>Enter</kbd> buka</span>
                     <span><kbd>Esc</kbd> tutup</span>
@@ -197,5 +197,6 @@ onBeforeUnmount(() => {
 .cp-detail { grid-column: 2; color: var(--text-2); font-size: .82rem; overflow-wrap: anywhere; }
 .cp-empty, .cp-hint { margin: 0; padding: .85rem 1.2rem 1rem; color: var(--text-2); font-size: .86rem; }
 .cp-hint { display: flex; gap: 1rem; flex-wrap: wrap; }
-.cp-hint kbd { margin-inline-end: .2rem; padding: .1rem .38rem; border: 1px solid var(--border); border-radius: 4px; background: var(--bg3); font: inherit; font-size: .78rem; }
+.cp-hint--footer { border-top: 1px solid var(--border); padding: .6rem 1.2rem; font-size: .78rem; background: var(--surface-2, var(--bg2)); }
+.cp-hint kbd { margin-inline-end: .2rem; padding: .1rem .38rem; border: 1px solid var(--border); border-radius: 4px; background: var(--bg3); font-family: var(--font-mono, monospace); font-size: .76rem; }
 </style>

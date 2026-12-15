@@ -24,10 +24,16 @@ test('full sync caches assignments atomically and preserves them on failed read/
     const row = { id: 7, perkara_id: 1, tahapan_id: 10, tanggal_penetapan: '2026-02-02', urutan: 1,
       jabatan_hakim_id: 3, jabatan_hakim_nama: 'Hakim Tunggal', hakim_id: 9, hakim_nama: 'Hakim A',
       aktif: 'T', tanggal_tidak_aktif: '2026-03-01', diganti_oleh_id: null };
-    service.readSource = async () => ({ ...source(), hakim: [row, row] });
+    service.readSource = async () => ({
+      ...source(),
+      hakim: [row, row],
+      panitera: [{ id: 12, perkara_id: 1, tahapan_id: 10, tanggal_penetapan: '2026-02-02', urutan: 1, panitera_id: 31, panitera_nama: 'PP Test', aktif: 'Y' }]
+    });
     await service.saveToDatabase(await service.fetchSIPPData());
     assert.equal(db.prepare('SELECT COUNT(*) n FROM hakim_assignment').get().n, 1);
     assert.equal(db.prepare('SELECT aktif FROM hakim_assignment').get().aktif, 'T');
+    assert.equal(db.prepare('SELECT COUNT(*) n FROM panitera_assignment').get().n, 1);
+    assert.equal(db.prepare('SELECT jenis_perkara FROM panitera_assignment').get().jenis_perkara, 'Pidana');
     db.exec("CREATE TRIGGER reject_hakim BEFORE INSERT ON hakim_assignment BEGIN SELECT RAISE(ABORT,'assignment failure'); END");
     service.readSource = async () => ({ ...source('Y', 'rollback'), hakim: [{ ...row, id: 8 }] });
     await assert.rejects(service.saveToDatabase(await service.fetchSIPPData()), /assignment failure/);

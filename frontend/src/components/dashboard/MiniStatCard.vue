@@ -54,7 +54,7 @@ const hasDecimals = computed(() => {
 <style scoped>
 .ns-c-mini-card {
     background: var(--bg-2, #fff);
-    border-radius: 12px;
+    border-radius: var(--radius-lg, 12px);
     padding: 15px 17px;
     border: 1px solid var(--border);
     border-top: 2px solid color-mix(in srgb, var(--p3-cyan, var(--accent)) 45%, var(--border));
@@ -83,11 +83,11 @@ const hasDecimals = computed(() => {
 }
 
 .ns-stat-label {
-    font-size: 0.78rem;
+    font-family: var(--font-display);
+    font-size: 0.95rem;
     font-weight: 700;
-    color: var(--text-2);
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
+    color: var(--text);
+    letter-spacing: -0.01em;
 }
 
 .ns-c-mini-value {
@@ -136,7 +136,7 @@ const hasDecimals = computed(() => {
     font-weight: 700;
     color: var(--text-3);
     padding: 2px 8px;
-    border-radius: 4px;
+    border-radius: var(--radius-sm, 6px);
     background: var(--surface-2);
 }
 

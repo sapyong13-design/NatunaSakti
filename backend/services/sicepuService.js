@@ -19,6 +19,8 @@ const {
     parseTimeHHMM,
     resolveEscalationHeader,
     formatDashboardFooter,
+    buildContactLookup,
+    resolveStaffRecipients,
     evaluateHearingsSnapshot,
     formatWhatsAppAlert
 } = require('../lib/sicepuRules');
@@ -32,6 +34,169 @@ const {
     formatPersonalWhatsAppAlert,
     computeStaffComplianceStats
 } = require('../lib/sicepuAudit');
+const {
+    buildImageAlertCaption,
+    renderSiCepuCardPng,
+    renderSiCepuCardPages
+} = require('../lib/sicepuCardRenderer');
+
+const VALID_WA_FORMATS = new Set(['image', 'compact', 'detailed']);
+const HEARING_RULE_LABEL_MAP = Object.fromEntries(RULE_META.map(r => [r.id, r.shortLabel || r.label]));
+
+function extractCardStaffNames(staffSummary, staffRaw) {
+    const fromSummary = role =>
+        (Array.isArray(staffSummary?.[role]) ? staffSummary[role] : [])
+            .map(p => p?.name)
+            .filter(Boolean);
+    const pSum = fromSummary('panitera');
+    const jSum = fromSummary('jurusita');
+    if (pSum.length > 0 || jSum.length > 0) {
+        return { panitera: pSum, jurusita: jSum };
+    }
+    const fromRaw = role =>
+        (Array.isArray(staffRaw?.[role]) ? staffRaw[role] : [])
+            .map(p => p?.panitera_nama || p?.jurusita_nama || p?.name)
+            .filter(Boolean);
+    return { panitera: fromRaw('panitera'), jurusita: fromRaw('jurusita') };
+}
+
+function mapHearingToCardRow(h) {
+    const findings = (h.findings || []).map(f => ({
+        ruleLabel: HEARING_RULE_LABEL_MAP[f.ruleId] || f.ruleId || 'Temuan',
+        severity: f.severity === 'warning' ? 'warning' : 'error',
+        detail: f.message || '',
+        urgent24h: Boolean(f.urgent24h)
+    }));
+    const hasCrit = findings.some(f => f.severity === 'error');
+    return {
+        nomor_perkara: h.nomor_perkara,
+        urutan: h.urutan,
+        jam: h.jam_sidang_short || '',
+        sampaiJam: h.sampai_jam_short || '',
+        ruangan: h.ruangan || '',
+        agenda: h.agenda || '',
+        severity: hasCrit ? 'error' : 'warning',
+        findings,
+        staff: extractCardStaffNames(h.staffSummary, h.staff)
+    };
+}
+
+function mapScheduleToCardRow(h) {
+    return {
+        nomor_perkara: h.nomor_perkara,
+        urutan: h.urutan,
+        jam: h.jam_sidang_short || '',
+        sampaiJam: h.sampai_jam_short || '',
+        ruangan: h.ruangan || '',
+        agenda: h.agenda || '',
+        upcoming: Boolean(h.upcoming),
+        findingCount: Array.isArray(h.findings) ? h.findings.length : 0,
+        staff: extractCardStaffNames(h.staffSummary, h.staff)
+    };
+}
+
+function mapDetentionToCardRow(d) {
+    return {
+        nomor_perkara: d.nomor_perkara,
+        maxSampai: d.maxSampai || '',
+        dueLabel: d.dueLabel || '',
+        severity: d.severity || 'critical',
+        detail: d.detail || '',
+        staff: extractCardStaffNames(d.staffSummary, d.staff)
+    };
+}
+
+function mapMinutasiToCardRow(m) {
+    return {
+        nomor_perkara: m.nomor_perkara,
+        tanggal_putusan: m.tanggal_putusan || '',
+        limitDays: m.limitDays || 7,
+        dueLabel: m.dueLabel || '',
+        severity: m.severity || 'warning',
+        detail: m.detail || '',
+        staff: extractCardStaffNames(m.staffSummary, m.staff)
+    };
+}
+
+function mapAppealToCardRow(a) {
+    return {
+        nomor_perkara: a.nomor_perkara,
+        eventDate: a.eventDate || '',
+        typeLabel: a.typeLabel || 'Upaya Hukum',
+        dueLabel: a.dueLabel || '',
+        severity: a.severity || 'warning',
+        detail: a.detail || '',
+        staff: extractCardStaffNames(a.staffSummary, a.staff)
+    };
+}
+
+function normalizeCaseKey(raw) {
+    return String(raw || '').trim().toLowerCase();
+}
+
+function mapAuditCaseToCardRow(entry, criticalOnly = false) {
+    const sourceFindings = criticalOnly
+        ? (entry.findings || []).filter(f => f.severity === 'critical' && f.actionable !== false)
+        : (entry.findings || []);
+    if (sourceFindings.length === 0) return null;
+    const grouped = new Map();
+    for (const f of sourceFindings) {
+        const key = `${f.ruleId}::${f.detail}`;
+        if (!grouped.has(key)) {
+            grouped.set(key, {
+                ruleLabel: f.ruleLabel || f.ruleId || 'Audit',
+                severity: f.severity === 'critical' ? 'error' : 'warning',
+                detail: f.detail || '',
+                dueLabel: f.dueLabel || '',
+                repeatCount: 1
+            });
+        } else {
+            grouped.get(key).repeatCount += 1;
+        }
+    }
+    const hasCrit = sourceFindings.some(f => f.severity === 'critical');
+    return {
+        nomor_perkara: entry.nomor_perkara,
+        highestSeverity: hasCrit ? 'critical' : 'warning',
+        totalFindings: sourceFindings.length,
+        findings: Array.from(grouped.values()).slice(0, 6),
+        staff: extractCardStaffNames(entry.staffSummary, entry.staff)
+    };
+}
+
+function mapBhtToCardRow(item) {
+    return {
+        nomor_perkara: item.nomor_perkara,
+        putusDate: item.tanggal_putusan || '',
+        stage: item.stage,
+        daysUntilBht: item.daysUntilBht,
+        ruleLabel: item.ruleLabel || '',
+        dueDate: item.bhtDueDate || '',
+        tasks: Array.isArray(item.tasks) ? item.tasks : [],
+        staff: extractCardStaffNames(item.staffSummary, item.staff)
+    };
+}
+
+function mapBhtUpcomingToCardRow(u) {
+    return {
+        nomor_perkara: u.nomor_perkara,
+        minutasi: Boolean(u.tanggal_minutasi),
+        dueDate: u.bhtDueDate ? formatShortIndoDate(u.bhtDueDate) : '',
+        daysUntilBht: u.daysUntilBht
+    };
+}
+
+function mapInzageToCardRow(item) {
+    return {
+        nomor_perkara: item.nomor_perkara,
+        permohonanBanding: item.permohonan_banding || '',
+        workdaysElapsed: item.workdaysElapsed,
+        remainingWorkdays: item.remainingWorkdays,
+        stage: item.stage,
+        tasks: Array.isArray(item.tasks) ? item.tasks : [],
+        staff: extractCardStaffNames(item.staffSummary, item.staff)
+    };
+}
 
 const READER_SCRIPT = path.join(__dirname, '../scripts/read-sipp-db.py');
 const VALID_ROLES = new Set(['panitera', 'jurusita', 'hakim']);
@@ -93,15 +258,19 @@ function isValidIsoDate(value) {
 }
 
 class SiCepuService {
-    constructor({ db, whatsappService, sippReader = null, getLastSyncAt = null, logger = console } = {}) {
+    constructor({ db, whatsappService, sippReader = null, getLastSyncAt = null, imageRenderer = renderSiCepuCardPng, logger = console } = {}) {
         if (!db) throw new Error('db wajib diisi untuk SiCepuService');
         this.db = db;
         this.whatsappService = whatsappService || null;
         this.sippReader = sippReader || createDefaultReader();
         this.getLastSyncAt = getLastSyncAt || (() => null);
+        this.imageRenderer = imageRenderer;
         this.logger = logger;
         this.checkInFlight = null;
-        this.lastCommandAt = 0;
+        this.commandCooldowns = new Map();
+        this.consecutiveSippFailures = 0;
+        this.lastAdminAlertAt = new Map();
+        this.dmSentDailyKeys = new Set();
         this._ensureSchema();
     }
 
@@ -179,7 +348,62 @@ class SiCepuService {
                 all_clear INTEGER NOT NULL DEFAULT 0,
                 updated_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS sicepu_snoozes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                snooze_date TEXT NOT NULL,
+                nomor_perkara TEXT NOT NULL,
+                normalized_case TEXT NOT NULL,
+                reason TEXT NOT NULL,
+                created_by TEXT,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_sicepu_snoozes_date_case
+                ON sicepu_snoozes(snooze_date, normalized_case);
         `);
+    }
+
+    listSnoozes(date = null) {
+        const target = isValidIsoDate(date) ? date : todayJakarta(new Date());
+        return this.db
+            .prepare('SELECT id, snooze_date, nomor_perkara, normalized_case, reason, created_by, created_at FROM sicepu_snoozes WHERE snooze_date = ? ORDER BY id DESC')
+            .all(target);
+    }
+
+    addSnooze({ nomorPerkara, reason, createdBy = null, date = null } = {}) {
+        const cleanCase = String(nomorPerkara || '').trim();
+        if (!cleanCase) throw new Error('Nomor perkara untuk snooze wajib diisi.');
+        const cleanReason = String(reason || '').trim().slice(0, 200);
+        if (cleanReason.length < 3) throw new Error('Alasan tunda (snooze) minimal 3 karakter.');
+        const snoozeDate = isValidIsoDate(date) ? date : todayJakarta(new Date());
+        const norm = normalizeCaseKey(cleanCase);
+        const nowIso = new Date().toISOString();
+        this.db.prepare('DELETE FROM sicepu_snoozes WHERE snooze_date = ? AND normalized_case = ?').run(snoozeDate, norm);
+        const info = this.db
+            .prepare(
+                `INSERT INTO sicepu_snoozes (snooze_date, nomor_perkara, normalized_case, reason, created_by, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?)`
+            )
+            .run(snoozeDate, cleanCase, norm, cleanReason, createdBy || null, nowIso);
+        return this.db.prepare('SELECT * FROM sicepu_snoozes WHERE id = ?').get(info.lastInsertRowid);
+    }
+
+    deleteSnooze(id) {
+        const cleanId = Number(id);
+        if (!Number.isInteger(cleanId) || cleanId <= 0) {
+            throw new Error('ID snooze tidak valid.');
+        }
+        const info = this.db.prepare('DELETE FROM sicepu_snoozes WHERE id = ?').run(cleanId);
+        return { deleted: info.changes > 0, id: cleanId };
+    }
+
+    _getSnoozedMap(date) {
+        const map = new Map();
+        for (const row of this.listSnoozes(date)) {
+            map.set(row.normalized_case, row);
+        }
+        return map;
     }
 
     getAdminPinStatus() {
@@ -250,6 +474,11 @@ class SiCepuService {
             ...DEFAULT_CONFIG,
             include_audit_in_alarm: false,
             ...stored,
+            hearing_grace_minutes: Number.isFinite(Number(stored.hearing_grace_minutes))
+                ? Math.max(0, Math.min(240, Number(stored.hearing_grace_minutes)))
+                : DEFAULT_CONFIG.hearing_grace_minutes,
+            dm_escalation_enabled: Boolean(stored.dm_escalation_enabled),
+            admin_it_phone: String(stored.admin_it_phone || '').trim(),
             rules: { ...DEFAULT_RULES, ...(stored.rules || {}) },
             audit_rules: { ...DEFAULT_AUDIT_RULES, ...(stored.audit_rules || {}) },
             slots: Array.isArray(stored.slots) ? stored.slots : DEFAULT_SLOTS.map(s => ({ ...s })),
@@ -269,10 +498,32 @@ class SiCepuService {
             'send_clean_summary',
             'include_audit_in_alarm',
             'notify_all_clear',
-            'bot_commands_enabled'
+            'bot_commands_enabled',
+            'dm_escalation_enabled'
         ];
         for (const field of booleanFields) {
             if (patch[field] !== undefined) next[field] = Boolean(patch[field]);
+        }
+
+        if (patch.hearing_grace_minutes !== undefined) {
+            const grace = Number(patch.hearing_grace_minutes);
+            if (!Number.isInteger(grace) || grace < 0 || grace > 240) {
+                throw new Error('Jeda setelah jam sidang selesai harus bilangan bulat 0–240 menit.');
+            }
+            next.hearing_grace_minutes = grace;
+        }
+
+        if (patch.admin_it_phone !== undefined) {
+            const rawAdmin = String(patch.admin_it_phone || '').trim();
+            if (!rawAdmin) {
+                next.admin_it_phone = '';
+            } else {
+                const normalized = normalizePhone(rawAdmin);
+                if (!normalized) {
+                    throw new Error('Nomor WhatsApp Admin IT tidak valid (contoh: 081234567890).');
+                }
+                next.admin_it_phone = normalized;
+            }
         }
 
         if (patch.wa_group_by !== undefined) {
@@ -280,7 +531,7 @@ class SiCepuService {
         }
 
         if (patch.wa_format !== undefined) {
-            next.wa_format = patch.wa_format === 'detailed' ? 'detailed' : 'compact';
+            next.wa_format = VALID_WA_FORMATS.has(patch.wa_format) ? patch.wa_format : 'image';
         }
 
         if (patch.dashboard_url !== undefined) {
@@ -357,7 +608,16 @@ class SiCepuService {
             if (!Array.isArray(patch.slots)) {
                 throw new Error('slots harus berupa array.');
             }
-            const validScopes = new Set(['today', 'prev_workday', 'audit_all', 'combined', 'bht_morning', 'sidang_and_bht']);
+            const validScopes = new Set([
+                'today',
+                'prev_workday',
+                'audit_all',
+                'combined',
+                'bht_morning',
+                'sidang_and_bht',
+                'morning_schedule',
+                'weekly_recap'
+            ]);
             const seenIds = new Set();
             next.slots = patch.slots.map((slot, index) => {
                 const time = parseTimeHHMM(slot?.time);
@@ -369,7 +629,10 @@ class SiCepuService {
                     id = `slot-${time.replace(':', '')}-${scope}-${index + 1}`;
                 }
                 seenIds.add(id);
-                return { id, time, label, scope, enabled: slot?.enabled !== false };
+                const days = Array.isArray(slot?.days)
+                    ? Array.from(new Set(slot.days.map(Number).filter(d => Number.isInteger(d) && d >= 0 && d <= 6)))
+                    : undefined;
+                return { id, time, label, scope, ...(days && days.length > 0 ? { days } : {}), enabled: slot?.enabled !== false };
             });
         }
 
@@ -549,7 +812,8 @@ class SiCepuService {
                 const context = {
                     today,
                     currentTime: currentTimeJakarta(now),
-                    onlyAfterHearingTime: config.only_after_hearing_time
+                    onlyAfterHearingTime: config.only_after_hearing_time,
+                    hearingGraceMinutes: Number(config.hearing_grace_minutes ?? 30)
                 };
                 const upsertSnapshot = this.db.prepare(
                     `INSERT INTO sicepu_snapshots (target_date, checked_at, hearing_count, finding_count, case_with_findings, payload_json, error)
@@ -644,6 +908,8 @@ class SiCepuService {
                 });
                 tx();
 
+                this.consecutiveSippFailures = 0;
+
                 let allClearOutcome = null;
                 if (trigger === 'cron') {
                     allClearOutcome = await this.maybeSendAllClear(now);
@@ -651,6 +917,13 @@ class SiCepuService {
 
                 return { trigger, checkedAt, dates: targetDates, results, auditSummary, allClearOutcome };
             } catch (error) {
+                this.consecutiveSippFailures += 1;
+                if (this.consecutiveSippFailures >= 3) {
+                    this.notifyAdminHealth(
+                        'sipp_fail',
+                        `⚠️ *[Si Cepu · System Health]*\nPembacaan database SIPP gagal ${this.consecutiveSippFailures}x berturut-turut.\nError: ${error.message}\nMohon periksa koneksi VPN / MySQL SIPP.`
+                    ).catch(() => {});
+                }
                 const nowIso = new Date().toISOString();
                 const updateErr = this.db.prepare(
                     `INSERT INTO sicepu_snapshots (target_date, checked_at, hearing_count, finding_count, case_with_findings, payload_json, error)
@@ -670,6 +943,42 @@ class SiCepuService {
         })();
 
         return this.checkInFlight;
+    }
+
+    async notifyAdminHealth(key, message, { now = new Date(), minIntervalMs = 3600000 } = {}) {
+        const config = this.getConfig();
+        const adminPhone = normalizePhone(config.admin_it_phone);
+        if (!adminPhone) return { skipped: true, reason: 'no_admin_phone' };
+        if (!this.whatsappService?.isConnected() || typeof this.whatsappService.sendDirectMessage !== 'function') {
+            return { skipped: true, reason: 'wa_offline' };
+        }
+        const nowMs = now.getTime();
+        const prevMs = this.lastAdminAlertAt.get(key) || 0;
+        if (nowMs - prevMs < minIntervalMs) {
+            return { skipped: true, reason: 'rate_limited' };
+        }
+        this.lastAdminAlertAt.set(key, nowMs);
+        try {
+            const res = await this.whatsappService.sendDirectMessage(adminPhone, String(message || ''));
+            return { sent: true, messageId: res?.messageId || null, phone: adminPhone };
+        } catch (err) {
+            this.logger.warn('[SiCepu-Health] Gagal kirim DM ke Admin IT:', err.message);
+            return { sent: false, error: err.message };
+        }
+    }
+
+    async handleWhatsAppConnectionEvent(event = {}) {
+        if (!event || !event.type) return;
+        if (event.type === 'reconnected') {
+            const attempts = Number(event.attempts || 0);
+            return this.notifyAdminHealth(
+                'wa_reconnect',
+                `ℹ️ *[Si Cepu · WhatsApp Pulih]*\nKoneksi WhatsApp tersambung kembali${attempts > 0 ? ` setelah ${attempts}x percobaan ulang` : ''}. Bot Si Cepu kembali aktif memantau.`
+            );
+        }
+        if (event.type === 'logged_out') {
+            this.logger.warn('[SiCepu-WA] Sesi WhatsApp ter-logout; scan QR ulang diperlukan di NatunaSakti.');
+        }
     }
 
     _lookupLocalCaseIds(nomorList = []) {
@@ -742,7 +1051,11 @@ class SiCepuService {
         const caseMap = this._lookupLocalCaseIds([
             ...evaluated.byCase.map(c => c.nomor_perkara),
             ...(evaluated.bhtReminders || []).map(r => r.nomor_perkara),
-            ...(evaluated.bhtUpcoming || []).map(u => u.nomor_perkara)
+            ...(evaluated.bhtUpcoming || []).map(u => u.nomor_perkara),
+            ...(evaluated.inzageReminders || []).map(z => z.nomor_perkara),
+            ...(evaluated.detentionReminders || []).map(d => d.nomor_perkara),
+            ...(evaluated.minutasiReminders || []).map(m => m.nomor_perkara),
+            ...(evaluated.appealReminders || []).map(a => a.nomor_perkara)
         ]);
         const matchPhone = this._buildContactMatcher(contacts);
         const byCase = evaluated.byCase.map(entry => ({
@@ -752,29 +1065,23 @@ class SiCepuService {
         }));
         const caseIdLookup = new Map(caseMap);
         for (const c of byCase) caseIdLookup.set(c.nomor_perkara, c.local_case_id);
-        const items = evaluated.items.map(item => ({
-            ...item,
-            local_case_id: caseIdLookup.get(item.nomor_perkara) || null,
-            staffSummary: this._enrichStaffSummary(item.staff, matchPhone)
-        }));
-        const byRule = evaluated.byRule.map(group => ({
-            ...group,
-            items: group.items.map(item => ({
+        const enrichList = list =>
+            (list || []).map(item => ({
                 ...item,
                 local_case_id: caseIdLookup.get(item.nomor_perkara) || null,
                 staffSummary: this._enrichStaffSummary(item.staff, matchPhone)
-            }))
+            }));
+        const items = enrichList(evaluated.items);
+        const byRule = evaluated.byRule.map(group => ({
+            ...group,
+            items: enrichList(group.items)
         }));
-        const bhtReminders = (evaluated.bhtReminders || []).map(item => ({
-            ...item,
-            local_case_id: caseIdLookup.get(item.nomor_perkara) || null,
-            staffSummary: this._enrichStaffSummary(item.staff, matchPhone)
-        }));
-        const bhtUpcoming = (evaluated.bhtUpcoming || []).map(item => ({
-            ...item,
-            local_case_id: caseIdLookup.get(item.nomor_perkara) || null,
-            staffSummary: this._enrichStaffSummary(item.staff, matchPhone)
-        }));
+        const bhtReminders = enrichList(evaluated.bhtReminders);
+        const bhtUpcoming = enrichList(evaluated.bhtUpcoming);
+        const inzageReminders = enrichList(evaluated.inzageReminders);
+        const detentionReminders = enrichList(evaluated.detentionReminders);
+        const minutasiReminders = enrichList(evaluated.minutasiReminders);
+        const appealReminders = enrichList(evaluated.appealReminders);
         return {
             hasSnapshot: true,
             targetDate: row.target_date,
@@ -785,7 +1092,11 @@ class SiCepuService {
             byCase,
             byRule,
             bhtReminders,
-            bhtUpcoming
+            bhtUpcoming,
+            inzageReminders,
+            detentionReminders,
+            minutasiReminders,
+            appealReminders
         };
     }
 
@@ -804,7 +1115,8 @@ class SiCepuService {
                 summary: evaluateHearingsSnapshot([], config.rules, {
                     today: todayJakarta(now),
                     currentTime: currentTimeJakarta(now),
-                    onlyAfterHearingTime: config.only_after_hearing_time
+                    onlyAfterHearingTime: config.only_after_hearing_time,
+                    hearingGraceMinutes: Number(config.hearing_grace_minutes ?? 30)
                 }).summary
             };
         }
@@ -819,7 +1131,8 @@ class SiCepuService {
         const evaluated = evaluateHearingsSnapshot(rawHearings, config.rules, {
             today: todayJakarta(now),
             currentTime: currentTimeJakarta(now),
-            onlyAfterHearingTime: config.only_after_hearing_time
+            onlyAfterHearingTime: config.only_after_hearing_time,
+            hearingGraceMinutes: Number(config.hearing_grace_minutes ?? 30)
         });
 
         const caseMap = this._lookupLocalCaseIds(evaluated.hearings.map(h => h.nomor_perkara));
@@ -898,10 +1211,35 @@ class SiCepuService {
             ruleMeta: RULE_META,
             waStatus,
             recentLogs,
+            snoozes: this.listSnoozes(today),
+            safetyNotice: this._buildSafetyNotice(now, config),
             lastFullSync: this.getLastSyncAt(),
             contactsCount: contacts.length,
             contactsReadyCount: contacts.filter(c => c.active && c.phone).length
         };
+    }
+
+    _buildSafetyNotice(now = new Date(), config = null) {
+        const cfg = config || this.getConfig();
+        const today = todayJakarta(now);
+        const hhmm = currentTimeJakarta(now);
+        if (!isWorkday(today, isHoliday)) {
+            return {
+                isWarning: true,
+                code: 'non_workday',
+                label: 'Hari Ini Libur / Akhir Pekan',
+                reason: `Tanggal ${formatShortIndoDate(today)} bukan hari kerja PN. Pengiriman otomatis dijeda, pastikan dulu sebelum kirim manual.`
+            };
+        }
+        if (hhmm < cfg.work_start_hour || hhmm > cfg.work_end_hour) {
+            return {
+                isWarning: true,
+                code: 'outside_work_hours',
+                label: 'Di Luar Jam Kerja',
+                reason: `Saat ini ${hhmm} WIB (di luar jam kerja ${cfg.work_start_hour}–${cfg.work_end_hour} WIB). Pertimbangkan kembali sebelum mengirim ke grup.`
+            };
+        }
+        return { isWarning: false, code: null, label: null, reason: null };
     }
 
     resolveTargetDate({ targetDate = null, slotId = null, scope = null } = {}, now = new Date()) {
@@ -911,6 +1249,12 @@ class SiCepuService {
         const slot = slotId ? config.slots.find(s => s.id === slotId) : null;
         const slotTime = slot?.time || currentTimeJakarta(now);
         const effectiveScope = scope || slot?.scope || (isValidIsoDate(targetDate) && targetDate === prev ? 'prev_workday' : 'today');
+        if (effectiveScope === 'morning_schedule') {
+            return { targetDate: isValidIsoDate(targetDate) ? targetDate : today, slotLabel: slot?.label || 'Jadwal Sidang Pagi Ini', scope: 'morning_schedule', slotTime };
+        }
+        if (effectiveScope === 'weekly_recap') {
+            return { targetDate: today, slotLabel: slot?.label || 'Rekap Kepatuhan Mingguan', scope: 'weekly_recap', slotTime };
+        }
         if (effectiveScope === 'sidang_and_bht') {
             return { targetDate: today, slotLabel: slot?.label || 'Cek Sidang Ditunda & BHT Sore', scope: 'sidang_and_bht', slotTime };
         }
@@ -931,14 +1275,434 @@ class SiCepuService {
         return { targetDate: resolvedDate, slotLabel, scope: effectiveScope, slotTime };
     }
 
-    _buildAlertForScope({ resolved, config, contacts, now }) {
+    _resolveWaFormat(config, formatOverride = null) {
+        if (VALID_WA_FORMATS.has(formatOverride)) return formatOverride;
+        if (VALID_WA_FORMATS.has(config?.wa_format)) return config.wa_format;
+        return 'image';
+    }
+
+    _hasPriorAlarmToday(targetDate) {
+        if (!targetDate) return false;
+        const row = this.db
+            .prepare(
+                `SELECT id FROM sicepu_alert_logs
+                 WHERE target_date = ? AND status = 'sent' AND finding_count > 0
+                   AND slot_id NOT IN ('test', 'all_clear', 'command')
+                 LIMIT 1`
+            )
+            .get(targetDate);
+        return Boolean(row);
+    }
+
+    _filterSnoozedData({ evalData = null, auditEval = null, snoozedMap = new Map() } = {}) {
+        if (!snoozedMap || snoozedMap.size === 0) {
+            return { evalData, auditEval, snoozedItems: [] };
+        }
+        const matchedMap = new Map();
+        const isSnoozed = nomor => {
+            const key = normalizeCaseKey(nomor);
+            const hit = key ? snoozedMap.get(key) : null;
+            if (hit && !matchedMap.has(key)) {
+                matchedMap.set(key, { nomor_perkara: hit.nomor_perkara || nomor, reason: hit.reason });
+            }
+            return Boolean(hit);
+        };
+
+        const filteredEval = evalData
+            ? {
+                  ...evalData,
+                  hearings: (evalData.hearings || []).filter(h => !(!h.upcoming && h.findings?.length > 0 && isSnoozed(h.nomor_perkara)))
+              }
+            : null;
+        const filteredAudit = auditEval
+            ? {
+                  ...auditEval,
+                  byCase: (auditEval.byCase || []).filter(c => !isSnoozed(c.nomor_perkara)),
+                  bhtReminders: (auditEval.bhtReminders || []).filter(b => !isSnoozed(b.nomor_perkara)),
+                  inzageReminders: (auditEval.inzageReminders || []).filter(z => !isSnoozed(z.nomor_perkara)),
+                  detentionReminders: (auditEval.detentionReminders || []).filter(d => !isSnoozed(d.nomor_perkara)),
+                  minutasiReminders: (auditEval.minutasiReminders || []).filter(m => !isSnoozed(m.nomor_perkara)),
+                  appealReminders: (auditEval.appealReminders || []).filter(a => !isSnoozed(a.nomor_perkara))
+              }
+            : null;
+
+        return {
+            evalData: filteredEval,
+            auditEval: filteredAudit,
+            snoozedItems: Array.from(matchedMap.values())
+        };
+    }
+
+    _computeMorningProgressNote({ targetDate, currentFindings = 0 } = {}) {
+        if (!targetDate) return '';
+        const firstRow = this.db
+            .prepare(
+                `SELECT finding_count FROM sicepu_alert_logs
+                 WHERE target_date = ? AND status = 'sent' AND finding_count > 0
+                   AND slot_id NOT IN ('test', 'all_clear', 'command', 'admin_test')
+                   AND slot_id NOT LIKE '%jadwal%'
+                   AND slot_id NOT LIKE '%jumat%'
+                 ORDER BY id ASC
+                 LIMIT 1`
+            )
+            .get(targetDate);
+        if (!firstRow) return '';
+        const morningCount = Number(firstRow.finding_count || 0);
+        const nowCount = Number(currentFindings || 0);
+        if (morningCount <= 0) return '';
+        if (morningCount > nowCount) {
+            const resolved = morningCount - nowCount;
+            return `Progres sejak pagi: ${resolved} dari ${morningCount} temuan sudah dilengkapi (tersisa ${nowCount}).`;
+        }
+        if (morningCount === nowCount && nowCount > 0) {
+            return `Belum ada pengurangan temuan sejak pengingat sebelumnya (${nowCount} poin tetap aktif).`;
+        }
+        return '';
+    }
+
+    _buildAlertCardPayload({
+        resolved,
+        alert,
+        evalData = null,
+        auditEval = null,
+        dashboardUrl = '',
+        isFollowUp = false,
+        progressNote = '',
+        snoozedItems = [],
+        focusSection = null,
+        now = new Date()
+    }) {
+        const scope = resolved.scope;
+        const sections = [];
+        const actionableHearings = (evalData?.hearings || []).filter(
+            h => !h.upcoming && Array.isArray(h.findings) && h.findings.length > 0
+        );
+
+        const pushBhtSections = () => {
+            const detRows = (auditEval?.detentionReminders || []).map(mapDetentionToCardRow);
+            const bhtRows = (auditEval?.bhtReminders || []).map(mapBhtToCardRow);
+            const inzRows = (auditEval?.inzageReminders || []).map(mapInzageToCardRow);
+            const minRows = (auditEval?.minutasiReminders || []).map(mapMinutasiToCardRow);
+            const appRows = (auditEval?.appealReminders || []).map(mapAppealToCardRow);
+            if (focusSection === 'detention') {
+                if (detRows.length > 0) sections.push({ kind: 'detention', title: 'PRIORITAS: Penahanan Kritis', rows: detRows });
+                return;
+            }
+            if (focusSection === 'inzage') {
+                if (inzRows.length > 0) sections.push({ kind: 'inzage', title: 'Pengingat Inzage Banding (Batas 7 Hari Kerja)', rows: inzRows });
+                return;
+            }
+            if (focusSection === 'appeals') {
+                if (appRows.length > 0) sections.push({ kind: 'appeals', title: 'Upaya Hukum & Delegasi', rows: appRows });
+                return;
+            }
+            if (detRows.length > 0) sections.push({ kind: 'detention', title: 'PRIORITAS: Penahanan Kritis', rows: detRows });
+            if (bhtRows.length > 0) sections.push({ kind: 'bht', title: 'Pengingat BHT & Unggah/Arsip', rows: bhtRows });
+            if (inzRows.length > 0) sections.push({ kind: 'inzage', title: 'Pengingat Inzage Banding (Batas 7 Hari Kerja)', rows: inzRows });
+            if (minRows.length > 0) sections.push({ kind: 'minutasi', title: 'Pengingat Minutasi (H-2 / H-1 / Lewat)', rows: minRows });
+            if (appRows.length > 0) sections.push({ kind: 'appeals', title: 'Upaya Hukum & Delegasi', rows: appRows });
+        };
+
+        if (scope === 'bht_morning') {
+            pushBhtSections();
+            if (!focusSection) {
+                const upRows = (auditEval?.bhtUpcoming || []).map(mapBhtUpcomingToCardRow);
+                if (upRows.length > 0) {
+                    sections.push({ kind: 'bht_upcoming', title: 'Belum Waktunya BHT', rows: upRows });
+                }
+            }
+        } else if (scope === 'audit_all') {
+            const auditRows = (auditEval?.byCase || [])
+                .map(entry => mapAuditCaseToCardRow(entry, false))
+                .filter(Boolean);
+            if (auditRows.length > 0) {
+                sections.push({ kind: 'audit', title: 'Audit Keseluruhan EIS (A–F)', rows: auditRows });
+            }
+        } else if (scope === 'sidang_and_bht') {
+            const detRows = (auditEval?.detentionReminders || []).map(mapDetentionToCardRow);
+            if (detRows.length > 0) {
+                sections.push({ kind: 'detention', title: 'PRIORITAS: Penahanan Kritis', rows: detRows });
+            }
+            const hRows = actionableHearings.map(mapHearingToCardRow);
+            if (hRows.length > 0) {
+                sections.push({ kind: 'hearings', title: 'Sidang Hari Ini', rows: hRows });
+            }
+            const bhtRows = (auditEval?.bhtReminders || []).map(mapBhtToCardRow);
+            if (bhtRows.length > 0) {
+                sections.push({ kind: 'bht', title: 'BHT & Kewajiban Unggah', rows: bhtRows });
+            }
+            const inzRows = (auditEval?.inzageReminders || []).map(mapInzageToCardRow);
+            if (inzRows.length > 0) {
+                sections.push({ kind: 'inzage', title: 'Inzage Banding (Batas 7 Hari Kerja)', rows: inzRows });
+            }
+            const minRows = (auditEval?.minutasiReminders || []).map(mapMinutasiToCardRow);
+            if (minRows.length > 0) {
+                sections.push({ kind: 'minutasi', title: 'Pengingat Minutasi (H-2 / H-1 / Lewat)', rows: minRows });
+            }
+            const appRows = (auditEval?.appealReminders || []).map(mapAppealToCardRow);
+            if (appRows.length > 0) {
+                sections.push({ kind: 'appeals', title: 'Upaya Hukum & Delegasi', rows: appRows });
+            }
+            const upRows = (auditEval?.bhtUpcoming || []).map(mapBhtUpcomingToCardRow);
+            if (upRows.length > 0) {
+                sections.push({ kind: 'bht_upcoming', title: 'Belum Waktunya BHT', rows: upRows });
+            }
+        } else if (scope === 'combined') {
+            const hRows = actionableHearings.map(mapHearingToCardRow);
+            if (hRows.length > 0) {
+                sections.push({ kind: 'hearings', title: 'Sidang Hari Ini', rows: hRows });
+            }
+            const inzRows = (auditEval?.inzageReminders || []).map(mapInzageToCardRow);
+            if (inzRows.length > 0) {
+                sections.push({ kind: 'inzage', title: 'Inzage Banding (Batas 7 Hari Kerja)', rows: inzRows });
+            }
+            const auditRows = (auditEval?.byCase || [])
+                .map(entry => mapAuditCaseToCardRow(entry, true))
+                .filter(Boolean);
+            if (auditRows.length > 0) {
+                sections.push({ kind: 'audit', title: 'Audit EIS Kritis', rows: auditRows });
+            }
+        } else {
+            const hRows = actionableHearings.map(mapHearingToCardRow);
+            if (hRows.length > 0) {
+                const label = scope === 'prev_workday' ? 'Sidang H-1 Kerja' : 'Sidang Tanggal Dipilih';
+                sections.push({ kind: 'hearings', title: label, rows: hRows });
+            }
+        }
+
+        const headerTitle = resolveEscalationHeader({
+            scope: resolved.scope,
+            slotLabel: resolved.slotLabel,
+            slotTime: resolved.slotTime
+        });
+        const checkedWib = `${currentTimeJakarta(now)} WIB`;
+        const plainTitle =
+            headerTitle
+                .replace(/[\p{Extended_Pictographic}\uFE0F\u2705]/gu, '')
+                .replace(/[*`]/g, '')
+                .replace(/\s+/g, ' ')
+                .trim() || 'Si Cepu';
+
+        const cardPayload = {
+            title: plainTitle,
+            subtitle: `${formatShortIndoDate(resolved.targetDate)} · ${resolved.slotLabel}`,
+            findingCount: alert.findingCount,
+            caseCount: alert.caseCount,
+            checkedAt: checkedWib,
+            thirdKpiLabel: 'Diperiksa',
+            thirdKpiValue: checkedWib,
+            dashboardUrl,
+            isFollowUp,
+            progressNote: progressNote || '',
+            snoozedItems,
+            sections
+        };
+
+        const captionMeta = {
+            headerTitle,
+            targetDate: resolved.targetDate,
+            slotLabel: resolved.slotLabel,
+            scope: resolved.scope,
+            progressNote: progressNote || '',
+            findingCount: alert.findingCount,
+            caseCount: alert.caseCount,
+            mentions: alert.mentions,
+            taggedNames: alert.taggedNames,
+            untaggedNames: alert.untaggedNames,
+            dashboardUrl,
+            isFollowUp
+        };
+        const caption = buildImageAlertCaption(captionMeta);
+
+        return { cardPayload, caption, captionMeta, isFollowUp, progressNote };
+    }
+
+    _buildAlertForScope({ resolved, config, contacts, now, formatOverride = null, focusSection = null }) {
         const groupBy = config.wa_group_by === 'case' ? 'case' : 'staff';
-        const waFormat = config.wa_format === 'detailed' ? 'detailed' : 'compact';
+        const effectiveFormat = this._resolveWaFormat(config, formatOverride);
+        const waFormat = effectiveFormat === 'detailed' ? 'detailed' : 'compact';
         const isCompact = waFormat !== 'detailed';
         const dashboardUrl = config.dashboard_url || '';
+        const isFollowUp =
+            this._hasPriorAlarmToday(resolved.targetDate) &&
+            (resolved.scope === 'sidang_and_bht' || String(resolved.slotTime || '') >= '14:30');
+        const snoozedMap = this._getSnoozedMap(resolved.targetDate);
+
+        if (resolved.scope === 'morning_schedule') {
+            const evalData = this._evaluateDateSnapshot(resolved.targetDate, config, contacts, now);
+            const hearings = evalData.hearings || [];
+            const findContact = buildContactLookup(contacts);
+            const mentions = new Set();
+            const taggedNames = new Set();
+            const untaggedNames = new Set();
+            for (const h of hearings) {
+                const recipients = resolveStaffRecipients(h.staff || {}, new Set(config.tag_roles || ['panitera']), config.tag_roles, findContact);
+                for (const rec of recipients) {
+                    if (rec.jid) {
+                        mentions.add(rec.jid);
+                        taggedNames.add(`${rec.roleLabel}: ${rec.name}`);
+                    } else {
+                        untaggedNames.add(`${rec.roleLabel}: ${rec.name}`);
+                    }
+                }
+            }
+            const headerTitle = resolveEscalationHeader({
+                scope: resolved.scope,
+                slotLabel: resolved.slotLabel,
+                slotTime: resolved.slotTime
+            });
+            const lines = [
+                headerTitle,
+                `📅 ${formatShortIndoDate(resolved.targetDate)} · ${resolved.slotLabel}`,
+                `📊 *${hearings.length} jadwal sidang* terdaftar hari ini.`,
+                ''
+            ];
+            if (hearings.length === 0) {
+                lines.push('Tidak ada jadwal sidang terdaftar pada hari ini.');
+            } else {
+                hearings.slice(0, 15).forEach((h, idx) => {
+                    const jamTxt = h.jam_sidang_short ? `${h.jam_sidang_short} WIB` : '-';
+                    lines.push(`${idx + 1}. *${h.nomor_perkara}* (${jamTxt}) · ${h.agenda || '-'}`);
+                });
+                if (hearings.length > 15) lines.push(`…dan *${hearings.length - 15} sidang lainnya*.`);
+            }
+            const mentionArr = Array.from(mentions);
+            if (mentionArr.length > 0) {
+                lines.push('');
+                lines.push(`PP: ${mentionArr.map(j => `@${String(j).split('@')[0]}`).join(' ')}`);
+            }
+            const checkedWib = `${currentTimeJakarta(now)} WIB`;
+            const cardPayload = {
+                title: 'SI CEPU · JADWAL SIDANG PAGI',
+                subtitle: `${formatShortIndoDate(resolved.targetDate)} · ${resolved.slotLabel}`,
+                findingCount: 0,
+                caseCount: hearings.length,
+                firstKpiLabel: 'Total Jadwal Sidang',
+                firstKpiValue: hearings.length,
+                secondKpiLabel: 'PP / JS Terlibat',
+                secondKpiValue: mentions.size,
+                thirdKpiLabel: 'Diperiksa',
+                thirdKpiValue: checkedWib,
+                badgeText: 'JADWAL PAGI',
+                badgeTone: 'info',
+                checkedAt: checkedWib,
+                dashboardUrl,
+                sections: hearings.length > 0 ? [{ kind: 'schedule', title: 'Jadwal Sidang Hari Ini', rows: hearings.map(mapScheduleToCardRow) }] : []
+            };
+            const captionMeta = {
+                headerTitle,
+                targetDate: resolved.targetDate,
+                slotLabel: resolved.slotLabel,
+                scope: 'morning_schedule',
+                findingCount: 0,
+                caseCount: hearings.length,
+                mentions: mentionArr,
+                taggedNames: Array.from(taggedNames),
+                untaggedNames: Array.from(untaggedNames),
+                dashboardUrl
+            };
+            return {
+                hasSnapshot: evalData.hasSnapshot,
+                checkedAt: evalData.checkedAt,
+                format: effectiveFormat,
+                text: lines.join('\n').trimEnd(),
+                mentions: mentionArr,
+                findingCount: 0,
+                caseCount: hearings.length,
+                taggedNames: Array.from(taggedNames),
+                untaggedNames: Array.from(untaggedNames),
+                cardPayload,
+                caption: buildImageAlertCaption(captionMeta),
+                captionMeta,
+                isFollowUp: false
+            };
+        }
+
+        if (resolved.scope === 'weekly_recap') {
+            const auditEval = this._evaluateAuditSnapshot(config, contacts, now);
+            const auditRawRow = this.db.prepare('SELECT payload_json FROM sicepu_audit_snapshots WHERE id = 1').get();
+            let rawAudit = { groups: {} };
+            if (auditRawRow?.payload_json) {
+                try {
+                    rawAudit = JSON.parse(auditRawRow.payload_json);
+                } catch {
+                    rawAudit = { groups: {} };
+                }
+            }
+            const staffCompliance = computeStaffComplianceStats(rawAudit, auditEval, contacts);
+            const ppOnly = staffCompliance.filter(s => s.role === 'panitera');
+            const ranking = ppOnly.length > 0 ? ppOnly : staffCompliance;
+            const avgRate = ranking.length > 0
+                ? Math.round(ranking.reduce((sum, s) => sum + Number(s.complianceRate || 0), 0) / ranking.length)
+                : 100;
+            const topRules = (auditEval.byRule || []).slice(0, 4).map(r => ({
+                label: r.ruleLabel || r.ruleId,
+                count: r.count || r.items?.length || 0
+            }));
+            const headerTitle = resolveEscalationHeader({
+                scope: resolved.scope,
+                slotLabel: resolved.slotLabel,
+                slotTime: resolved.slotTime
+            });
+            const lines = [
+                headerTitle,
+                `📅 ${formatShortIndoDate(resolved.targetDate)} · ${resolved.slotLabel}`,
+                `📊 Rata-rata kepatuhan PP: *${avgRate}%* (${ranking.length} petugas · ${auditEval.summary.actionableFindings} temuan aktif)`,
+                ''
+            ];
+            ranking.slice(0, 8).forEach((s, idx) => {
+                lines.push(`${idx + 1}. *${s.name}* — ${s.complianceRate}% (${s.cleanCases}/${s.totalCases} bersih)`);
+            });
+            const checkedWib = `${currentTimeJakarta(now)} WIB`;
+            const cardPayload = {
+                title: 'SI CEPU · REKAP MINGGUAN',
+                subtitle: `${formatShortIndoDate(resolved.targetDate)} · ${resolved.slotLabel}`,
+                findingCount: auditEval.summary.actionableFindings,
+                caseCount: auditEval.summary.totalCases,
+                firstKpiLabel: 'Petugas Dinilai',
+                firstKpiValue: ranking.length,
+                secondKpiLabel: 'Rata-rata Kepatuhan',
+                secondKpiValue: `${avgRate}%`,
+                thirdKpiLabel: 'Diperiksa',
+                thirdKpiValue: checkedWib,
+                badgeText: 'REKAP MINGGUAN',
+                badgeTone: 'info',
+                checkedAt: checkedWib,
+                dashboardUrl,
+                sections: [{ kind: 'weekly_recap', title: 'Peringkat Kepatuhan Petugas & Tren Temuan', rows: [{ ranking, topRules }] }]
+            };
+            const captionMeta = {
+                headerTitle,
+                targetDate: resolved.targetDate,
+                slotLabel: resolved.slotLabel,
+                scope: 'weekly_recap',
+                findingCount: auditEval.summary.actionableFindings,
+                caseCount: auditEval.summary.totalCases,
+                mentions: [],
+                taggedNames: [],
+                untaggedNames: [],
+                dashboardUrl
+            };
+            return {
+                hasSnapshot: auditEval.hasSnapshot,
+                checkedAt: auditEval.checkedAt,
+                format: effectiveFormat,
+                text: lines.join('\n').trimEnd(),
+                mentions: [],
+                findingCount: auditEval.summary.actionableFindings,
+                caseCount: auditEval.summary.totalCases,
+                taggedNames: [],
+                untaggedNames: [],
+                cardPayload,
+                caption: buildImageAlertCaption(captionMeta),
+                captionMeta,
+                isFollowUp: false
+            };
+        }
 
         if (resolved.scope === 'bht_morning') {
-            const auditEval = this._evaluateAuditSnapshot(config, contacts, now);
+            const rawAuditEval = this._evaluateAuditSnapshot(config, contacts, now);
+            const { auditEval, snoozedItems } = this._filterSnoozedData({ auditEval: rawAuditEval, snoozedMap });
             const alert = formatBhtMorningWhatsAppAlert({
                 today: resolved.targetDate,
                 slotLabel: resolved.slotLabel,
@@ -951,14 +1715,18 @@ class SiCepuService {
                 format: waFormat,
                 dashboardUrl
             });
+            const media = this._buildAlertCardPayload({ resolved, alert, auditEval, dashboardUrl, isFollowUp: false, snoozedItems, focusSection, now });
             return {
-                hasSnapshot: auditEval.hasSnapshot,
-                checkedAt: auditEval.checkedAt,
-                ...alert
+                hasSnapshot: rawAuditEval.hasSnapshot,
+                checkedAt: rawAuditEval.checkedAt,
+                format: effectiveFormat,
+                ...alert,
+                ...media
             };
         }
         if (resolved.scope === 'audit_all') {
-            const auditEval = this._evaluateAuditSnapshot(config, contacts, now);
+            const rawAuditEval = this._evaluateAuditSnapshot(config, contacts, now);
+            const { auditEval, snoozedItems } = this._filterSnoozedData({ auditEval: rawAuditEval, snoozedMap });
             const alert = formatComprehensiveWhatsAppAlert({
                 today: resolved.targetDate,
                 slotLabel: resolved.slotLabel,
@@ -971,16 +1739,28 @@ class SiCepuService {
                 format: waFormat,
                 dashboardUrl
             });
+            const progressNote = isFollowUp
+                ? this._computeMorningProgressNote({ targetDate: resolved.targetDate, currentFindings: alert.findingCount })
+                : '';
+            const media = this._buildAlertCardPayload({ resolved, alert, auditEval, dashboardUrl, isFollowUp, progressNote, snoozedItems, now });
             return {
-                hasSnapshot: auditEval.hasSnapshot,
-                checkedAt: auditEval.checkedAt,
-                ...alert
+                hasSnapshot: rawAuditEval.hasSnapshot,
+                checkedAt: rawAuditEval.checkedAt,
+                format: effectiveFormat,
+                ...alert,
+                ...media
             };
         }
 
-        const evalData = this._evaluateDateSnapshot(resolved.targetDate, config, contacts, now);
+        const rawEvalData = this._evaluateDateSnapshot(resolved.targetDate, config, contacts, now);
 
         if (resolved.scope === 'sidang_and_bht') {
+            const rawAuditEval = this._evaluateAuditSnapshot(config, contacts, now);
+            const { evalData, auditEval, snoozedItems } = this._filterSnoozedData({
+                evalData: rawEvalData,
+                auditEval: rawAuditEval,
+                snoozedMap
+            });
             const hearingAlert = formatWhatsAppAlert({
                 targetDate: resolved.targetDate,
                 slotLabel: resolved.slotLabel,
@@ -995,10 +1775,9 @@ class SiCepuService {
                 omitHeader: true,
                 omitFooter: true
             });
-            const auditEval = this._evaluateAuditSnapshot(config, contacts, now);
             const bhtAlert = formatBhtMorningWhatsAppAlert({
                 today: resolved.targetDate,
-                slotLabel: 'Cek Jatuh Tempo BHT & Upload Pasca-Minutasi',
+                slotLabel: 'Cek Jatuh Tempo BHT, Inzage & Upload Pasca-Minutasi',
                 scope: 'bht_morning',
                 slotTime: resolved.slotTime,
                 auditEval,
@@ -1019,37 +1798,55 @@ class SiCepuService {
                 slotLabel: resolved.slotLabel,
                 slotTime: resolved.slotTime
             });
+            const inzCount = auditEval.inzageReminders?.length || 0;
+            const inzStat = inzCount > 0 ? ` · *${inzCount} Inzage Banding*` : '';
+            const totalCombinedFindings = hearingAlert.findingCount + bhtAlert.findingCount;
+            const progressNote = isFollowUp
+                ? this._computeMorningProgressNote({ targetDate: resolved.targetDate, currentFindings: totalCombinedFindings })
+                : '';
             const parts = [
                 headerTitle,
                 `📅 ${formatShortIndoDate(resolved.targetDate)} · ${resolved.slotLabel}`,
-                `📊 *${hearingAlert.caseCount} Sidang* · *${bhtAlert.caseCount} BHT jatuh tempo*`,
+                `📊 *${hearingAlert.caseCount} Sidang* · *${auditEval.bhtReminders?.length || 0} BHT*${inzStat}`,
                 ''
             ];
+            if (isFollowUp && totalCombinedFindings > 0) {
+                parts.push(`⏰ *Pengingat Ulang Sore:* Temuan berikut belum dikonfirmasi/dilengkapi hari ini:`);
+                if (progressNote) parts.push(`📈 ${progressNote}`);
+                parts.push('');
+            }
             if (hearingAlert.findingCount > 0 || bhtAlert.findingCount === 0) {
                 parts.push(`▸ *SIDANG HARI INI*`);
                 parts.push(hearingAlert.text);
                 parts.push('');
             }
             if (bhtAlert.findingCount > 0 || (auditEval.bhtUpcoming?.length || 0) > 0) {
-                parts.push(`▸ *BHT & UNGGAH*`);
+                parts.push(`▸ *BHT, INZAGE & UNGGAH*`);
                 parts.push(bhtAlert.text);
                 parts.push('');
             }
             parts.push(formatDashboardFooter({ dashboardUrl, compact: isCompact }));
 
-            return {
-                hasSnapshot: evalData.hasSnapshot || auditEval.hasSnapshot,
-                checkedAt: evalData.checkedAt || auditEval.checkedAt,
+            const combinedAlert = {
                 text: parts.join('\n').trimEnd(),
                 mentions,
-                findingCount: hearingAlert.findingCount + bhtAlert.findingCount,
+                findingCount: totalCombinedFindings,
                 caseCount: hearingAlert.caseCount + bhtAlert.caseCount,
                 taggedNames,
                 untaggedNames
             };
+            const media = this._buildAlertCardPayload({ resolved, alert: combinedAlert, evalData, auditEval, dashboardUrl, isFollowUp, progressNote, snoozedItems, now });
+            return {
+                hasSnapshot: rawEvalData.hasSnapshot || rawAuditEval.hasSnapshot,
+                checkedAt: rawEvalData.checkedAt || rawAuditEval.checkedAt,
+                format: effectiveFormat,
+                ...combinedAlert,
+                ...media
+            };
         }
 
         if (resolved.scope !== 'combined') {
+            const { evalData, snoozedItems } = this._filterSnoozedData({ evalData: rawEvalData, snoozedMap });
             const hearingAlert = formatWhatsAppAlert({
                 targetDate: resolved.targetDate,
                 slotLabel: resolved.slotLabel,
@@ -1062,13 +1859,25 @@ class SiCepuService {
                 format: waFormat,
                 dashboardUrl
             });
+            const progressNote = isFollowUp
+                ? this._computeMorningProgressNote({ targetDate: resolved.targetDate, currentFindings: hearingAlert.findingCount })
+                : '';
+            const media = this._buildAlertCardPayload({ resolved, alert: hearingAlert, evalData, dashboardUrl, isFollowUp, progressNote, snoozedItems, now });
             return {
-                hasSnapshot: evalData.hasSnapshot,
-                checkedAt: evalData.checkedAt,
-                ...hearingAlert
+                hasSnapshot: rawEvalData.hasSnapshot,
+                checkedAt: rawEvalData.checkedAt,
+                format: effectiveFormat,
+                ...hearingAlert,
+                ...media
             };
         }
 
+        const rawAuditEval = this._evaluateAuditSnapshot(config, contacts, now);
+        const { evalData, auditEval, snoozedItems } = this._filterSnoozedData({
+            evalData: rawEvalData,
+            auditEval: rawAuditEval,
+            snoozedMap
+        });
         const hearingAlert = formatWhatsAppAlert({
             targetDate: resolved.targetDate,
             slotLabel: resolved.slotLabel,
@@ -1083,7 +1892,6 @@ class SiCepuService {
             omitHeader: true,
             omitFooter: true
         });
-        const auditEval = this._evaluateAuditSnapshot(config, contacts, now);
         const auditCritical = formatComprehensiveWhatsAppAlert({
             today: resolved.targetDate,
             slotLabel: 'Temuan Kritis Audit EIS Keseluruhan',
@@ -1127,9 +1935,7 @@ class SiCepuService {
         }
         parts.push(formatDashboardFooter({ dashboardUrl, compact: isCompact }));
 
-        return {
-            hasSnapshot: evalData.hasSnapshot || auditEval.hasSnapshot,
-            checkedAt: evalData.checkedAt || auditEval.checkedAt,
+        const mergedAlert = {
             text: parts.join('\n').trimEnd(),
             mentions,
             findingCount: hearingAlert.findingCount + auditCritical.findingCount,
@@ -1137,13 +1943,25 @@ class SiCepuService {
             taggedNames,
             untaggedNames
         };
+        const progressNote = isFollowUp
+            ? this._computeMorningProgressNote({ targetDate: resolved.targetDate, currentFindings: mergedAlert.findingCount })
+            : '';
+        const media = this._buildAlertCardPayload({ resolved, alert: mergedAlert, evalData, auditEval, dashboardUrl, isFollowUp, progressNote, snoozedItems, now });
+        return {
+            hasSnapshot: rawEvalData.hasSnapshot || rawAuditEval.hasSnapshot,
+            checkedAt: rawEvalData.checkedAt || rawAuditEval.checkedAt,
+            format: effectiveFormat,
+            ...mergedAlert,
+            ...media
+        };
     }
 
-    previewAlert({ targetDate = null, slotId = null, scope = null, now = new Date() } = {}) {
+    previewAlert({ targetDate = null, slotId = null, scope = null, format = null, now = new Date() } = {}) {
         const config = this.getConfig();
         const contacts = this.listContacts();
         const resolved = this.resolveTargetDate({ targetDate, slotId, scope }, now);
-        const alert = this._buildAlertForScope({ resolved, config, contacts, now });
+        const alert = this._buildAlertForScope({ resolved, config, contacts, now, formatOverride: format });
+        const safetyNotice = this._buildSafetyNotice(now, config);
 
         return {
             targetDate: resolved.targetDate,
@@ -1152,7 +1970,255 @@ class SiCepuService {
             group_jid: config.group_jid,
             group_name: config.group_name,
             waConnected: Boolean(this.whatsappService?.isConnected()),
+            safetyNotice,
             ...alert
+        };
+    }
+
+    async _renderAlertPages(alert) {
+        if (this.imageRenderer === renderSiCepuCardPng) {
+            const { pages } = await renderSiCepuCardPages(alert.cardPayload);
+            return pages;
+        }
+        const rendered = await this.imageRenderer(alert.cardPayload);
+        if (Array.isArray(rendered?.pages)) return rendered.pages;
+        return [
+            {
+                buffer: rendered.buffer,
+                width: rendered.width,
+                height: rendered.height,
+                pageNumber: 1,
+                totalPages: 1
+            }
+        ];
+    }
+
+    async previewAlertWithMedia({ targetDate = null, slotId = null, scope = null, format = null, now = new Date() } = {}) {
+        const { cardPayload, captionMeta, ...preview } = this.previewAlert({ targetDate, slotId, scope, format, now });
+        if (preview.format === 'image' && typeof this.imageRenderer === 'function' && cardPayload) {
+            try {
+                const pages = await this._renderAlertPages({ cardPayload });
+                const images = pages.map((p, idx) => ({
+                    dataUrl: `data:image/png;base64,${p.buffer.toString('base64')}`,
+                    width: p.width,
+                    height: p.height,
+                    pageNumber: p.pageNumber || idx + 1,
+                    totalPages: p.totalPages || pages.length
+                }));
+                const caption =
+                    images.length > 1 && captionMeta
+                        ? buildImageAlertCaption({ ...captionMeta, totalPages: images.length })
+                        : preview.caption;
+                return {
+                    ...preview,
+                    caption,
+                    images,
+                    imageDataUrl: images[0]?.dataUrl || null,
+                    imageWidth: images[0]?.width || null,
+                    imageHeight: images[0]?.height || null
+                };
+            } catch (err) {
+                this.logger.error('[SiCepu-Preview] Gagal merender gambar pratinjau:', err.message);
+                return {
+                    ...preview,
+                    images: [],
+                    imageDataUrl: null,
+                    imageError: err.message
+                };
+            }
+        }
+        return {
+            ...preview,
+            images: [],
+            imageDataUrl: null
+        };
+    }
+
+    async _deliverGroupAlert({ groupJid, alert, quoted = null }) {
+        const deliverOpts = quoted ? { quoted } : {};
+        if (
+            alert.format === 'image' &&
+            typeof this.whatsappService?.sendGroupImage === 'function' &&
+            typeof this.imageRenderer === 'function' &&
+            alert.cardPayload
+        ) {
+            try {
+                const pages = await this._renderAlertPages(alert);
+                const firstCaption =
+                    pages.length > 1 && alert.captionMeta
+                        ? buildImageAlertCaption({ ...alert.captionMeta, totalPages: pages.length })
+                        : (alert.caption || alert.text);
+                let firstMessageId = null;
+                for (let i = 0; i < pages.length; i += 1) {
+                    const p = pages[i];
+                    const pageCaption =
+                        i === 0
+                            ? firstCaption
+                            : `📄 Lanjutan (Hal ${p.pageNumber || i + 1}/${pages.length}) · ${alert.cardPayload?.title || 'Si Cepu'}`;
+                    const pageMentions = i === 0 ? (alert.mentions || []) : [];
+                    const res = await this.whatsappService.sendGroupImage(
+                        groupJid,
+                        p.buffer,
+                        pageCaption,
+                        pageMentions,
+                        i === 0 ? deliverOpts : {}
+                    );
+                    if (i === 0) firstMessageId = res.messageId;
+                }
+                return {
+                    messageId: firstMessageId,
+                    deliveryMode: 'image',
+                    pageCount: pages.length,
+                    messageText: firstCaption
+                };
+            } catch (err) {
+                this.logger.error('[SiCepu-WA] Gagal render/kirim gambar, fallback ke teks:', err.message);
+            }
+        }
+        const res = await this.whatsappService.sendGroupMessage(groupJid, alert.text, alert.mentions || [], deliverOpts);
+        return { messageId: res.messageId, deliveryMode: 'text', pageCount: 0, messageText: alert.text };
+    }
+
+    async sendAdminTestScreenshot({ targetDate = null, slotId = null, scope = null, format = null, adminPhone = null, now = new Date() } = {}) {
+        const config = this.getConfig();
+        const targetPhone = normalizePhone(adminPhone || config.admin_it_phone);
+        if (!targetPhone) {
+            throw new Error('Nomor WhatsApp Admin IT belum diisi di Pengaturan WA Si Cepu.');
+        }
+        if (!this.whatsappService || !this.whatsappService.isConnected()) {
+            throw new Error('WhatsApp belum terhubung. Scan QR code terlebih dahulu.');
+        }
+        const resolved = this.resolveTargetDate({ targetDate, slotId, scope }, now);
+        const contacts = this.listContacts();
+        const alert = this._buildAlertForScope({ resolved, config, contacts, now, formatOverride: format });
+        let deliveryMode = 'text';
+        let pageCount = 0;
+        let messageId = null;
+        let messageText = alert.caption || alert.text;
+
+        if (
+            alert.format === 'image' &&
+            typeof this.whatsappService.sendDirectImage === 'function' &&
+            typeof this.imageRenderer === 'function' &&
+            alert.cardPayload
+        ) {
+            try {
+                const pages = await this._renderAlertPages(alert);
+                const firstCaption =
+                    pages.length > 1 && alert.captionMeta
+                        ? buildImageAlertCaption({ ...alert.captionMeta, totalPages: pages.length })
+                        : (alert.caption || alert.text);
+                messageText = `[TES ADMIN · DRY-RUN]\n${firstCaption}`;
+                for (let i = 0; i < pages.length; i += 1) {
+                    const p = pages[i];
+                    const pageCaption =
+                        i === 0
+                            ? messageText
+                            : `📄 [TES ADMIN] Lanjutan (Hal ${p.pageNumber || i + 1}/${pages.length}) · ${alert.cardPayload?.title || 'Si Cepu'}`;
+                    const res = await this.whatsappService.sendDirectImage(targetPhone, p.buffer, pageCaption);
+                    if (i === 0) messageId = res?.messageId || null;
+                }
+                deliveryMode = 'image';
+                pageCount = pages.length;
+            } catch (err) {
+                this.logger.warn('[SiCepu-AdminTest] Gagal kirim gambar tes, fallback ke teks:', err.message);
+            }
+        }
+
+        if (deliveryMode === 'text') {
+            if (typeof this.whatsappService.sendDirectMessage !== 'function') {
+                throw new Error('Layanan kirim DM WhatsApp tidak tersedia.');
+            }
+            const res = await this.whatsappService.sendDirectMessage(targetPhone, `[TES ADMIN · DRY-RUN]\n${alert.text}`);
+            messageId = res?.messageId || null;
+            messageText = `[TES ADMIN · DRY-RUN]\n${alert.text}`;
+        }
+
+        const log = this._insertLog({
+            targetDate: resolved.targetDate,
+            slotId: 'admin_test',
+            slotLabel: `Tes Admin (${resolved.scope})`,
+            triggerType: 'admin_test',
+            groupJid: targetPhone,
+            groupName: 'Admin IT (DM)',
+            status: 'sent',
+            findingCount: alert.findingCount,
+            caseCount: alert.caseCount,
+            mentions: [],
+            messageText
+        });
+
+        return {
+            sent: true,
+            adminPhone: targetPhone,
+            deliveryMode,
+            pageCount,
+            messageId,
+            findingCount: alert.findingCount,
+            caseCount: alert.caseCount,
+            log
+        };
+    }
+
+    async matchGroupParticipants(groupJid = null) {
+        const config = this.getConfig();
+        const targetJid = String(groupJid || config.group_jid || '').trim();
+        if (!targetJid) {
+            throw new Error('Grup WhatsApp belum dipilih.');
+        }
+        if (!this.whatsappService?.isConnected() || typeof this.whatsappService.getGroupParticipants !== 'function') {
+            throw new Error('WhatsApp belum terhubung.');
+        }
+        const participants = await this.whatsappService.getGroupParticipants(targetJid);
+        const contacts = this.listContacts();
+        const contactsByPhone = new Map();
+        const contactsWithoutPhone = [];
+        for (const c of contacts) {
+            if (!c.active) continue;
+            const normPhone = normalizePhone(c.phone);
+            if (normPhone) {
+                if (!contactsByPhone.has(normPhone)) contactsByPhone.set(normPhone, []);
+                contactsByPhone.get(normPhone).push(c);
+            } else {
+                contactsWithoutPhone.push({
+                    id: c.id,
+                    role: c.role,
+                    sipp_name: c.sipp_name,
+                    sipp_nip: c.sipp_nip
+                });
+            }
+        }
+
+        const matchedParticipants = [];
+        const unmatchedParticipants = [];
+        const seenPhones = new Set();
+        for (const p of participants) {
+            const normPhone = normalizePhone(p.phone);
+            if (!normPhone || seenPhones.has(normPhone)) continue;
+            seenPhones.add(normPhone);
+            const matched = contactsByPhone.get(normPhone) || [];
+            if (matched.length > 0) {
+                matchedParticipants.push({
+                    phone: normPhone,
+                    waName: p.name || null,
+                    contacts: matched.map(c => ({ id: c.id, role: c.role, sipp_name: c.sipp_name }))
+                });
+            } else {
+                unmatchedParticipants.push({
+                    phone: normPhone,
+                    waName: p.name || null,
+                    admin: p.admin || null
+                });
+            }
+        }
+
+        return {
+            groupJid: targetJid,
+            totalParticipants: seenPhones.size,
+            matchedCount: matchedParticipants.length,
+            matchedParticipants,
+            unmatchedParticipants,
+            contactsWithoutPhone
         };
     }
 
@@ -1204,6 +2270,7 @@ class SiCepuService {
         slotId = 'manual',
         slotLabel = null,
         scope = null,
+        format = null,
         triggerType = 'manual',
         testOnly = false,
         now = new Date()
@@ -1274,9 +2341,11 @@ class SiCepuService {
 
         const freshConfig = this.getConfig();
         const contacts = this.listContacts();
-        const alert = this._buildAlertForScope({ resolved, config: freshConfig, contacts, now });
+        const alert = this._buildAlertForScope({ resolved, config: freshConfig, contacts, now, formatOverride: format });
 
-        if (alert.findingCount === 0 && !freshConfig.send_clean_summary && triggerType === 'scheduled') {
+        const isInformationalScope =
+            (resolved.scope === 'morning_schedule' && alert.caseCount > 0) || resolved.scope === 'weekly_recap';
+        if (alert.findingCount === 0 && !isInformationalScope && !freshConfig.send_clean_summary && triggerType === 'scheduled') {
             const log = this._insertLog({
                 targetDate: resolved.targetDate,
                 slotId,
@@ -1294,11 +2363,10 @@ class SiCepuService {
         }
 
         try {
-            const res = await this.whatsappService.sendGroupMessage(
-                freshConfig.group_jid,
-                alert.text,
-                alert.mentions
-            );
+            const res = await this._deliverGroupAlert({
+                groupJid: freshConfig.group_jid,
+                alert
+            });
             const log = this._insertLog({
                 targetDate: resolved.targetDate,
                 slotId,
@@ -1310,14 +2378,34 @@ class SiCepuService {
                 findingCount: alert.findingCount,
                 caseCount: alert.caseCount,
                 mentions: alert.mentions,
-                messageText: alert.text
+                messageText: res.messageText
             });
+
+            let dmResults = [];
+            if (
+                triggerType === 'scheduled' &&
+                freshConfig.dm_escalation_enabled &&
+                alert.isFollowUp &&
+                alert.findingCount > 0 &&
+                typeof this.whatsappService?.sendDirectMessage === 'function'
+            ) {
+                dmResults = await this._sendAfternoonDmEscalations({
+                    resolved,
+                    config: freshConfig,
+                    contacts,
+                    now
+                });
+            }
+
             return {
                 sent: true,
                 messageId: res.messageId,
+                deliveryMode: res.deliveryMode,
+                pageCount: res.pageCount || 0,
                 findingCount: alert.findingCount,
                 caseCount: alert.caseCount,
                 mentions: alert.mentions,
+                dmSentCount: dmResults.filter(r => r.sent).length,
                 log
             };
         } catch (err) {
@@ -1339,13 +2427,69 @@ class SiCepuService {
         }
     }
 
+    async _sendAfternoonDmEscalations({ resolved, config, contacts, now = new Date() }) {
+        const today = resolved.targetDate || todayJakarta(now);
+        const evalData = this._evaluateDateSnapshot(today, config, contacts, now);
+        const auditEval = this._evaluateAuditSnapshot(config, contacts, now);
+        const snoozedMap = this._getSnoozedMap(today);
+        const filtered = this._filterSnoozedData({ evalData, auditEval, snoozedMap });
+        const allowedRoles = new Set(config.tag_roles || ['panitera']);
+        const seenPhones = new Set();
+        const outcomes = [];
+
+        for (const c of contacts) {
+            if (!c.active || !c.phone || !allowedRoles.has(c.role)) continue;
+            const phone = normalizePhone(c.phone);
+            if (!phone || seenPhones.has(phone)) continue;
+            seenPhones.add(phone);
+            const dailyKey = `${today}:${phone}`;
+            if (this.dmSentDailyKeys.has(dailyKey)) continue;
+
+            const samePhoneContacts = contacts.filter(x => x.active && normalizePhone(x.phone) === phone);
+            const personal = formatPersonalWhatsAppAlert({
+                contactsMatched: samePhoneContacts,
+                senderPhone: phone,
+                today,
+                evaluatedHearings: filtered.evalData?.hearings || [],
+                auditEval: filtered.auditEval,
+                format: 'compact',
+                dashboardUrl: config.dashboard_url || ''
+            });
+            if (personal.findingCount <= 0) continue;
+
+            const dmText = [
+                `⏰ *SI CEPU · PENGINGAT PRIBADI SORE*`,
+                `Masih ada *${personal.caseCount} perkara* (*${personal.findingCount} poin*) tanggungan Anda yang belum lengkap di SIPP hari ini:`,
+                '',
+                personal.text
+            ].join('\n');
+
+            try {
+                const res = await this.whatsappService.sendDirectMessage(phone, dmText);
+                this.dmSentDailyKeys.add(dailyKey);
+                outcomes.push({ phone, sent: true, messageId: res?.messageId || null });
+            } catch (err) {
+                this.logger.warn(`[SiCepu-DM] Gagal kirim eskalasi DM ke ${phone}:`, err.message);
+                outcomes.push({ phone, sent: false, error: err.message });
+            }
+        }
+        return outcomes;
+    }
+
     async checkScheduledSlots(now = new Date()) {
         const config = this.getConfig();
         if (!config.enabled || !config.auto_send_enabled) return [];
         const today = todayJakarta(now);
         if (!isWorkday(today, isHoliday)) return [];
         const hhmm = currentTimeJakarta(now);
-        const matching = (config.slots || []).filter(slot => slot.enabled && slot.time === hhmm);
+        const jakartaWeekday = new Date(`${today}T12:00:00Z`).getUTCDay();
+        const matching = (config.slots || []).filter(slot => {
+            if (!slot.enabled || slot.time !== hhmm) return false;
+            if (Array.isArray(slot.days) && slot.days.length > 0) {
+                return slot.days.includes(jakartaWeekday);
+            }
+            return true;
+        });
         const results = [];
         for (const slot of matching) {
             try {
@@ -1436,141 +2580,639 @@ class SiCepuService {
         }
     }
 
-    async handleIncomingCommand({ remoteJid, senderJid, senderAltJid = null, text } = {}, now = new Date()) {
+    _findMatchingCases(query, { evalData = null, prevEvalData = null, auditEval = null } = {}) {
+        const cleanQuery = String(query || '').trim();
+        if (!cleanQuery) return [];
+        const qLower = cleanQuery.toLowerCase();
+        const candidateSet = new Map();
+
+        const collect = (nomor, meta = {}) => {
+            if (!nomor) return;
+            const key = normalizeCaseKey(nomor);
+            if (!candidateSet.has(key)) {
+                candidateSet.set(key, { nomor_perkara: nomor, staff: meta.staff || null });
+            } else if (!candidateSet.get(key).staff && meta.staff) {
+                candidateSet.get(key).staff = meta.staff;
+            }
+        };
+
+        for (const h of evalData?.hearings || []) collect(h.nomor_perkara, h);
+        for (const h of prevEvalData?.hearings || []) collect(h.nomor_perkara, h);
+        for (const c of auditEval?.byCase || []) collect(c.nomor_perkara, c);
+        for (const b of auditEval?.bhtReminders || []) collect(b.nomor_perkara, b);
+        for (const u of auditEval?.bhtUpcoming || []) collect(u.nomor_perkara, u);
+        for (const z of auditEval?.inzageReminders || []) collect(z.nomor_perkara, z);
+        for (const d of auditEval?.detentionReminders || []) collect(d.nomor_perkara, d);
+        for (const m of auditEval?.minutasiReminders || []) collect(m.nomor_perkara, m);
+        for (const a of auditEval?.appealReminders || []) collect(a.nomor_perkara, a);
+
+        try {
+            const dbRows = this.db
+                .prepare('SELECT nomor_perkara FROM perkara WHERE LOWER(nomor_perkara) LIKE ? LIMIT 15')
+                .all(`%${qLower}%`);
+            for (const row of dbRows) collect(row.nomor_perkara);
+        } catch {
+            // Ignore if perkara table unavailable in lightweight test fixtures.
+        }
+
+        const all = Array.from(candidateSet.values());
+        const exact = all.filter(x => x.nomor_perkara.toLowerCase() === qLower);
+        if (exact.length > 0) return exact;
+        const prefixSlash = all.filter(x => x.nomor_perkara.toLowerCase().startsWith(`${qLower}/`));
+        if (prefixSlash.length > 0) return prefixSlash;
+        return all.filter(x => x.nomor_perkara.toLowerCase().includes(qLower));
+    }
+
+    _buildSingleCaseInspection({ caseQuery, config, contacts, now = new Date(), isVerify = false, sippSyncError = null }) {
+        const today = todayJakarta(now);
+        const prev = previousWorkday(today, isHoliday);
+        const evalData = this._evaluateDateSnapshot(today, config, contacts, now);
+        const prevEvalData = this._evaluateDateSnapshot(prev, config, contacts, now);
+        const auditEval = this._evaluateAuditSnapshot(config, contacts, now);
+        const matches = this._findMatchingCases(caseQuery, { evalData, prevEvalData, auditEval });
+
+        if (matches.length === 0) {
+            return { found: false, matches: [] };
+        }
+
+        const targetCase = matches[0].nomor_perkara;
+        const targetKey = normalizeCaseKey(targetCase);
+        const matchCase = r => normalizeCaseKey(r?.nomor_perkara) === targetKey;
+
+        const todayHearings = (evalData.hearings || []).filter(matchCase);
+        const prevHearings = (prevEvalData.hearings || []).filter(matchCase);
+        const allHearings = [...todayHearings, ...prevHearings];
+        const auditCase = (auditEval.byCase || []).find(matchCase) || null;
+        const bhtItem = (auditEval.bhtReminders || []).find(matchCase) || null;
+        const bhtWaiting = (auditEval.bhtUpcoming || []).find(matchCase) || null;
+        const inzItem = (auditEval.inzageReminders || []).find(matchCase) || null;
+        const detItem = (auditEval.detentionReminders || []).find(matchCase) || null;
+        const minItem = (auditEval.minutasiReminders || []).find(matchCase) || null;
+        const appItems = (auditEval.appealReminders || []).filter(matchCase);
+
+        const findings = [];
+        const seenKeys = new Set();
+        const pushUniqueFinding = (key, item) => {
+            if (seenKeys.has(key)) return;
+            seenKeys.add(key);
+            findings.push(item);
+        };
+
+        if (detItem) {
+            pushUniqueFinding(`det:${detItem.dueLabel}`, {
+                ruleLabel: 'Penahanan Kritis',
+                severity: 'error',
+                detail: detItem.detail || detItem.dueLabel,
+                dueLabel: detItem.dueLabel || ''
+            });
+        }
+        for (const h of allHearings) {
+            if (h.upcoming) continue;
+            for (const f of h.findings || []) {
+                pushUniqueFinding(`h:${h.tanggal_sidang}:${f.ruleId}:${f.message}`, {
+                    ruleLabel: HEARING_RULE_LABEL_MAP[f.ruleId] || f.ruleId || 'Sidang',
+                    severity: f.severity === 'warning' ? 'warning' : 'error',
+                    detail: f.message || '',
+                    urgent24h: Boolean(f.urgent24h)
+                });
+            }
+        }
+        if (bhtItem) {
+            for (const t of bhtItem.tasks || []) {
+                pushUniqueFinding(`bht:${t}`, {
+                    ruleLabel: 'BHT / Unggah',
+                    severity: bhtItem.severity === 'critical' ? 'error' : 'warning',
+                    detail: t,
+                    dueLabel: bhtItem.bhtDueDate ? `Batas ${bhtItem.bhtDueDate}` : ''
+                });
+            }
+        }
+        if (inzItem) {
+            pushUniqueFinding(`inz:${inzItem.stage}`, {
+                ruleLabel: 'Inzage Banding',
+                severity: inzItem.severity === 'critical' ? 'error' : 'warning',
+                detail: (inzItem.tasks && inzItem.tasks[0]) || 'Laksanakan Pemberitahuan Inzage Banding',
+                dueLabel: `Hari ke-${inzItem.workdaysElapsed}/7hk`
+            });
+        }
+        if (minItem) {
+            pushUniqueFinding(`min:${minItem.stage}`, {
+                ruleLabel: 'Minutasi',
+                severity: minItem.severity === 'critical' ? 'error' : 'warning',
+                detail: minItem.detail || minItem.dueLabel,
+                dueLabel: minItem.dueLabel || ''
+            });
+        }
+        for (const app of appItems) {
+            pushUniqueFinding(`app:${app.kind}:${app.dueLabel}`, {
+                ruleLabel: app.typeLabel || 'Upaya Hukum',
+                severity: app.severity === 'critical' ? 'error' : 'warning',
+                detail: app.detail || '',
+                dueLabel: app.dueLabel || ''
+            });
+        }
+        for (const af of auditCase?.findings || []) {
+            if (af.actionable === false) continue;
+            pushUniqueFinding(`aud:${af.ruleId}:${af.detail}`, {
+                ruleLabel: af.ruleLabel || af.ruleId || 'Audit EIS',
+                severity: af.severity === 'critical' ? 'error' : 'warning',
+                detail: af.detail || '',
+                dueLabel: af.dueLabel || ''
+            });
+        }
+
+        const completedSet = new Set();
+        for (const h of allHearings) {
+            for (const c of h.completed || []) {
+                if (c?.label) completedSet.add(c.label);
+            }
+        }
+        for (const c of auditCase?.completed || []) {
+            if (c?.label) completedSet.add(c.label);
+        }
+        if (bhtWaiting) {
+            completedSet.add(`Belum Waktunya BHT (jatuh tempo ${bhtWaiting.bhtDueDate}, H-${bhtWaiting.daysUntilBht})`);
+        }
+
+        const firstWithStaff = allHearings[0] || auditCase || bhtItem || inzItem || detItem || minItem || appItems[0] || bhtWaiting || matches[0];
+        const staffCard = extractCardStaffNames(firstWithStaff?.staffSummary, firstWithStaff?.staff);
+        const snoozeRow = this._getSnoozedMap(today).get(targetKey);
+        const checkedWib = `${currentTimeJakarta(now)} WIB`;
+
+        const findContact = buildContactLookup(contacts);
+        const mentions = [];
+        const rawStaff = firstWithStaff?.staff || {};
+        const recipients = resolveStaffRecipients(rawStaff, new Set(config.tag_roles || ['panitera']), config.tag_roles, findContact);
+        for (const r of recipients) {
+            if (r.jid) mentions.push(r.jid);
+        }
+
+        const effectiveFormat = this._resolveWaFormat(config);
+        const titlePrefix = isVerify ? 'SI CEPU · VERIFIKASI PERKARA' : 'SI CEPU · CEK PERKARA';
+        const cardPayload = {
+            title: titlePrefix,
+            subtitle: `${targetCase} · ${formatShortIndoDate(today)}`,
+            findingCount: findings.length,
+            caseCount: findings.length > 0 ? 1 : 0,
+            firstKpiLabel: 'Temuan Aktif',
+            firstKpiValue: findings.length,
+            secondKpiLabel: 'Sudah Lengkap',
+            secondKpiValue: completedSet.size,
+            thirdKpiLabel: 'Diperiksa',
+            thirdKpiValue: checkedWib,
+            badgeText: findings.length === 0 ? 'TUNTAS' : `${findings.length} TEMUAN`,
+            badgeTone: findings.length === 0 ? 'ok' : undefined,
+            checkedAt: checkedWib,
+            dashboardUrl: config.dashboard_url || '',
+            sections: [
+                {
+                    kind: 'case_detail',
+                    title: targetCase,
+                    rows: [
+                        {
+                            nomor_perkara: targetCase,
+                            snoozedReason: snoozeRow?.reason || null,
+                            hearings: allHearings.slice(0, 3).map(h => ({
+                                tanggal_sidang: h.tanggal_sidang,
+                                jam: h.jam_sidang_short || '',
+                                urutan: h.urutan,
+                                agenda: h.agenda || '-'
+                            })),
+                            findings,
+                            completed: Array.from(completedSet),
+                            staff: staffCard
+                        }
+                    ]
+                }
+            ]
+        };
+
+        const headerTitle = isVerify ? '🔍 *SI CEPU · VERIFIKASI LANGSUNG*' : '🔎 *SI CEPU · CEK PERKARA*';
+        const captionMeta = {
+            headerTitle,
+            targetDate: today,
+            slotLabel: isVerify ? 'Cek Ulang SIPP' : 'Inspeksi Perkara',
+            scope: 'case_detail',
+            caseNumber: targetCase,
+            findingCount: findings.length,
+            caseCount: findings.length > 0 ? 1 : 0,
+            mentions,
+            dashboardUrl: config.dashboard_url || ''
+        };
+        let caption = buildImageAlertCaption(captionMeta);
+        if (sippSyncError) {
+            caption += `\n_(Catatan: membaca cache terakhir karena SIPP gagal diakses: ${sippSyncError})_`;
+        }
+        if (matches.length > 1) {
+            caption += `\n_(Perkara mirip lainnya: ${matches.slice(1, 4).map(m => m.nomor_perkara).join(', ')})_`;
+        }
+
+        const textLines = [
+            headerTitle,
+            `📂 Perkara: *${targetCase}* (${formatShortIndoDate(today)})`,
+            findings.length === 0
+                ? `✅ *LENGKAP (0 temuan aktif).*`
+                : `⚠️ Masih ada *${findings.length} poin temuan*:`,
+            ...findings.slice(0, 8).map((f, idx) => `${idx + 1}. [${f.ruleLabel}] ${f.detail}`),
+            ...(sippSyncError ? [`_(Dari cache: ${sippSyncError})_`] : [])
+        ];
+
+        return {
+            found: true,
+            nomor_perkara: targetCase,
+            findingCount: findings.length,
+            caseCount: findings.length > 0 ? 1 : 0,
+            mentions,
+            format: effectiveFormat,
+            text: textLines.join('\n'),
+            caption,
+            captionMeta,
+            cardPayload
+        };
+    }
+
+    async handleIncomingCommand({ remoteJid, senderJid, senderAltJid = null, text, messageKey = null, rawMessage = null } = {}, now = new Date()) {
         const config = this.getConfig();
         if (!config.bot_commands_enabled || !config.group_jid) return { ignored: true, reason: 'disabled' };
         if (remoteJid !== config.group_jid) return { ignored: true, reason: 'wrong_chat' };
 
-        const match = /^(!cepu|\/cek)(?:\s+(audit|bht|sore|h-1|saya|me|help))?$/i.exec(String(text || '').trim());
+        const trimmedText = String(text || '').trim();
+        const match = /^(!cepu|\/cek)(?:\s+(.+))?$/i.exec(trimmedText);
         if (!match) return { ignored: true, reason: 'not_a_command' };
 
-        const nowMs = now.getTime();
-        if (nowMs - this.lastCommandAt < 60000) {
-            return { ignored: true, reason: 'cooldown' };
-        }
-        this.lastCommandAt = nowMs;
+        const rawArg = String(match[2] || '').trim();
+        const tokens = rawArg ? rawArg.split(/\s+/) : [];
+        const sub = (tokens[0] || '').toLowerCase();
 
-        const arg = (match[2] || '').toLowerCase();
+        let cmdKey = sub || 'today';
+        if (sub === 'me') cmdKey = 'saya';
+        if (sub === 'snooze') cmdKey = 'tunda';
+        if (sub === '?') cmdKey = 'help';
+        if (sub === 'cek' && tokens.length >= 2) cmdKey = `ok:${normalizeCaseKey(tokens.slice(1).join(' '))}`;
+        else if (sub === 'ok' && tokens.length >= 2) cmdKey = `ok:${normalizeCaseKey(tokens.slice(1).join(' '))}`;
+        else if (sub === 'tunda' && tokens.length >= 2) cmdKey = `tunda:${normalizeCaseKey(tokens[1])}`;
+        else if (rawArg && (/^\d/.test(rawArg) || rawArg.includes('/'))) cmdKey = `case:${normalizeCaseKey(rawArg)}`;
+
+        const extractPhoneFromJid = jid => {
+            if (!jid) return null;
+            const raw = String(jid).split('@')[0].split(':')[0];
+            return normalizePhone(raw);
+        };
+        const senderPhone = extractPhoneFromJid(senderJid) || extractPhoneFromJid(senderAltJid);
+        const senderKey = senderPhone || String(senderJid || remoteJid);
+
+        const cooldownKey = `${senderKey}:${cmdKey}`;
+        const nowMs = now.getTime();
+        const lastAt = this.commandCooldowns.get(cooldownKey) || 0;
+        if (nowMs - lastAt < 60000) {
+            return { ignored: true, reason: 'cooldown', command: cmdKey };
+        }
+        this.commandCooldowns.set(cooldownKey, nowMs);
+
+        if (!this.whatsappService?.isConnected()) return { ignored: true, reason: 'wa_offline' };
+
+        const react = async emoji => {
+            if (typeof this.whatsappService?.sendReaction === 'function' && messageKey?.id) {
+                await this.whatsappService.sendReaction(remoteJid, messageKey, emoji);
+            }
+        };
+        const quotedOpts = rawMessage ? { quoted: rawMessage } : {};
         const today = todayJakarta(now);
 
-        if (arg === 'help') {
-            const helpText = [
-                `*SI CEPU — Perintah Grup SATGAS SIPP*`,
-                `• \`!cepu\` atau \`/cek\` — cek temuan sidang hari ini`,
-                `• \`!cepu saya\` — cek khusus perkara tanggungan Anda saja`,
-                `• \`!cepu bht\` — cek jadwal jatuh tempo BHT & unggah/arsip pagi`,
-                `• \`!cepu sore\` — cek sidang ditunda hari ini + BHT sore`,
-                `• \`!cepu h-1\` — cek temuan sidang hari kerja sebelumnya`,
-                `• \`!cepu audit\` — cek ringkasan Audit Keseluruhan EIS (A–F)`,
-                `_(Jeda antar perintah: 60 detik)_`
-            ].join('\n');
-            if (!this.whatsappService?.isConnected()) return { ignored: true, reason: 'wa_offline' };
-            const res = await this.whatsappService.sendGroupMessage(config.group_jid, helpText, []);
-            return { replied: true, command: 'help', messageId: res.messageId };
-        }
+        await react('⏳');
 
-        if (arg === 'saya' || arg === 'me') {
-            const extractPhoneFromJid = jid => {
-                if (!jid) return null;
-                const raw = String(jid).split('@')[0].split(':')[0];
-                return normalizePhone(raw);
+        try {
+            if (cmdKey === 'help') {
+                const helpText = [
+                    `*SI CEPU — Perintah Grup SATGAS SIPP*`,
+                    `• \`!cepu\` / \`/cek\` — cek temuan sidang hari ini`,
+                    `• \`!cepu jadwal\` — jadwal sidang pagi hari ini`,
+                    `• \`!cepu saya\` — cek khusus perkara tanggungan Anda`,
+                    `• \`!cepu bht\` — cek BHT, Inzage, Tahanan, Minutasi & Upaya Hukum`,
+                    `• \`!cepu inzage\` / \`tahanan\` / \`upaya\` — fokus pengingat tertentu`,
+                    `• \`!cepu sore\` — gabungan sidang, BHT, Inzage, & tenggat lain`,
+                    `• \`!cepu h-1\` — cek temuan sidang hari kerja sebelumnya`,
+                    `• \`!cepu audit\` — Audit Keseluruhan EIS (A–F)`,
+                    `• \`!cepu rekap\` — Rekap Kepatuhan Mingguan PP`,
+                    `• \`!cepu <nomor>\` — inspeksi 1 perkara (mis. \`!cepu 62\`)`,
+                    `• \`!cepu ok <nomor>\` — verifikasi langsung ke SIPP setelah input`,
+                    `• \`!cepu tunda <nomor> <alasan>\` — tunda pengingat hari ini (snooze)`,
+                    `_(Jeda per perintah per pengirim: 60 detik)_`
+                ].join('\n');
+                const res = await this.whatsappService.sendGroupMessage(config.group_jid, helpText, [], quotedOpts);
+                await react('✅');
+                return { replied: true, command: 'help', messageId: res.messageId };
+            }
+
+            if (sub === 'tunda' || sub === 'snooze') {
+                const caseToken = tokens[1] || '';
+                const reason = tokens.slice(2).join(' ').trim();
+                if (!caseToken || reason.length < 3) {
+                    const usage = 'Format kurang lengkap. Contoh: `!cepu tunda 62 Menunggu salinan tuntutan dari JPU` (alasan min. 3 karakter).';
+                    const res = await this.whatsappService.sendGroupMessage(config.group_jid, usage, [], quotedOpts);
+                    await react('❌');
+                    return { replied: true, command: 'tunda', ok: false, messageId: res.messageId };
+                }
+                const contacts = this.listContacts();
+                const evalData = this._evaluateDateSnapshot(today, config, contacts, now);
+                const auditEval = this._evaluateAuditSnapshot(config, contacts, now);
+                const matches = this._findMatchingCases(caseToken, { evalData, auditEval });
+                const resolvedCase = matches[0]?.nomor_perkara || caseToken;
+                const saved = this.addSnooze({
+                    nomorPerkara: resolvedCase,
+                    reason,
+                    createdBy: senderPhone || senderKey,
+                    date: today
+                });
+                const confirmText = `⏸️ *Si Cepu · Snooze Hari Ini Tersimpan*\nPerkara: *${saved.nomor_perkara}*\nAlasan: ${saved.reason}\n_Perkara ini dilewati dari pengingat berulang hari ini (${today}) dan tercatat transparan di footer kartu._`;
+                const res = await this.whatsappService.sendGroupMessage(config.group_jid, confirmText, [], quotedOpts);
+                await react('✅');
+                return { replied: true, command: 'tunda', snooze: saved, messageId: res.messageId };
+            }
+
+            if ((sub === 'ok' || sub === 'cek') && tokens.length >= 2) {
+                const caseQuery = tokens.slice(1).join(' ').trim();
+                let syncErr = null;
+                try {
+                    await this.runCheck({ dates: [today], trigger: 'command', now });
+                } catch (err) {
+                    syncErr = err.message;
+                    this.logger.error('[SiCepu-Bot] Refresh SIPP saat !cepu ok gagal:', err.message);
+                }
+                const freshConfig = this.getConfig();
+                const contacts = this.listContacts();
+                const inspection = this._buildSingleCaseInspection({
+                    caseQuery,
+                    config: freshConfig,
+                    contacts,
+                    now,
+                    isVerify: true,
+                    sippSyncError: syncErr
+                });
+                if (!inspection.found) {
+                    const notFoundMsg = `Perkara *"${caseQuery}"* tidak ditemukan pada data sidang maupun audit Si Cepu saat ini.`;
+                    const res = await this.whatsappService.sendGroupMessage(config.group_jid, notFoundMsg, [], quotedOpts);
+                    await react('❌');
+                    return { replied: true, command: 'ok', found: false, messageId: res.messageId };
+                }
+                const res = await this._deliverGroupAlert({
+                    groupJid: config.group_jid,
+                    alert: inspection,
+                    quoted: rawMessage
+                });
+                await react('✅');
+                return {
+                    replied: true,
+                    command: 'ok',
+                    found: true,
+                    nomor_perkara: inspection.nomor_perkara,
+                    findingCount: inspection.findingCount,
+                    deliveryMode: res.deliveryMode,
+                    messageId: res.messageId
+                };
+            }
+
+            if (sub === 'saya' || sub === 'me') {
+                const contacts = this.listContacts();
+                const matchedContacts = senderPhone
+                    ? contacts.filter(c => c.active && normalizePhone(c.phone) === senderPhone)
+                    : [];
+
+                if (matchedContacts.length === 0) {
+                    const senderTag = senderPhone ? `@${senderPhone} ` : '';
+                    const mentions = senderPhone ? [toWhatsAppJid(senderPhone)].filter(Boolean) : [];
+                    const replyText = `${senderTag}Nomor WA Anda belum terdaftar di *Pengaturan WA → Kontak Pegawai* Si Cepu. Silakan minta Admin mendaftarkan nomor Anda agar \`!cepu saya\` dapat menampilkan perkara Anda.`;
+                    const res = await this.whatsappService.sendGroupMessage(config.group_jid, replyText, mentions, quotedOpts);
+                    await react('✅');
+                    return { replied: true, command: 'saya', matched: false, messageId: res.messageId };
+                }
+
+                try {
+                    await this.runCheck({ dates: [today], trigger: 'command', now });
+                } catch (err) {
+                    this.logger.error('[SiCepu-Bot] Refresh SIPP saat !cepu saya gagal:', err.message);
+                }
+
+                const freshConfig = this.getConfig();
+                const evalData = this._evaluateDateSnapshot(today, freshConfig, contacts, now);
+                const auditEval = this._evaluateAuditSnapshot(freshConfig, contacts, now);
+                const effectiveFormat = this._resolveWaFormat(freshConfig);
+                const personalAlert = formatPersonalWhatsAppAlert({
+                    contactsMatched: matchedContacts,
+                    senderPhone,
+                    today,
+                    evaluatedHearings: evalData.hearings,
+                    auditEval,
+                    format: effectiveFormat === 'detailed' ? 'detailed' : 'compact',
+                    dashboardUrl: freshConfig.dashboard_url || ''
+                });
+                const personalSections = [];
+                if ((personalAlert.myDetentions || []).length > 0) {
+                    personalSections.push({
+                        kind: 'detention',
+                        title: 'PRIORITAS: Penahanan Kritis',
+                        rows: personalAlert.myDetentions.map(mapDetentionToCardRow)
+                    });
+                }
+                if ((personalAlert.myHearings || []).length > 0) {
+                    personalSections.push({
+                        kind: 'hearings',
+                        title: 'Sidang Hari Ini',
+                        rows: personalAlert.myHearings.map(mapHearingToCardRow)
+                    });
+                }
+                if ((personalAlert.myBht || []).length > 0) {
+                    personalSections.push({
+                        kind: 'bht',
+                        title: 'BHT & Kewajiban Unggah',
+                        rows: personalAlert.myBht.map(mapBhtToCardRow)
+                    });
+                }
+                if ((personalAlert.myInzage || []).length > 0) {
+                    personalSections.push({
+                        kind: 'inzage',
+                        title: 'Inzage Banding (7 Hari Kerja)',
+                        rows: personalAlert.myInzage.map(mapInzageToCardRow)
+                    });
+                }
+                if ((personalAlert.myMinutasi || []).length > 0) {
+                    personalSections.push({
+                        kind: 'minutasi',
+                        title: 'Pengingat Minutasi (H-2 / H-1 / Lewat)',
+                        rows: personalAlert.myMinutasi.map(mapMinutasiToCardRow)
+                    });
+                }
+                if ((personalAlert.myAppeals || []).length > 0) {
+                    personalSections.push({
+                        kind: 'appeals',
+                        title: 'Upaya Hukum & Delegasi',
+                        rows: personalAlert.myAppeals.map(mapAppealToCardRow)
+                    });
+                }
+                if ((personalAlert.myAuditCases || []).length > 0) {
+                    const pAudit = personalAlert.myAuditCases.map(c => mapAuditCaseToCardRow(c, false)).filter(Boolean);
+                    if (pAudit.length > 0) {
+                        personalSections.push({ kind: 'audit', title: 'Audit EIS Aktif', rows: pAudit });
+                    }
+                }
+                if ((personalAlert.myBhtWaiting || []).length > 0) {
+                    personalSections.push({
+                        kind: 'bht_upcoming',
+                        title: 'Belum Waktunya BHT',
+                        rows: personalAlert.myBhtWaiting.map(mapBhtUpcomingToCardRow)
+                    });
+                }
+                const checkedWib = `${currentTimeJakarta(now)} WIB`;
+                const personalCardPayload = {
+                    title: 'SI CEPU · CEK PERSONAL',
+                    subtitle: `${personalAlert.staffName || 'Petugas'} · ${formatShortIndoDate(today)}`,
+                    findingCount: personalAlert.findingCount,
+                    caseCount: personalAlert.caseCount,
+                    checkedAt: checkedWib,
+                    thirdKpiLabel: 'Diperiksa',
+                    thirdKpiValue: checkedWib,
+                    dashboardUrl: freshConfig.dashboard_url || '',
+                    sections: personalSections
+                };
+                const personalCaption = buildImageAlertCaption({
+                    headerTitle: '📌 *SI CEPU · CEK PERSONAL*',
+                    targetDate: today,
+                    slotLabel: 'Tanggungan Petugas',
+                    findingCount: personalAlert.findingCount,
+                    caseCount: personalAlert.caseCount,
+                    mentions: personalAlert.mentions,
+                    dashboardUrl: freshConfig.dashboard_url || '',
+                    isPersonal: true,
+                    staffName: personalAlert.staffName
+                });
+
+                const res = await this._deliverGroupAlert({
+                    groupJid: config.group_jid,
+                    alert: {
+                        ...personalAlert,
+                        format: effectiveFormat,
+                        caption: personalCaption,
+                        cardPayload: personalCardPayload
+                    },
+                    quoted: rawMessage
+                });
+                const log = this._insertLog({
+                    targetDate: today,
+                    slotId: 'command',
+                    slotLabel: `Bot Personal (${match[0]})`,
+                    triggerType: 'command',
+                    groupJid: config.group_jid,
+                    groupName: config.group_name,
+                    status: 'sent',
+                    findingCount: personalAlert.findingCount,
+                    caseCount: personalAlert.caseCount,
+                    mentions: personalAlert.mentions,
+                    messageText: res.messageText
+                });
+                await react('✅');
+                return { replied: true, command: 'saya', matched: true, deliveryMode: res.deliveryMode, messageId: res.messageId, log };
+            }
+
+            if (rawArg && (/^\d/.test(rawArg) || rawArg.includes('/'))) {
+                try {
+                    await this.runCheck({ dates: [today], trigger: 'command', now });
+                } catch (err) {
+                    this.logger.warn('[SiCepu-Bot] Cek perkara memakai cache terakhir:', err.message);
+                }
+                const freshConfig = this.getConfig();
+                const contacts = this.listContacts();
+                const inspection = this._buildSingleCaseInspection({
+                    caseQuery: rawArg,
+                    config: freshConfig,
+                    contacts,
+                    now,
+                    isVerify: false
+                });
+                if (!inspection.found) {
+                    const notFoundMsg = `Perkara *"${rawArg}"* tidak ditemukan pada jadwal sidang maupun data audit Si Cepu saat ini.`;
+                    const res = await this.whatsappService.sendGroupMessage(config.group_jid, notFoundMsg, [], quotedOpts);
+                    await react('❌');
+                    return { replied: true, command: 'case_lookup', found: false, messageId: res.messageId };
+                }
+                const res = await this._deliverGroupAlert({
+                    groupJid: config.group_jid,
+                    alert: inspection,
+                    quoted: rawMessage
+                });
+                await react('✅');
+                return {
+                    replied: true,
+                    command: 'case_lookup',
+                    found: true,
+                    nomor_perkara: inspection.nomor_perkara,
+                    findingCount: inspection.findingCount,
+                    deliveryMode: res.deliveryMode,
+                    messageId: res.messageId
+                };
+            }
+
+            const scopeMap = {
+                '': 'today',
+                sidang: 'today',
+                jadwal: 'morning_schedule',
+                bht: 'bht_morning',
+                inzage: 'bht_morning',
+                tahanan: 'bht_morning',
+                upaya: 'bht_morning',
+                sore: 'sidang_and_bht',
+                'h-1': 'prev_workday',
+                audit: 'audit_all',
+                rekap: 'weekly_recap'
             };
-            const senderPhone = extractPhoneFromJid(senderJid) || extractPhoneFromJid(senderAltJid);
-            const contacts = this.listContacts();
-            const matchedContacts = senderPhone
-                ? contacts.filter(c => c.active && normalizePhone(c.phone) === senderPhone)
-                : [];
-
-            if (!this.whatsappService?.isConnected()) return { ignored: true, reason: 'wa_offline' };
-
-            if (matchedContacts.length === 0) {
-                const senderTag = senderPhone ? `@${senderPhone} ` : '';
-                const mentions = senderPhone ? [toWhatsAppJid(senderPhone)].filter(Boolean) : [];
-                const replyText = `${senderTag}Nomor WA Anda belum terdaftar di *Pengaturan WA → Kontak Pegawai* Si Cepu. Silakan minta Admin mendaftarkan nomor Anda agar \`!cepu saya\` dapat menampilkan perkara Anda.`;
-                const res = await this.whatsappService.sendGroupMessage(config.group_jid, replyText, mentions);
-                return { replied: true, command: 'saya', matched: false, messageId: res.messageId };
+            if (!(sub in scopeMap)) {
+                const unknownMsg = `Perintah \`${trimmedText}\` tidak dikenali. Ketik \`!cepu help\` untuk melihat daftar perintah, atau \`!cepu <nomor>\` (mis. \`!cepu 62\`) untuk cek 1 perkara.`;
+                const res = await this.whatsappService.sendGroupMessage(config.group_jid, unknownMsg, [], quotedOpts);
+                await react('❌');
+                return { replied: true, command: 'unknown', messageId: res.messageId };
             }
 
+            const scope = scopeMap[sub];
+            const focusSection = sub === 'inzage' ? 'inzage' : sub === 'tahanan' ? 'detention' : sub === 'upaya' ? 'appeals' : null;
+            const resolved = this.resolveTargetDate({ scope }, now);
             try {
-                await this.runCheck({ dates: [today], trigger: 'command', now });
+                await this.runCheck({ dates: [resolved.targetDate], trigger: 'command', now });
             } catch (err) {
-                this.logger.error('[SiCepu-Bot] Refresh SIPP saat !cepu saya gagal:', err.message);
+                this.logger.error('[SiCepu-Bot] Refresh SIPP saat perintah gagal:', err.message);
             }
 
-            const freshConfig = this.getConfig();
-            const evalData = this._evaluateDateSnapshot(today, freshConfig, contacts, now);
-            const auditEval = this._evaluateAuditSnapshot(freshConfig, contacts, now);
-            const personalAlert = formatPersonalWhatsAppAlert({
-                contactsMatched: matchedContacts,
-                senderPhone,
-                today,
-                evaluatedHearings: evalData.hearings,
-                auditEval,
-                format: freshConfig.wa_format === 'detailed' ? 'detailed' : 'compact',
-                dashboardUrl: freshConfig.dashboard_url || ''
+            const contacts = this.listContacts();
+            const alert = this._buildAlertForScope({
+                resolved: { ...resolved, slotLabel: `Permintaan Grup (${match[0]})` },
+                config: this.getConfig(),
+                contacts,
+                now,
+                focusSection
             });
 
-            const res = await this.whatsappService.sendGroupMessage(
-                config.group_jid,
-                personalAlert.text,
-                personalAlert.mentions
-            );
+            const res = await this._deliverGroupAlert({
+                groupJid: config.group_jid,
+                alert,
+                quoted: rawMessage
+            });
             const log = this._insertLog({
-                targetDate: today,
+                targetDate: resolved.targetDate,
                 slotId: 'command',
-                slotLabel: `Bot Personal (${match[0]})`,
+                slotLabel: `Bot 2-Arah (${match[0]})`,
                 triggerType: 'command',
                 groupJid: config.group_jid,
                 groupName: config.group_name,
                 status: 'sent',
-                findingCount: personalAlert.findingCount,
-                caseCount: personalAlert.caseCount,
-                mentions: personalAlert.mentions,
-                messageText: personalAlert.text
+                findingCount: alert.findingCount,
+                caseCount: alert.caseCount,
+                mentions: alert.mentions,
+                messageText: res.messageText
             });
-            return { replied: true, command: 'saya', matched: true, messageId: res.messageId, log };
-        }
-
-        const scope = arg === 'audit'
-            ? 'audit_all'
-            : arg === 'bht'
-                ? 'bht_morning'
-                : arg === 'sore'
-                    ? 'sidang_and_bht'
-                    : arg === 'h-1'
-                        ? 'prev_workday'
-                        : 'today';
-        const resolved = this.resolveTargetDate({ scope }, now);
-        try {
-            await this.runCheck({ dates: [resolved.targetDate], trigger: 'command', now });
+            await react('✅');
+            return { replied: true, command: sub || 'today', deliveryMode: res.deliveryMode, messageId: res.messageId, log };
         } catch (err) {
-            this.logger.error('[SiCepu-Bot] Refresh SIPP saat perintah gagal:', err.message);
+            await react('❌');
+            throw err;
         }
-
-        const contacts = this.listContacts();
-        const alert = this._buildAlertForScope({
-            resolved: { ...resolved, slotLabel: `Permintaan Grup (${match[0]})` },
-            config: this.getConfig(),
-            contacts,
-            now
-        });
-
-        if (!this.whatsappService?.isConnected()) return { ignored: true, reason: 'wa_offline' };
-        const res = await this.whatsappService.sendGroupMessage(config.group_jid, alert.text, alert.mentions);
-        const log = this._insertLog({
-            targetDate: resolved.targetDate,
-            slotId: 'command',
-            slotLabel: `Bot 2-Arah (${match[0]})`,
-            triggerType: 'command',
-            groupJid: config.group_jid,
-            groupName: config.group_name,
-            status: 'sent',
-            findingCount: alert.findingCount,
-            caseCount: alert.caseCount,
-            mentions: alert.mentions,
-            messageText: alert.text
-        });
-        return { replied: true, command: arg || 'today', messageId: res.messageId, log };
     }
 
     getStats(now = new Date()) {

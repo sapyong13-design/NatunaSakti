@@ -14,6 +14,7 @@ const search = ref('')
 const configured = ref(null)
 const error = ref('')
 const busy = ref(false)
+const showSuccessTimes = ref(false)
 const manual = shallowRef(null)
 const confirmTarget = ref(null)
 const starting = ref(false)
@@ -61,6 +62,7 @@ const runningStage = computed(() => run.value?.id === manual.value?.activeId && 
 const runningStep = computed(() => runningStage.value?.steps.find(step => step.status === 'running'))
 const unconfirmedRun = computed(() => run.value && !run.value.finishedAt && run.value.id !== manual.value?.activeId)
 const lastRunStatus = computed(() => displayedStatus(lastRun.value?.overallStatus, lastRun.value?.id !== manual.value?.activeId))
+const selectedRunStatus = computed(() => displayedStatus(run.value?.overallStatus, run.value?.id !== manual.value?.activeId))
 const monitorFresh = computed(() => connection.value === 'live' || connection.value === 'polling')
 const canStart = computed(() => monitorFresh.value && manual.value?.enabled && !busy.value && !starting.value && !manual.value.activeId && !manual.value.blocked)
 const connectionText = computed(() => ({
@@ -527,21 +529,43 @@ onBeforeUnmount(() => {
         <p v-else-if="!error && !run" class="sync-notice">Belum ada laporan sinkron. Riwayat muncul setelah jadwal atau sinkron manual pertama berjalan.</p>
 
         <template v-if="run">
-            <section v-if="lastRun" class="sync-last-bar" aria-label="Riwayat terbaru dan sukses per tujuan">
-                <div class="sync-last-main">
-                    <div class="sync-last-label">
-                        <span class="sync-meta-label">Terakhir dijalankan</span>
-                        <strong class="sync-last-time">{{ stamp(lastRun.startedAt) }}</strong>
+            <section v-if="lastRun" class="sync-last-bar" aria-label="Riwayat pelaksanaan dan sukses per tujuan">
+                <div class="sync-last-top">
+                    <div class="sync-last-main">
+                        <label class="sync-run-select-wrap" for="sync-run">
+                            <span class="sync-meta-label">Pelaksanaan</span>
+                            <select id="sync-run" :value="selectedId" :disabled="busy" @change="onRunSelected($event.target.value)">
+                                <option v-for="item in history" :key="item.id" :value="item.id">{{ shortTime(item.startedAt) }}</option>
+                            </select>
+                        </label>
+                        <span v-if="selectedId === lastRun.id" class="sync-latest-pill">Terbaru</span>
+                        <span v-if="statusLabels[selectedRunStatus]" class="sync-badge" :data-tone="toneFor(selectedRunStatus)">{{ statusLabels[selectedRunStatus] }}</span>
+                        <span v-if="run.trigger" class="sync-chip">{{ triggerLabels[run.trigger] ?? run.trigger }}</span>
                     </div>
-                    <span class="sync-badge" :data-tone="toneFor(lastRunStatus)">{{ statusLabels[lastRunStatus] }}</span>
-                    <span v-if="lastRun.trigger" class="sync-chip">{{ triggerLabels[lastRun.trigger] }}</span>
+                    <dl class="sync-run-timing">
+                        <div><dt>Selesai</dt><dd>{{ stamp(run.finishedAt) }}</dd></div>
+                        <div><dt>Durasi</dt><dd>{{ duration(run.startedAt, run.finishedAt) }}</dd></div>
+                    </dl>
                 </div>
-                <dl class="sync-success-times" aria-label="Terakhir sukses per tujuan">
-                    <div v-for="(label, key) in jobs" :key="key">
-                        <dt>{{ label }} · terakhir sukses</dt>
-                        <dd>{{ lastSuccess[key] ? stamp(lastSuccess[key]) : 'Belum tercatat di riwayat' }}</dd>
+                <div class="sync-success-wrap" :class="{ 'is-collapsed-mobile': !showSuccessTimes }">
+                    <button
+                        type="button"
+                        class="sync-success-toggle"
+                        :aria-expanded="showSuccessTimes"
+                        @click="showSuccessTimes = !showSuccessTimes"
+                    >
+                        <span>Terakhir sukses per tujuan</span>
+                        <span class="sync-success-caret" aria-hidden="true">{{ showSuccessTimes ? '▴' : '▾' }}</span>
+                    </button>
+                    <div class="sync-success-collapse">
+                        <dl class="sync-success-times" aria-label="Terakhir sukses per tujuan">
+                            <div v-for="(label, key) in jobs" :key="key">
+                                <dt>{{ label }} · terakhir sukses</dt>
+                                <dd>{{ lastSuccess[key] ? stamp(lastSuccess[key]) : 'Belum tercatat di riwayat' }}</dd>
+                            </div>
+                        </dl>
                     </div>
-                </dl>
+                </div>
             </section>
 
             <section v-if="failures.length" class="sync-failures" aria-labelledby="sync-failures-heading">
@@ -552,20 +576,6 @@ onBeforeUnmount(() => {
                     </button>
                 </div>
             </section>
-
-            <div class="sync-summary">
-                <label for="sync-run">Pilih pelaksanaan
-                    <select id="sync-run" :value="selectedId" :disabled="busy" @change="onRunSelected($event.target.value)">
-                        <option v-for="item in history" :key="item.id" :value="item.id">{{ shortTime(item.startedAt) }}</option>
-                    </select>
-                </label>
-                <dl>
-                    <div><dt>Pemicu</dt><dd>{{ triggerLabels[run.trigger] ?? 'Tidak tercatat' }}</dd></div>
-                    <div><dt>Mulai</dt><dd>{{ stamp(run.startedAt) }}</dd></div>
-                    <div><dt>Selesai</dt><dd>{{ stamp(run.finishedAt) }}</dd></div>
-                    <div><dt>Durasi</dt><dd>{{ duration(run.startedAt, run.finishedAt) }}</dd></div>
-                </dl>
-            </div>
 
             <div class="sync-stages" role="group" aria-label="Tahap sinkron">
                 <button v-for="item in run.stages" :key="item.key" type="button" :aria-pressed="selectedStage === item.key" @click="selectStageTab(item.key)">
@@ -612,9 +622,18 @@ onBeforeUnmount(() => {
                     </button>
                 </div>
                 <div class="sync-console-tools">
-                    <label class="sync-search" for="sync-table-search">Cari tabel
-                        <input id="sync-table-search" v-model="search" type="search" placeholder="Contoh: perkara_pk" />
-                    </label>
+                    <div class="sync-search">
+                        <label class="sr-only" for="sync-table-search">Cari tabel</label>
+                        <input id="sync-table-search" v-model="search" type="search" placeholder="Cari tabel (contoh: perkara_pk)…" @keydown.escape="search = ''" />
+                        <button
+                            v-if="search"
+                            type="button"
+                            class="sync-search-clear"
+                            aria-label="Hapus pencarian tabel"
+                            title="Hapus pencarian"
+                            @click="search = ''"
+                        >×</button>
+                    </div>
                     <div class="sync-filter-group" role="group" aria-label="Filter baris console">
                         <button v-for="(label, key) in filters" :key="key" type="button" class="sync-filter-btn" :class="{ 'has-issues': key === 'failed' && stageView.filters.failed }" :aria-pressed="filterMode === key" @click="filterMode = key">
                             {{ label }} ({{ stageView.filters[key] }})
@@ -733,7 +752,7 @@ onBeforeUnmount(() => {
 .sync-heading, .sync-detail > header { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
 .sync-heading { position: relative; overflow: hidden; padding: 6px 0 14px 14px; border-left: 4px solid var(--p3-cyan, var(--accent)); border-bottom: 1px solid var(--border); }
 .sync-heading::after { content: ''; position: absolute; top: -14px; right: 200px; width: 120px; height: 150%; background: linear-gradient(160deg, color-mix(in srgb, var(--p3-cyan, var(--accent)) 8%, transparent), transparent 72%); clip-path: polygon(36% 0, 100% 0, 64% 100%, 0% 100%); pointer-events: none; }
-.sync-heading h1 { font-family: var(--font-display); margin: 0; font-size: clamp(1.75rem, 3.5vw, 2.2rem); font-weight: 700; line-height: 1.12; letter-spacing: -.015em; }
+.sync-heading h1 { font-family: var(--font-display); margin: 0; font-size: var(--text-page-title, 1.85rem); font-weight: 700; line-height: 1.15; letter-spacing: var(--tracking-page-title, -0.025em); }
 .sync-heading p, .sync-stage-times, .sync-detail .sync-hint { margin: 5px 0 0; color: var(--text-2); font-size: .875rem; }
 .sync-subline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .sync-live-pill { display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px; border-radius: 999px; font-size: .76rem; font-weight: 700; background: var(--info-soft); color: var(--p3-text-accent, var(--accent)); border: 1px solid color-mix(in srgb, var(--p3-cyan, var(--accent)) 35%, transparent); }
@@ -753,27 +772,32 @@ onBeforeUnmount(() => {
 .sync-stage-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .sync-stage-run-btn { font-size: .8rem; padding: 5px 10px; }
 
-.sync-last-bar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px 24px; margin-top: 16px; padding: 14px 18px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); box-shadow: var(--card-shadow, none); animation: ns-p3-card-in 200ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both; }
+.sync-last-bar { display: flex; flex-direction: column; gap: 12px; margin-top: 16px; padding: 14px 18px; border: 1px solid var(--border); border-radius: var(--radius-lg, 12px); background: var(--surface); box-shadow: var(--card-shadow, none); animation: ns-p3-card-in 200ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both; }
+.sync-last-top { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px 24px; width: 100%; }
 .sync-last-main { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
 .sync-last-label { display: grid; gap: 2px; }
-.sync-success-times { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); width: 100%; margin: 0; gap: 10px 16px; padding-top: 10px; border-top: 1px solid var(--border); }
+.sync-run-picker { display: flex; flex-wrap: wrap; align-items: end; gap: 10px 18px; }
+.sync-run-select-wrap { display: inline-flex; align-items: center; gap: 8px; }
+.sync-latest-pill { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; font-size: .72rem; font-weight: 700; background: var(--p3-cobalt-soft, var(--accent-soft)); color: var(--p3-text-accent, var(--accent)); border: 1px solid color-mix(in srgb, var(--p3-cyan, var(--accent)) 35%, transparent); }
+.sync-run-select-wrap select { font: inherit; font-size: .85rem; background: var(--control-bg, var(--surface)); color: var(--text); border: 1px solid var(--control-border, var(--border)); box-shadow: var(--control-shadow, none); border-radius: var(--radius-md, 8px); padding: 6px 10px; min-height: 0; height: 34px; max-width: 100%; }
+.sync-run-timing { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 0; }
+.sync-run-timing > div { display: grid; gap: 2px; }
+.sync-run-timing dt { font-size: .76rem; color: var(--text-2); }
+.sync-run-timing dd { margin: 0; font-family: var(--font-mono); font-size: .82rem; font-variant-numeric: tabular-nums; color: var(--text); }
+.sync-success-wrap { width: 100%; border-top: 1px solid var(--border); padding-top: 10px; }
+.sync-success-toggle { display: none; }
+.sync-success-collapse { display: block; }
+.sync-success-times { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); width: 100%; margin: 0; gap: 10px 16px; }
 .sync-success-times dt { font-size: .8125rem; color: var(--text-2); }
 .sync-success-times dd { margin: 2px 0 0; font-size: .875rem; font-variant-numeric: tabular-nums; }
-.sync-failures { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 14px; margin-top: 14px; padding: 10px 14px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--border)); border-left: 3px solid var(--danger); background: var(--sync-err-bg); }
+.sync-failures { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 14px; margin-top: 14px; padding: 8px 12px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--border)); border-left: 3px solid var(--danger); background: var(--sync-err-bg); }
 .sync-failures-label { font-size: .84rem; font-weight: 700; color: var(--sync-err-fg); }
 .sync-failure-btn { min-height: 0; height: 30px; padding: 0 10px; font-size: .8rem; color: var(--sync-err-fg); border-color: color-mix(in srgb, var(--danger) 35%, var(--border)); }
 .sync-meta-label { font-size: .8125rem; color: var(--text-2); }
 .sync-last-time { font-variant-numeric: tabular-nums; font-size: .95rem; }
 
-.sync-summary { display: flex; flex-wrap: wrap; gap: 16px 28px; align-items: end; padding: 16px 0; margin-top: 14px; border-block: 1px solid var(--border); }
-.sync-summary label, .sync-summary dl > div { display: grid; gap: 4px; }
-.sync-summary label, .sync-summary dt { font-size: .8125rem; color: var(--text-2); }
-.sync-summary select { font: inherit; background: var(--control-bg, var(--surface)); color: var(--text); border: 1px solid var(--control-border, var(--border)); box-shadow: var(--control-shadow, none); border-radius: 8px; padding: 8px; max-width: 100%; }
-.sync-summary dl { display: flex; gap: 12px 24px; flex-wrap: wrap; margin: 0; }
-.sync-summary dd { font-variant-numeric: tabular-nums; margin: 0; }
-
-.sync-stages { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 18px 0 16px; }
-.sync-stages button { position: relative; text-align: left; font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 13px 15px; cursor: pointer; box-shadow: var(--card-shadow, none); display: grid; gap: 6px; animation: ns-p3-card-in 210ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both; transition: border-color 160ms var(--p3-ease, ease), background 160ms var(--p3-ease, ease), box-shadow 160ms var(--p3-ease, ease); }
+.sync-stages { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 14px 0 16px; }
+.sync-stages button { position: relative; text-align: left; font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg, 12px); padding: 13px 15px; cursor: pointer; box-shadow: var(--card-shadow, none); display: grid; gap: 6px; animation: ns-p3-card-in 210ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both; transition: border-color 160ms var(--p3-ease, ease), background 160ms var(--p3-ease, ease), box-shadow 160ms var(--p3-ease, ease); }
 .sync-stages button:nth-child(2) { animation-delay: 25ms; }
 .sync-stages button:nth-child(3) { animation-delay: 50ms; }
 .sync-stages button:nth-child(4) { animation-delay: 75ms; }
@@ -799,9 +823,11 @@ onBeforeUnmount(() => {
 .sync-steps li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding-block: 6px; border-bottom: 1px solid var(--border); font-size: .875rem; }
 
 .sync-console-heading { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 18px; }
-.sync-console-tools { display: flex; flex-wrap: wrap; align-items: end; gap: 8px 12px; margin-top: 8px; }
-.sync-search { display: grid; gap: 3px; font-size: .8125rem; min-width: 0; }
-.sync-search input { min-width: 0; max-width: 100%; border: 1px solid var(--control-border, var(--border)); border-radius: 8px; padding: 7px 9px; background: var(--control-bg, var(--bg-2)); box-shadow: var(--control-shadow, none); color: var(--text); font: inherit; font-size: 1rem; }
+.sync-console-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 8px; }
+.sync-search { position: relative; display: flex; align-items: center; min-width: 220px; flex: 0 1 260px; }
+.sync-search input { width: 100%; min-width: 0; max-width: 100%; min-height: 0; height: 34px; border: 1px solid var(--control-border, var(--border)); border-radius: 8px; padding: 0 28px 0 10px; background: var(--control-bg, var(--bg-2)); box-shadow: var(--control-shadow, none); color: var(--text); font: inherit; font-size: .86rem; }
+.sync-search-clear { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); width: 22px; height: 22px; min-height: 0; display: grid; place-items: center; padding: 0; border: 0; border-radius: 5px; background: transparent; color: var(--text-3); font-size: 1rem; line-height: 1; cursor: pointer; transition: color 140ms ease, background-color 140ms ease; }
+.sync-search-clear:hover { color: var(--text); background: var(--surface-2); }
 .sync-jump { max-width: 100%; }
 .sync-console-heading h3 { margin: 0; font-size: .95rem; }
 .sync-filter-group { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -866,7 +892,7 @@ onBeforeUnmount(() => {
     font-family: var(--font-mono); font-size: .78rem; font-weight: 700; letter-spacing: .03em;
 }
 .sync-row-name { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
-.sync-row-name strong { font-family: var(--font-mono); font-size: .85rem; word-break: break-word; }
+.sync-row-name strong { font-family: var(--font-sans); font-size: 0.9rem; font-weight: 600; word-break: break-word; }
 .sync-row-msg { color: var(--sync-err-fg); font-weight: 600; }
 .sync-row-metrics { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px 16px; }
 .sync-metric { color: var(--text-2); white-space: nowrap; }
@@ -884,7 +910,7 @@ onBeforeUnmount(() => {
 .sync-table table { width: 100%; border-collapse: collapse; text-align: left; font-size: .9rem; font-variant-numeric: tabular-nums; }
 .sync-table :is(th, td) { border-bottom: 1px solid var(--border-soft, var(--border)); padding: 9px 12px; text-align: right; white-space: nowrap; }
 .sync-table thead { position: sticky; top: 0; background: var(--surface-2); }
-.sync-table thead th { font-size: .78rem; letter-spacing: .045em; text-transform: uppercase; color: var(--text-2); border-bottom: 1.5px solid var(--border); }
+.sync-table thead th { font-size: .74rem; letter-spacing: .05em; text-transform: uppercase; font-weight: 700; color: var(--text-2); border-bottom: 1.5px solid var(--border); }
 .sync-table th:first-child, .sync-table .sync-text { text-align: left; }
 .sync-table tbody th { font-weight: 550; }
 .sync-table small { display: block; margin-top: 2px; color: var(--text-2); font-weight: 400; }
@@ -894,14 +920,62 @@ onBeforeUnmount(() => {
 .sync-table-muted { color: var(--text-2); }
 
 @media (max-width: 820px) {
-    .sync-row { grid-template-columns: auto 1fr; }
-    .sync-row-metrics, .sync-row-msg { grid-column: 1 / -1; justify-content: flex-start; }
-    .sync-console { height: auto; min-height: 7rem; max-height: 46vh; }
+    .sync-row { grid-template-columns: auto minmax(0, 1fr); gap: 6px 10px; padding: 9px 12px; }
+    .sync-row-metrics, .sync-row-msg { grid-column: 1 / -1; justify-content: flex-start; gap: 6px 12px; }
+    .sync-console { height: auto; min-height: 7rem; max-height: 52vh; }
+    .sync-filter-btn { min-height: 0; height: 32px; }
 }
 @media (max-width: 580px) {
-    .sync-stages { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .sync-stages { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .sync-stages button { padding: 10px 11px; }
     .sync-stage-top { flex-wrap: wrap; }
-    .sync-search { width: 100%; }
-    .sync-filter-btn { min-height: 36px; }
+    .sync-last-bar { padding: 11px 12px; gap: 8px; }
+    .sync-last-top { gap: 8px; }
+    .sync-success-wrap { padding-top: 8px; }
+    .sync-success-toggle {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        width: 100%;
+        min-height: 0;
+        padding: 4px 2px;
+        border: 0;
+        background: transparent;
+        color: var(--p3-text-accent, var(--accent));
+        font: inherit;
+        font-size: .8rem;
+        font-weight: 600;
+        cursor: pointer;
+    }
+    .sync-success-collapse {
+        display: grid;
+        grid-template-rows: 1fr;
+        opacity: 1;
+        transition: grid-template-rows 190ms var(--p3-ease, ease), opacity 160ms ease;
+    }
+    .sync-success-wrap.is-collapsed-mobile .sync-success-collapse {
+        grid-template-rows: 0fr;
+        opacity: 0;
+    }
+    .sync-success-times {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px 12px;
+        overflow: hidden;
+        padding-top: 6px;
+    }
+    .sync-success-wrap.is-collapsed-mobile .sync-success-times {
+        padding-top: 0;
+    }
+    .sync-search { width: 100%; flex: 1 1 100%; }
+}
+@media (orientation: landscape) and (max-height: 500px) {
+    .sync-heading { padding: 4px 0 8px 12px; }
+    .sync-heading h1 { font-size: 1.25rem; }
+    .sync-stages { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 10px 0 12px; }
+    .sync-stages button { padding: 8px 10px; }
+    .sync-success-toggle { display: none; }
+    .sync-success-collapse { display: block !important; opacity: 1 !important; }
+    .sync-success-times { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px 12px; }
+    .sync-console { height: auto; max-height: none; }
 }
 </style>

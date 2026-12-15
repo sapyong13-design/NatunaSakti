@@ -114,7 +114,6 @@ onMounted(() => {
         <!-- Header -->
         <div class="ns-trend-card-header">
             <div class="ns-trend-title">
-                <span class="ns-trend-eyebrow">Analitik</span>
                 <h3>{{ chartTitle }}</h3>
             </div>
         </div>
@@ -158,21 +157,6 @@ onMounted(() => {
             />
         </div>
 
-        <div class="ns-trend-legend" aria-label="Legenda jenis perkara">
-            <span class="ns-trend-legend-item">
-                <span class="ns-trend-legend-dot is-pidana"></span>
-                Pidana
-            </span>
-            <span class="ns-trend-legend-item">
-                <span class="ns-trend-legend-dot is-perdata"></span>
-                Perdata
-            </span>
-            <span class="ns-trend-legend-item">
-                <span class="ns-trend-legend-dot is-perikanan"></span>
-                Perikanan
-            </span>
-        </div>
-
         <!-- Stats Footer -->
         <div class="ns-trend-footer">
             <div class="ns-trend-stat">
@@ -210,7 +194,7 @@ onMounted(() => {
     position: relative;
     background: var(--bg-2, #fff);
     border: 1px solid var(--border);
-    border-radius: 8px;
+    border-radius: var(--radius-lg, 12px);
     box-shadow: var(--card-shadow, none);
     padding: 16px 18px;
     transition: border-color 180ms ease, box-shadow 180ms ease;
@@ -233,18 +217,11 @@ onMounted(() => {
     gap: 2px;
 }
 
-.ns-trend-eyebrow {
-    font-size: 0.78rem;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.08em;
-    color: var(--p3-text-accent, var(--accent));
-}
-
 .ns-trend-title h3 {
     font-family: var(--font-display);
-    font-size: 1.15rem;
+    font-size: 1rem;
     font-weight: 700;
+    letter-spacing: -0.01em;
     color: var(--text);
     margin: 0;
 }
@@ -261,7 +238,7 @@ onMounted(() => {
 .ns-trend-range-seg {
     display: inline-flex;
     padding: 2px;
-    border-radius: 5px;
+    border-radius: var(--radius-sm, 6px);
     border: 1px solid var(--border);
     background: var(--surface-2);
     gap: 2px;
@@ -290,7 +267,7 @@ onMounted(() => {
     gap: 6px;
     padding: 4px 10px;
     background: var(--accent-soft);
-    border-radius: 5px;
+    border-radius: var(--radius-sm, 6px);
 }
 
 .ns-trend-year-text {
@@ -316,40 +293,6 @@ onMounted(() => {
 
 .ns-trend-chart-wrap .ns-trend-chart {
     overflow: visible;
-}
-
-.ns-trend-legend {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    margin: -4px 0 10px;
-    color: var(--text-2);
-    font-size: 0.78rem;
-    font-weight: 600;
-}
-
-.ns-trend-legend-item {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-}
-
-.ns-trend-legend-dot {
-    width: 8px;
-    height: 8px;
-    border-radius: 999px;
-}
-
-.ns-trend-legend-dot.is-pidana {
-    background: var(--danger);
-}
-
-.ns-trend-legend-dot.is-perdata {
-    background: var(--success);
-}
-
-.ns-trend-legend-dot.is-perikanan {
-    background: var(--p3-text-accent, #0369a1);
 }
 
 .ns-trend-footer {
@@ -403,7 +346,7 @@ onMounted(() => {
     align-items: center;
     gap: 4px;
     padding: 4px 10px;
-    border-radius: 5px;
+    border-radius: var(--radius-sm, 6px);
     font-size: 0.78rem;
     font-weight: 600;
 }

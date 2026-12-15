@@ -158,9 +158,21 @@ onUnmounted(() => {
                 <span class="ns-hamburger-line" />
             </button>
 
+            <img
+                class="ns-mobile-emblem"
+                src="/brand-logo-icon.png"
+                alt=""
+                width="26"
+                height="26"
+                aria-hidden="true"
+            />
+
             <div class="ns-c-org">
                 <div class="ns-c-org-line">MAHKAMAH AGUNG RI</div>
-                <div class="ns-c-org-sub">Pengadilan Negeri Natuna Kelas II</div>
+                <div class="ns-c-org-sub">
+                    <span class="ns-org-full">Pengadilan Negeri Natuna Kelas II</span>
+                    <span class="ns-org-short">PN Natuna</span>
+                </div>
             </div>
         </div>
 
@@ -241,11 +253,13 @@ onUnmounted(() => {
             <button
                 class="ns-icon-btn"
                 type="button"
-                :aria-label="theme.mode.value === 'dark' ? 'Switch to light' : 'Switch to dark'"
+                :aria-label="theme.mode.value === 'dark' ? 'Ganti ke Mode Terang' : 'Ganti ke Mode Gelap'"
                 :title="theme.mode.value === 'dark' ? 'Ganti ke Mode Terang' : 'Ganti ke Mode Gelap'"
                 @click="theme.toggle()"
             >
-                <Icon :name="theme.mode.value === 'dark' ? 'sun' : 'moon'" :size="16" />
+                <Transition name="ns-theme-icon" mode="out-in">
+                    <Icon :key="theme.mode.value" :name="theme.mode.value === 'dark' ? 'sun' : 'moon'" :size="16" />
+                </Transition>
             </button>
         </div>
     </header>
@@ -510,6 +524,25 @@ onUnmounted(() => {
     color: var(--p3-text-accent, var(--accent));
 }
 
+.ns-icon-btn:active:not(:disabled) {
+    transform: scale(0.94);
+}
+
+.ns-theme-icon-enter-active,
+.ns-theme-icon-leave-active {
+    transition: opacity 150ms cubic-bezier(0.16, 1, 0.3, 1), transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.ns-theme-icon-enter-from {
+    opacity: 0;
+    transform: rotate(-24deg) scale(0.82);
+}
+
+.ns-theme-icon-leave-to {
+    opacity: 0;
+    transform: rotate(24deg) scale(0.82);
+}
+
 .ns-hamburger {
     display: none;
     flex-direction: column;
@@ -560,21 +593,103 @@ onUnmounted(() => {
     }
 }
 
+.ns-mobile-emblem,
+.ns-org-short {
+    display: none;
+}
+
 @media (max-width: 768px) {
     .ns-topbar-c {
-        padding: 8px 14px;
+        padding: 7px 12px;
+        min-height: 52px;
     }
 
     .ns-hamburger {
         display: flex;
     }
 
+    .ns-mobile-emblem {
+        display: block;
+        width: 26px;
+        height: 26px;
+        object-fit: contain;
+        flex-shrink: 0;
+    }
+
     .ns-c-org-line {
-        font-size: 0.72rem;
+        font-size: 0.68rem;
     }
 
     .ns-c-org-sub {
         font-size: 0.78rem;
+    }
+}
+
+@media (max-width: 480px) {
+    .ns-topbar-c {
+        padding: 6px 10px;
+        gap: 6px;
+    }
+
+    .ns-org-full {
+        display: none;
+    }
+
+    .ns-org-short {
+        display: inline;
+        font-size: 0.84rem;
+        font-weight: 700;
+        letter-spacing: -0.01em;
+        white-space: nowrap;
+    }
+
+    .ns-topbar-actions {
+        gap: 4px;
+    }
+
+    .ns-icon-btn,
+    .ns-pill-ctrl,
+    .ns-cmd-search-btn {
+        min-height: 0;
+        height: 34px;
+    }
+}
+
+@media (orientation: landscape) and (max-height: 500px) {
+    .ns-topbar-c {
+        position: relative;
+        min-height: 44px;
+        padding: 4px calc(14px + env(safe-area-inset-right, 0px)) 4px 14px;
+    }
+
+    .ns-hamburger,
+    .ns-mobile-emblem {
+        display: none;
+    }
+
+    .ns-topbar-actions {
+        gap: 6px;
+    }
+
+    .ns-topbar-actions :deep(.ns-live) {
+        display: none;
+    }
+
+    .ns-icon-btn,
+    .ns-pill-ctrl,
+    .ns-cmd-search-btn {
+        min-height: 34px;
+        height: 34px;
+    }
+
+    .ns-cmd-search-btn {
+        min-width: 0;
+        padding-inline: 8px;
+    }
+
+    .ns-cmd-search-text,
+    .ns-cmd-kbd {
+        display: none;
     }
 }
 </style>

@@ -350,7 +350,7 @@ function getBarLabel(bar) {
 }
 
 .ns-tooltip-header {
-    font-size: 11px;
+    font-size: 0.6875rem;
     font-weight: 600;
     color: var(--text);
     margin-bottom: 8px;
@@ -362,7 +362,7 @@ function getBarLabel(bar) {
     display: flex;
     align-items: center;
     gap: 6px;
-    font-size: 11px;
+    font-size: 0.6875rem;
     color: var(--text2);
 }
 
@@ -388,7 +388,7 @@ function getBarLabel(bar) {
     margin-top: 6px;
     padding-top: 6px;
     border-top: 1px solid var(--border);
-    font-size: 10px;
+    font-size: 0.625rem;
     color: var(--text3);
 }
 

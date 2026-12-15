@@ -31,7 +31,7 @@ const props = defineProps({
     border: 1px solid var(--border);
     border-radius: 4px;
     background: var(--surface2);
-    font-size: 10px;
+    font-size: 0.625rem;
     font-weight: 500;
     font-family: var(--font-mono);
     color: var(--text3);

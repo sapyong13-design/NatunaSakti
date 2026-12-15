@@ -130,7 +130,8 @@ html.ns-reduced-motion *::after {
         display: block;
         height: auto;
         min-height: 100vh;
-        overflow: visible;
+        min-height: 100dvh;
+        overflow-x: clip;
     }
 
     .ns-main {
@@ -139,14 +140,60 @@ html.ns-reduced-motion *::after {
     }
 
     .ns-page {
-        padding: 14px 14px 28px;
+        padding: 12px calc(12px + env(safe-area-inset-right, 0px)) calc(78px + env(safe-area-inset-bottom, 0px)) calc(12px + env(safe-area-inset-left, 0px));
         overflow: visible;
     }
 
+    [role="tabpanel"],
+    .sc-panel,
+    .eis-panel,
+    .sync-detail {
+        scroll-margin-top: 64px;
+    }
+
     /* Topbar */
-    .ns-c-org-line { font-size: 11px; }
-    .ns-c-org-sub { display: none; }
+    .ns-c-org-line { font-size: 10.5px; }
+    .ns-c-org-sub { font-size: 11.5px; }
     .ns-topbar-actions .ns-live { display: none; }
+}
+
+@media (max-width: 400px) {
+    .ns-c-org-line { display: none; }
+}
+
+/* Mobile Landscape Overhaul (phones ~568-932px wide x <= 500px tall) */
+@media (orientation: landscape) and (max-height: 500px) {
+    .ns-app {
+        display: grid !important;
+        grid-template-columns: calc(54px + env(safe-area-inset-left, 0px)) minmax(0, 1fr) !important;
+        height: 100vh;
+        height: 100dvh;
+        overflow: hidden;
+    }
+
+    .ns-main {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+        height: 100dvh;
+        overflow: hidden;
+    }
+
+    .ns-page {
+        flex: 1;
+        min-height: 0;
+        padding: 10px calc(14px + env(safe-area-inset-right, 0px)) 20px 14px;
+        overflow-y: auto;
+        overflow-x: hidden;
+    }
+
+    .ns-c-org-sub {
+        display: none;
+    }
+
+    .ns-c-org-line {
+        font-size: 11px;
+    }
 }
 
 /* ============================================

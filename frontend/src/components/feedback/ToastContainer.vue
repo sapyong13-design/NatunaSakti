@@ -68,11 +68,24 @@ function remove(id) {
     transform: translateX(28px) scale(0.96);
 }
 
-@media (max-width: 520px) {
+@media (max-width: 768px) {
     .ns-toast-container {
-        right: 12px;
-        left: 12px;
+        top: auto;
+        bottom: calc(74px + env(safe-area-inset-bottom, 0px));
+        right: calc(12px + env(safe-area-inset-right, 0px));
+        left: calc(12px + env(safe-area-inset-left, 0px));
         align-items: stretch;
+    }
+}
+
+@media (orientation: landscape) and (max-height: 500px) {
+    .ns-toast-container {
+        top: calc(12px + env(safe-area-inset-top, 0px));
+        bottom: auto;
+        left: auto;
+        right: calc(14px + env(safe-area-inset-right, 0px));
+        max-width: 340px;
+        align-items: flex-end;
     }
 }
 </style>

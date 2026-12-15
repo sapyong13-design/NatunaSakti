@@ -2,7 +2,7 @@ const { execFile } = require('node:child_process');
 const path = require('node:path');
 const cheerio = require('cheerio');
 const { savePutusanCache } = require('../lib/putusanCache');
-const { ensureAssignmentSchema, replaceAssignments } = require('../lib/judgeLeaderboard');
+const { ensureAssignmentSchema, replaceAssignments, replacePaniteraAssignments } = require('../lib/judgeLeaderboard');
 
 function plain(value) {
   if (!value) return '';
@@ -106,6 +106,9 @@ class SIPPSyncService {
           for (const key of ['perkara', 'jadwal', 'putusan', 'terdakwa', 'hakim']) {
             if (!Array.isArray(snapshot[key])) throw new Error('Respons DB SIPP tidak valid');
           }
+          if (snapshot.panitera != null && !Array.isArray(snapshot.panitera)) {
+            throw new Error('Respons DB SIPP tidak valid');
+          }
           resolve(snapshot);
         } catch (parseError) { reject(parseError); }
       });
@@ -172,6 +175,12 @@ class SIPPSyncService {
        updated_at=CURRENT_TIMESTAMP`);
     this.db.transaction(() => {
       replaceAssignments(this.db, snapshot.hakim);
+      if (Array.isArray(snapshot.panitera)) {
+        const jenisByPerkaraId = new Map(
+          snapshot.sourcePerkara.map((orig, i) => [String(orig.perkara_id), snapshot.perkara[i]?.jenis_perkara || null])
+        );
+        replacePaniteraAssignments(this.db, snapshot.panitera, jenisByPerkaraId);
+      }
       snapshot.perkara.forEach((row, i) => {
         insert.run(row);
         const original = snapshot.sourcePerkara[i];

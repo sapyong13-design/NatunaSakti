@@ -89,9 +89,10 @@ async function syncEisTabSlider() {
         eisTabSlider.value = { left: 0, width: 0, visible: false }
         return
     }
+    const slantOffset = 9
     eisTabSlider.value = {
         left: activeBtn.offsetLeft,
-        width: activeBtn.offsetWidth,
+        width: Math.max(0, activeBtn.offsetWidth - slantOffset),
         visible: true
     }
 }
@@ -157,11 +158,6 @@ const totalScoreText = computed(() => {
     if (implementationScore.value) return percent(implementationScore.value)
     if (computedScore.value?.total != null) return percent(String(computedScore.value.total))
     return null
-})
-const scoreRingDash = computed(() => {
-    const val = Math.max(0, Math.min(100, animatedScore.value ?? totalScoreNum.value ?? 0))
-    const circ = 2 * Math.PI * 26
-    return `${((val / 100) * circ).toFixed(2)} ${circ.toFixed(2)}`
 })
 watch(totalScoreNum, (val) => runScoreCountUp(val), { immediate: true })
 const rows = computed(() => snapshot.value?.tabs.find(tab => tab.id === active.value)?.rows ?? [])
@@ -705,12 +701,6 @@ onBeforeUnmount(() => {
                     <p class="eis-hero-sub">Pengadilan Negeri Natuna <span aria-hidden="true">·</span> PT Kepulauan Riau</p>
                 </div>
                 <div v-if="totalScoreText" class="eis-score">
-                    <div class="eis-score-ring" aria-hidden="true">
-                        <svg viewBox="0 0 64 64">
-                            <circle class="eis-ring-track" cx="32" cy="32" r="26" />
-                            <circle class="eis-ring-fill" cx="32" cy="32" r="26" :stroke-dasharray="scoreRingDash" />
-                        </svg>
-                    </div>
                     <div class="eis-score-meta">
                         <span class="eis-score-label">Implementasi SIPP <span aria-hidden="true">·</span> {{ periodLabel }}</span>
                         <strong class="eis-score-value">{{ totalScoreText }}</strong>
@@ -719,12 +709,15 @@ onBeforeUnmount(() => {
                                 {{ prevMonthDelta.text }}
                             </span>
                         </div>
+                        <div class="eis-score-bar" aria-hidden="true">
+                            <span :style="{ transform: `scaleX(${Math.max(0, Math.min(1, Number(animatedScore ?? totalScoreNum ?? 0) / 100))})` }"></span>
+                        </div>
                     </div>
                 </div>
             </div>
-            <nav v-if="snapshot" class="eis-pillars" aria-label="Ringkasan nilai per aspek">
-                <button v-for="(item, idx) in aspectSummaries" :key="item.id" type="button" class="eis-pillar"
-                    :class="{ 'is-active': active === item.id }" :aria-pressed="active === item.id" @click="active = item.id">
+            <div v-if="snapshot" class="eis-pillars" aria-label="Ringkasan nilai per aspek">
+                <div v-for="(item, idx) in aspectSummaries" :key="item.id" class="eis-pillar"
+                    :class="{ 'is-active': active === item.id }">
                     <div class="eis-pillar-inner">
                         <div class="eis-pillar-head">
                             <span class="eis-pillar-name">{{ item.label }}</span>
@@ -739,8 +732,8 @@ onBeforeUnmount(() => {
                         </span>
                         <span class="eis-pillar-bar" aria-hidden="true"><span :style="{ transform: `scaleX(${Math.max(0, Math.min(1, parseFloat(item.pctWidth) / 100 || 0))})`, transitionDelay: `${idx * 45}ms` }"></span></span>
                     </div>
-                </button>
-            </nav>
+                </div>
+            </div>
         </header>
 
         <div class="eis-toolbar">
@@ -825,6 +818,7 @@ onBeforeUnmount(() => {
         <div class="eis-insight-strip" aria-label="Panel analisis EIS dan MIS">
             <button type="button" class="eis-insight-btn" :class="{ 'is-active': insightPanel === 'mis', 'is-alert': misIssueCount > 0 }" :aria-expanded="insightPanel === 'mis'" @click="toggleInsight('mis')">
                 <span>Status MIS</span>
+                <span v-if="misBusy" class="eis-micro-spinner" aria-hidden="true" />
                 <strong v-if="misBusy">Memuat…</strong>
                 <strong v-else-if="misStatus?.status === 'ready'">
                     {{ misIssueCount > 0 ? `${misIssueCount} selisih` : `${misStatus.summary.ok}/${misStatus.summary.total} Hijau` }}
@@ -946,8 +940,18 @@ onBeforeUnmount(() => {
                 </button>
             </div>
             <div v-if="snapshot && active !== 'konversi'" class="eis-toolbar-switches">
-                <span class="eis-count-inline">{{ visibleRows.length }}{{ visibleRows.length !== rows.length ? `/${rows.length}` : '' }} indikator</span>
-                <input v-model="indicatorQuery" type="search" class="eis-search-input" aria-label="Cari indikator" placeholder="Cari indikator…">
+                <div class="eis-count-inline">{{ visibleRows.length }}{{ visibleRows.length !== rows.length ? `/${rows.length}` : '' }} indikator</div>
+                <div class="eis-search-wrap">
+                    <input v-model="indicatorQuery" type="search" class="eis-search-input" aria-label="Cari indikator" placeholder="Cari indikator…" @keydown.escape="indicatorQuery = ''">
+                    <button
+                        v-if="indicatorQuery"
+                        type="button"
+                        class="eis-search-clear"
+                        aria-label="Hapus pencarian indikator"
+                        title="Hapus pencarian"
+                        @click="indicatorQuery = ''"
+                    >×</button>
+                </div>
                 <div class="eis-switch" role="group" aria-label="Filter indikator resmi">
                     <button type="button" :aria-pressed="filterMode === 'all'" @click="filterMode = 'all'">Semua</button>
                     <button type="button" :aria-pressed="filterMode === 'lost'" :disabled="!lostCount" @click="filterMode = 'lost'">Poin hilang <span>{{ lostCount }}</span></button>
@@ -1192,13 +1196,13 @@ onBeforeUnmount(() => {
 /* Version banner (full border + pill, no side stripe) */
 .eis-version-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem 1rem; padding: .75rem 1.05rem; border: 1px solid color-mix(in srgb, var(--warn) 42%, transparent); border-radius: 12px; background: color-mix(in srgb, var(--warn-soft) 75%, var(--bg2)); color: var(--text); font-size: .86rem; }
 .eis-version-title { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; }
-.eis-alert-pill { display: inline-flex; align-items: center; padding: .15rem .5rem; border-radius: 999px; background: var(--warn); color: #16120b; font-size: .71rem; font-weight: 800; letter-spacing: .02em; text-transform: uppercase; }
+.eis-alert-pill { display: inline-flex; align-items: center; padding: .15rem .5rem; border-radius: 999px; background: var(--warn); color: #16120b; font-size: .71rem; font-weight: 700; letter-spacing: .02em; text-transform: uppercase; }
 .eis-version-meta { color: var(--text-2); font-size: .82rem; }
 .eis-version-banner code { font-family: var(--font-mono); font-weight: 700; color: var(--warn); }
 
 /* Insight strip & collapsible cards */
 .eis-insight-strip { display: flex; flex-wrap: wrap; gap: .35rem; }
-.eis-insight-btn { display: flex; align-items: center; gap: .35rem; padding: .34rem .72rem; border: 1px solid var(--control-border, var(--border)); border-radius: 8px; background: var(--control-bg, var(--bg2)); box-shadow: var(--control-shadow, none); color: var(--text-2); font: inherit; font-size: .83rem; font-weight: 550; text-align: start; white-space: nowrap; transition: border-color 160ms ease, background-color 160ms ease, color 160ms ease, transform 120ms ease; }
+.eis-insight-btn { display: flex; align-items: center; gap: .35rem; padding: .34rem .72rem; border: 1px solid var(--control-border, var(--border)); border-radius: var(--radius-md, 8px); background: var(--control-bg, var(--bg2)); box-shadow: var(--control-shadow, none); color: var(--text-2); font: inherit; font-size: .83rem; font-weight: 550; text-align: start; white-space: nowrap; transition: border-color 160ms ease, background-color 160ms ease, color 160ms ease, transform 120ms ease; }
 .eis-insight-btn:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); background: var(--control-hover, var(--surface-2)); color: var(--text); }
 .eis-insight-btn:active { transform: scale(0.99); }
 .eis-insight-btn strong { color: var(--text); font-variant-numeric: tabular-nums; font-weight: 750; font-size: .8rem; }
@@ -1207,7 +1211,7 @@ onBeforeUnmount(() => {
 .eis-insight-btn.is-active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
 .eis-insight-btn.is-active strong { color: var(--accent); }
 .eis-insight-btn.is-alert strong { color: var(--danger); }
-.eis-insight-card { display: grid; gap: .8rem; padding: 1rem 1.15rem; border: 1px solid var(--border); border-radius: 14px; background: var(--bg2); }
+.eis-insight-card { display: grid; gap: .8rem; padding: 1rem 1.15rem; border: 1px solid var(--border); border-radius: var(--radius-lg, 12px); background: var(--bg2); }
 .eis-insight-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem 1rem; }
 .eis-insight-head h3 { font-size: 1rem; }
 .eis-insight-head p { margin-top: .25rem; color: var(--text-2); font-size: .83rem; line-height: 1.5; }
@@ -1224,10 +1228,10 @@ onBeforeUnmount(() => {
 
 /* Toolbar & source status pill */
 .eis-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem 1.25rem; }
-.eis-controls { display: flex; flex-wrap: wrap; align-items: end; gap: .6rem; }
-.eis-period-wrap { display: grid; gap: .22rem; }
+.eis-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; }
+.eis-period-wrap { display: inline-flex; align-items: center; gap: .5rem; }
 .eis-period-caption { font-size: .8rem; font-weight: 650; color: var(--text-2); }
-.eis-period-picker { display: inline-flex; align-items: center; height: 2.55rem; border: 1px solid var(--control-border, var(--border)); border-radius: 9px; background: var(--control-bg, var(--bg2)); box-shadow: var(--control-shadow, none); overflow: hidden; }
+.eis-period-picker { display: inline-flex; align-items: center; height: 2.55rem; border: 1px solid var(--control-border, var(--border)); border-radius: var(--radius-md, 8px); background: var(--control-bg, var(--bg2)); box-shadow: var(--control-shadow, none); overflow: hidden; }
 .eis-period-step { min-height: 0; height: 100%; width: 2.15rem; border: 0; background: transparent; color: var(--text-2); font: inherit; font-size: 1.05rem; font-weight: 700; display: grid; place-items: center; transition: background-color 140ms ease, color 140ms ease; }
 .eis-period-step:hover:not(:disabled) { background: var(--control-hover, var(--surface-2)); color: var(--accent); }
 .eis-period-step:disabled { opacity: .4; cursor: not-allowed; }
@@ -1236,15 +1240,16 @@ onBeforeUnmount(() => {
 .eis-period-label-btn:hover { background: var(--control-hover, var(--surface-2)); color: var(--accent); }
 .eis-period-caret { font-size: .72rem; color: var(--text-2); }
 .eis-period-native { position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0; opacity: 0; pointer-events: none; }
-.eis-primary, .eis-secondary { min-height: 2.55rem; padding: .42rem .8rem; border: 1px solid var(--control-border, var(--border)); border-radius: 9px; background: var(--control-bg, var(--bg2)); box-shadow: var(--control-shadow, none); color: var(--text); font: inherit; transition: border-color 150ms ease, background-color 150ms ease, transform 120ms ease; }
+.eis-primary, .eis-secondary { min-height: 2.55rem; padding: .42rem .8rem; border: 1px solid var(--control-border, var(--border)); border-radius: var(--radius-md, 8px); background: var(--control-bg, var(--bg2)); box-shadow: var(--control-shadow, none); color: var(--text); font: inherit; transition: border-color 150ms ease, background-color 150ms ease, transform 120ms ease; }
 .eis-primary { position: relative; overflow: hidden; display: inline-flex; align-items: center; gap: .45rem; background: var(--p3-slash-grad, var(--accent)); color: #fff; border-color: transparent; box-shadow: 0 3px 10px -2px var(--accent-glow); font-size: .87rem; font-weight: 700; }
 .eis-primary::after { content: ''; position: absolute; inset: 0 auto 0 -45%; width: 38%; background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.28), transparent); transform: translateX(-140%) skewX(-24deg); pointer-events: none; }
 .eis-primary:hover:not(:disabled)::after { animation: ns-p3-sheen 440ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both; }
 .eis-primary:hover:not(:disabled) { filter: brightness(1.06); }
 .eis-primary:active:not(:disabled), .eis-secondary:active:not(:disabled) { transform: scale(0.98); }
 .eis-spinner { width: 14px; height: 14px; border: 2px solid color-mix(in srgb, var(--text-tooltip) 30%, transparent); border-top-color: var(--text-tooltip); border-radius: 50%; animation: eis-spin 700ms linear infinite; }
+.eis-micro-spinner { width: 10px; height: 10px; border: 1.5px solid color-mix(in srgb, var(--accent) 28%, transparent); border-top-color: var(--accent); border-radius: 50%; animation: eis-spin 700ms linear infinite; flex-shrink: 0; }
 @keyframes eis-spin { to { transform: rotate(360deg); } }
-.eis-source { display: inline-flex; align-items: center; gap: .5rem; height: 2.55rem; padding: 0 .85rem; border: 1px solid var(--border); border-radius: 9px; background: var(--bg2); font-size: .82rem; white-space: nowrap; }
+.eis-source { display: inline-flex; align-items: center; gap: .5rem; height: 2.55rem; padding: 0 .85rem; border: 1px solid var(--border); border-radius: var(--radius-md, 8px); background: var(--bg2); font-size: .82rem; white-space: nowrap; }
 .eis-source-dot { width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--success); box-shadow: 0 0 8px color-mix(in srgb, var(--success) 55%, transparent); }
 .eis-source[data-state='unavailable'] .eis-source-dot { background: var(--danger); box-shadow: 0 0 8px color-mix(in srgb, var(--danger) 55%, transparent); }
 .eis-source-inline { color: var(--text); font-variant-numeric: tabular-nums; }
@@ -1254,10 +1259,13 @@ onBeforeUnmount(() => {
 
 /* Indicators list & readability */
 .eis-toolbar-switches { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
-.eis-search-input { min-height: 2.05rem; width: 11.5rem; padding: .28rem .65rem; border: 1px solid var(--control-border, var(--border)); border-radius: 8px; background: var(--control-bg, var(--bg2)); box-shadow: var(--control-shadow, none); color: var(--text); font: inherit; font-size: .8rem; transition: border-color 150ms ease, width 180ms ease; }
+.eis-search-wrap { position: relative; display: inline-flex; align-items: center; }
+.eis-search-input { min-height: 2.05rem; width: 11.5rem; padding: .28rem 1.75rem .28rem .65rem; border: 1px solid var(--control-border, var(--border)); border-radius: var(--radius-md, 8px); background: var(--control-bg, var(--bg2)); box-shadow: var(--control-shadow, none); color: var(--text); font: inherit; font-size: .8rem; transition: border-color 150ms ease, width 180ms ease; }
 .eis-search-input::placeholder { color: var(--text-2); opacity: 1; }
 .eis-search-input:focus { border-color: var(--accent); outline: none; width: 13.5rem; }
-.eis-sort-loss-btn { padding: .34rem .7rem; border: 1px solid var(--control-border, var(--border)); border-radius: 8px; background: var(--control-bg, var(--bg2)); box-shadow: var(--control-shadow, none); color: var(--text-2); font: inherit; font-size: .8rem; font-weight: 600; transition: all 150ms ease; }
+.eis-search-clear { position: absolute; right: 5px; top: 50%; transform: translateY(-50%); width: 20px; height: 20px; min-height: 0; display: grid; place-items: center; padding: 0; border: 0; border-radius: 5px; background: transparent; color: var(--text-3); font-size: .95rem; line-height: 1; cursor: pointer; transition: color 140ms ease, background-color 140ms ease; }
+.eis-search-clear:hover { color: var(--text); background: var(--surface-2); }
+.eis-sort-loss-btn { padding: .34rem .7rem; border: 1px solid var(--control-border, var(--border)); border-radius: var(--radius-md, 8px); background: var(--control-bg, var(--bg2)); box-shadow: var(--control-shadow, none); color: var(--text-2); font: inherit; font-size: .8rem; font-weight: 600; transition: all 150ms ease; }
 .eis-sort-loss-btn[aria-pressed='true'] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 700; }
 .eis-satker-badge { display: inline-block; flex: none; padding: .14rem .45rem; border-radius: 6px; background: var(--bg3); border: 1px solid var(--border); color: var(--text-2); font-size: .72rem; font-weight: 600; white-space: nowrap; }
 .eis-audit-btn { display: inline-flex; align-items: center; padding: 0; border: 0; background: none; color: var(--accent); font: inherit; font-size: .78rem; font-weight: 700; white-space: nowrap; text-decoration: underline; text-underline-offset: .18em; }
@@ -1279,31 +1287,26 @@ onBeforeUnmount(() => {
 .eis-page button:not(:disabled), .eis-page summary { cursor: pointer; }
 .eis-page button:disabled { opacity: .65; }
 
-/* Hero & Score Ring */
-.eis-hero { display: grid; border: 1px solid var(--border); border-radius: 12px; background: var(--bg2); box-shadow: var(--card-shadow, none); overflow: hidden; }
+/* Hero & Score Summary */
+.eis-hero { display: grid; border: 1px solid var(--border); border-radius: var(--radius-lg, 12px); background: var(--bg2); box-shadow: var(--card-shadow, none); overflow: hidden; }
 .eis-hero-top { position: relative; overflow: hidden; display: flex; justify-content: space-between; align-items: center; gap: 1rem 1.5rem; flex-wrap: wrap; padding: 1.2rem 1.45rem; }
 .eis-hero-top::after { content: ''; position: absolute; top: -18px; right: 270px; width: 120px; height: 150%; background: linear-gradient(160deg, color-mix(in srgb, var(--p3-cyan, var(--accent)) 8%, transparent), transparent 72%); clip-path: polygon(36% 0, 100% 0, 64% 100%, 0% 100%); pointer-events: none; }
 .eis-hero-copy { position: relative; z-index: 1; display: grid; gap: .25rem; min-width: 0; padding-left: 12px; border-left: 4px solid var(--p3-cyan, var(--accent)); }
-.eis-hero-copy h1 { font-family: var(--font-display); font-size: 1.75rem; font-weight: 700; letter-spacing: -.01em; line-height: 1.15; }
+.eis-hero-copy h1 { font-family: var(--font-display); font-size: var(--text-page-title, 1.85rem); font-weight: 700; letter-spacing: var(--tracking-page-title, -0.025em); line-height: 1.15; }
 .eis-hero-sub, .eis-subtitle { color: var(--text-2); font-size: .9rem; }
-.eis-score { display: flex; align-items: center; gap: .95rem; flex: none; padding-inline-start: 1.35rem; border-inline-start: 1px solid var(--border); }
-.eis-score-ring { width: 64px; height: 64px; flex: none; }
-.eis-score-ring svg { width: 100%; height: 100%; transform: rotate(-90deg); }
-.eis-ring-track { fill: none; stroke: color-mix(in srgb, var(--border) 90%, transparent); stroke-width: 5.5; }
-.eis-ring-fill { fill: none; stroke: var(--accent); stroke-width: 5.5; stroke-linecap: round; transition: stroke-dasharray 520ms cubic-bezier(0.16, 1, 0.3, 1); animation: eis-ring-in 520ms cubic-bezier(0.16, 1, 0.3, 1) both; }
-@keyframes eis-ring-in { from { stroke-dasharray: 0 200; } }
-.eis-score-meta { display: grid; justify-items: end; text-align: end; gap: .12rem; }
+.eis-score { display: flex; align-items: center; flex: none; padding-inline-start: 1.35rem; border-inline-start: 1px solid var(--border); min-width: 210px; }
+.eis-score-meta { display: grid; justify-items: end; text-align: end; gap: .16rem; width: 100%; }
 .eis-score-label { color: var(--text-2); font-size: .82rem; font-weight: 600; }
 .eis-score-value { font-family: var(--font-display); line-height: 1.05; font-size: 2.25rem; font-weight: 700; color: var(--accent); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .eis-score-subline { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .25rem .65rem; }
+.eis-score-bar { width: 100%; height: 4px; margin-top: .22rem; border-radius: 999px; background: color-mix(in srgb, var(--border) 85%, transparent); overflow: hidden; }
+.eis-score-bar > span { display: block; width: 100%; height: 100%; border-radius: inherit; background: var(--p3-slash-grad, var(--accent)); transform-origin: left center; transition: transform 420ms cubic-bezier(0.16, 1, 0.3, 1); }
 
-/* Pillars with inner-child hover & scaleX fill motion */
+/* Pillars summary strip (passive; category switching is owned by tabs below) */
 .eis-pillars { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-top: 1px solid var(--border); background: var(--surface-2); }
-.eis-pillar { position: relative; padding: 0; border: 0; background: transparent; color: var(--text); font: inherit; text-align: start; transition: background-color 180ms ease, box-shadow 180ms ease; }
+.eis-pillar { position: relative; padding: 0; color: var(--text); text-align: start; transition: background-color 180ms ease, box-shadow 180ms ease; }
 .eis-pillar + .eis-pillar { border-inline-start: 1px solid var(--border); }
-.eis-pillar-inner { display: grid; gap: .24rem; padding: .9rem 1.15rem; transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1); }
-.eis-pillar:hover { background: color-mix(in srgb, var(--accent) 5%, transparent); }
-.eis-pillar:hover .eis-pillar-inner { transform: translateY(-2px); }
+.eis-pillar-inner { display: grid; gap: .24rem; padding: .9rem 1.15rem; }
 .eis-pillar.is-active { background: var(--bg-2); box-shadow: inset 0 3px 0 var(--accent); }
 .eis-pillar-head { display: flex; align-items: center; justify-content: space-between; gap: .4rem; }
 .eis-pillar-name { font-size: .8rem; font-weight: 650; color: var(--text-2); }
@@ -1319,8 +1322,8 @@ onBeforeUnmount(() => {
 /* Tabs */
 .eis-tabs-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .4rem .9rem; border-bottom: 2px solid var(--border); padding-bottom: 0; }
 .eis-tabs { position: relative; display: flex; gap: .3rem; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; }
-.eis-tab-slider { position: absolute; left: 0; bottom: 0; height: 3px; border-radius: 3px 3px 0 0; background: var(--p3-cyan, #38bdf8); box-shadow: 0 0 10px color-mix(in srgb, var(--p3-cyan, #38bdf8) 55%, transparent); pointer-events: none; z-index: 2; transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), width 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease; }
-.eis-tabs button { position: relative; z-index: 1; flex: 0 0 auto; padding: .6rem clamp(.8rem, 2vw, 1.25rem); border: 0; background: transparent; color: var(--text-2); font-family: var(--font-display); font-size: .96rem; font-weight: 700; letter-spacing: -.01em; clip-path: polygon(8px 0, 100% 0, calc(100% - 8px) 100%, 0 100%); transition: color 150ms ease, background-color 180ms ease; }
+.eis-tab-slider { position: absolute; left: 0; bottom: 0; height: 3px; clip-path: polygon(1px 0, 100% 0, calc(100% - 1px) 100%, 0 100%); background: var(--p3-cyan, #38bdf8); box-shadow: 0 -1px 8px color-mix(in srgb, var(--p3-cyan, #38bdf8) 45%, transparent); pointer-events: none; z-index: 2; transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), width 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease; }
+.eis-tabs button { position: relative; z-index: 1; flex: 0 0 auto; padding: 10px 18px; border: 0; background: transparent; color: var(--text-2); font-family: var(--font-display); font-size: .96rem; font-weight: 700; letter-spacing: -.01em; clip-path: polygon(9px 0, 100% 0, calc(100% - 9px) 100%, 0 100%); transition: color 150ms ease, background-color 180ms ease; }
 .eis-tabs button:hover:not([aria-selected='true']) { color: var(--text); background: var(--p3-cobalt-soft, var(--accent-soft)); }
 .eis-tabs button[aria-selected='true'] { background: var(--p3-slash-grad, var(--accent)); color: #fff; font-weight: 700; }
 .eis-panel { min-width: 0; animation: ns-p3-tab-in 210ms cubic-bezier(0.16, 1, 0.3, 1) both; }
@@ -1329,13 +1332,13 @@ onBeforeUnmount(() => {
 .eis-register-bar { margin-bottom: .55rem; }
 .eis-register-count { color: var(--text-2); font-size: .82rem; }
 .eis-register-bar span, .eis-local-bar span { color: var(--text-2); font-size: .82rem; }
-.eis-switch { display: flex; padding: .2rem; gap: .15rem; background: var(--bg3); border: 1px solid var(--border); border-radius: 9px; }
-.eis-switch button { background: transparent; color: var(--text-2); padding: .28rem .62rem; border: 1px solid transparent; border-radius: 7px; font: inherit; font-size: .8rem; transition: all 140ms ease; }
+.eis-switch { display: flex; padding: .2rem; gap: .15rem; background: var(--bg3); border: 1px solid var(--border); border-radius: var(--radius-md, 8px); }
+.eis-switch button { background: transparent; color: var(--text-2); padding: .28rem .62rem; border: 1px solid transparent; border-radius: var(--radius-sm, 6px); font: inherit; font-size: .8rem; transition: all 140ms ease; }
 .eis-switch button[aria-pressed='true'] { background: var(--bg2); color: var(--text); border-color: var(--border); font-weight: 700; }
 .eis-switch button span { color: inherit; margin-left: .18rem; font-weight: 700; }
 
 /* Indicator cards list */
-.eis-register { position: relative; border: 1px solid var(--border); border-top: 2px solid color-mix(in srgb, var(--p3-cyan, var(--accent)) 42%, var(--border)); border-radius: 12px; background: var(--bg2); box-shadow: var(--card-shadow, none); overflow: hidden; }
+.eis-register { position: relative; border: 1px solid var(--border); border-top: 2px solid color-mix(in srgb, var(--p3-cyan, var(--accent)) 42%, var(--border)); border-radius: var(--radius-lg, 12px); background: var(--bg2); box-shadow: var(--card-shadow, none); overflow: hidden; }
 .eis-indicator { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); align-items: center; gap: .65rem 1.4rem; padding: 1.05rem 1.25rem; animation: ns-p3-row-in 180ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both; animation-delay: calc(var(--row-idx, 0) * 18ms); transition: background-color 160ms ease, box-shadow 160ms ease; }
 .eis-indicator + .eis-indicator { border-top: 1px solid var(--border-soft, var(--border)); }
 .eis-indicator:hover { background: var(--row-hover, var(--p3-cobalt-soft, color-mix(in srgb, var(--surface-2) 60%, transparent))); box-shadow: inset 4px 0 0 var(--p3-cyan, var(--accent)); }
@@ -1357,7 +1360,7 @@ onBeforeUnmount(() => {
 .eis-measure dl > div { display: grid; gap: .18rem; padding: .5rem .78rem; border: 0; border-radius: 0; background: transparent; }
 .eis-measure dl > div + div { border-inline-start: 1px solid var(--border-soft, var(--border)); }
 .eis-measure dt { font-size: .72rem; font-weight: 600; color: var(--text-2); letter-spacing: .02em; overflow-wrap: anywhere; }
-.eis-measure dd { display: flex; align-items: center; min-height: 1.85rem; font-size: 1.02rem; font-weight: 750; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.eis-measure dd { display: flex; align-items: center; min-height: 1.85rem; font-family: var(--font-mono); font-size: .98rem; font-weight: 700; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .eis-measure [data-status='sesuai'] dd { color: var(--success); }
 .eis-submeasure { color: var(--text-2); font-size: .8rem; font-weight: 600; margin-bottom: .35rem !important; }
 .eis-conversion-value { font-weight: 750; color: var(--accent); }
@@ -1455,9 +1458,18 @@ onBeforeUnmount(() => {
     .eis-score-subline { justify-content: flex-start; }
     .eis-score-value { font-size: 1.72rem; }
     .eis-toolbar-switches, .eis-tabs-row { min-width: 0; }
-    .eis-tabs { flex-wrap: wrap; overflow: visible; }
+    .eis-controls { width: 100%; justify-content: space-between; }
+    .eis-period-wrap { flex-wrap: wrap; gap: .3rem .5rem; }
+    .eis-primary, .eis-secondary { min-height: 0; min-height: 2.3rem; padding: .35rem .72rem; font-size: .82rem; }
+    .eis-source { height: 2.25rem; padding: 0 .68rem; font-size: .78rem; }
+    .eis-pillar-head { gap: 3px; flex-wrap: nowrap; }
+    .eis-pillar-name { font-size: .75rem; min-width: 0; }
+    .eis-pillar-issue { font-size: .61rem; padding: 1px 4px; letter-spacing: -.015em; }
+    .eis-tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; scroll-snap-type: x proximity; -webkit-overflow-scrolling: touch; -webkit-mask-image: linear-gradient(to right, #000 88%, transparent 100%); mask-image: linear-gradient(to right, #000 88%, transparent 100%); }
+    .eis-tabs::-webkit-scrollbar { display: none; }
+    .eis-tabs button { min-height: 0; padding: 8px 14px; font-size: .86rem; scroll-snap-align: start; }
     .eis-pillar-inner { padding: .78rem .9rem; }
-    .eis-search-input, .eis-search-input:focus { width: 100%; }
+    .eis-search-wrap, .eis-search-input, .eis-search-input:focus { width: 100%; }
     .eis-switch { flex-wrap: wrap; width: 100%; }
     .eis-switch button { white-space: nowrap; }
     .eis-indicator { padding: .85rem .9rem; gap: .6rem; }
@@ -1465,8 +1477,21 @@ onBeforeUnmount(() => {
     .eis-conversion th, .eis-conversion td { padding: .48rem .38rem; }
     .eis-hearing-context table { min-width: 22rem; }
 }
+@media (orientation: landscape) and (max-height: 500px) {
+    .eis-hero-top { padding: .7rem 1rem; gap: .5rem 1rem; }
+    .eis-hero-copy h1 { font-size: 1.25rem; }
+    .eis-hero-sub { display: none; }
+    .eis-score { padding-inline-start: 1rem; min-width: 170px; }
+    .eis-score-value { font-size: 1.6rem; }
+    .eis-pillars { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .eis-pillar-inner { padding: .55rem .75rem; }
+    .eis-pillar-pct { font-size: 1.08rem; }
+    .eis-tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+    .eis-tabs button { min-height: 0; padding: 7px 13px; font-size: .84rem; }
+    .eis-indicator { grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); padding: .75rem .95rem; }
+}
 @media (prefers-reduced-motion: reduce) {
-    .eis-ring-fill, .eis-pillar-inner, .eis-pillar-bar > span, .eis-count, .eis-drawer, .eis-audit-btn, .eis-search-input,
+    .eis-pillar-bar > span, .eis-score-bar > span, .eis-count, .eis-drawer, .eis-audit-btn, .eis-search-input,
     .eis-reveal-enter-active, .eis-reveal-leave-active, .eis-row-move, .eis-row-enter-active, .eis-row-leave-active {
         transition-duration: 1ms !important;
         transform: none !important;

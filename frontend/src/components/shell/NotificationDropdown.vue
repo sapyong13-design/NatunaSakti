@@ -148,7 +148,7 @@ function getTimeAgo(isoDate) {
     padding: 0 4px;
     background: var(--danger, #C75B4A);
     color: white;
-    font-size: 10px;
+    font-size: 0.625rem;
     font-weight: 600;
     line-height: 16px;
     text-align: center;
@@ -189,7 +189,7 @@ function getTimeAgo(isoDate) {
 }
 
 .ns-dropdown-title {
-    font-size: 13px;
+    font-size: 0.8125rem;
     font-weight: 600;
     color: var(--text);
 }
@@ -200,7 +200,7 @@ function getTimeAgo(isoDate) {
     border: none;
     background: transparent;
     color: var(--accent);
-    font-size: 11px;
+    font-size: 0.6875rem;
     font-weight: 500;
     cursor: pointer;
     border-radius: 4px;
@@ -220,7 +220,7 @@ function getTimeAgo(isoDate) {
 }
 
 .ns-empty span {
-    font-size: 12px;
+    font-size: 0.75rem;
 }
 
 .ns-list {
@@ -269,14 +269,14 @@ function getTimeAgo(isoDate) {
 }
 
 .ns-item-title {
-    font-size: 12px;
+    font-size: 0.75rem;
     font-weight: 500;
     color: var(--text);
     margin-bottom: 2px;
 }
 
 .ns-item-meta {
-    font-size: 11px;
+    font-size: 0.6875rem;
     color: var(--text-3);
     display: flex;
     flex-wrap: wrap;
@@ -289,7 +289,7 @@ function getTimeAgo(isoDate) {
 
 .ns-item-time {
     flex-shrink: 0;
-    font-size: 10px;
+    font-size: 0.625rem;
     color: var(--text-3);
     white-space: nowrap;
 }

@@ -782,3 +782,125 @@ test('evaluateComprehensiveAudit allows Terbuka examination on general KDRT whil
     // 60/Pid.Sus KDRT with Closed last hearing / putusan akhir still flags CRITICAL
     assert.equal(res.items.some(i => i.perkara_id === 960 && i.ruleId === 'sifat_sidang_terakhir' && i.severity === 'critical'), true);
 });
+
+test('evaluateComprehensiveAudit populates inzageReminders and formatBhtMorningWhatsAppAlert includes Inzage Banding', () => {
+    const rawAudit = {
+        today: '2026-12-15',
+        month_start: '2026-12-01',
+        staff_by_perkara: {
+            '301': {
+                panitera: [{ panitera_nama: 'A.R Yulisman Erika, S.H.', panitera_nip: '198512022012121001' }],
+                jurusita: [],
+                hakim: []
+            }
+        },
+        groups: {
+            appeals_banding: [
+                {
+                    perkara_id: 301,
+                    nomor_perkara: '10/Pdt.G/2026/PN Ntn',
+                    alur_kode: 'Pdt.G',
+                    permohonan_banding: '2026-12-01',
+                    pemberitahuan_permohonan_banding: '2026-12-02',
+                    pemberitahuan_inzage: null
+                }
+            ]
+        }
+    };
+
+    const auditEval = evaluateComprehensiveAudit(rawAudit, DEFAULT_AUDIT_RULES, {
+        today: '2026-12-15',
+        currentTime: '08:00'
+    });
+    assert.equal(auditEval.inzageReminders.length, 1);
+    assert.equal(auditEval.inzageReminders[0].nomor_perkara, '10/Pdt.G/2026/PN Ntn');
+    assert.equal(auditEval.inzageReminders[0].stage, 'inzage_overdue');
+
+    const { formatBhtMorningWhatsAppAlert } = require('./sicepuAudit');
+    const alert = formatBhtMorningWhatsAppAlert({
+        today: '2026-12-15',
+        auditEval,
+        contacts: [{ role: 'panitera', sipp_name: 'A.R Yulisman Erika, S.H.', phone: '081211112222', active: true }]
+    });
+    assert.equal(alert.caseCount, 1);
+    assert.equal(alert.findingCount, 1);
+    assert.ok(alert.text.includes('INZAGE BANDING'));
+    assert.ok(alert.text.includes('10/Pdt.G/2026/PN Ntn'));
+    assert.deepEqual(alert.mentions, ['6281211112222@s.whatsapp.net']);
+});
+
+test('evaluateComprehensiveAudit builds detentionReminders, minutasiReminders, and appealReminders and surfaces them in morning & personal WA alerts', () => {
+    const rawAudit = {
+        today: '2026-12-15',
+        month_start: '2026-12-01',
+        staff_by_perkara: {
+            '401': { panitera: [{ panitera_nama: 'A.R Yulisman Erika, S.H.', panitera_nip: '198512022012121001' }], jurusita: [], hakim: [] },
+            '402': { panitera: [{ panitera_nama: 'A.R Yulisman Erika, S.H.', panitera_nip: '198512022012121001' }], jurusita: [], hakim: [] },
+            '403': { panitera: [], jurusita: [{ jurusita_nama: 'Hadry B', jurusita_nip: '199100000000000001' }], hakim: [] }
+        },
+        groups: {
+            active_detentions: [
+                {
+                    perkara_id: 401,
+                    nomor_perkara: '62/Pid.Sus/2026/PN Ntn',
+                    max_sampai: '2026-12-18',
+                    missing_sampai_count: 0
+                }
+            ],
+            post_decision: [
+                {
+                    perkara_id: 402,
+                    nomor_perkara: '61/Pid.B/2026/PN Ntn',
+                    tanggal_putusan: '2026-12-09',
+                    tanggal_minutasi: null,
+                    tanggal_bht: null,
+                    amar_putusan_dok: 'putusan_61.docx'
+                }
+            ],
+            delegations: [
+                {
+                    perkara_id: 403,
+                    delegasi_id: 88,
+                    nomor_perkara: '15/Pdt.G/2026/PN Ntn',
+                    pn_asal_text: 'PN Tanjungpinang',
+                    tgl_surat_diterima: '2026-12-01'
+                }
+            ]
+        }
+    };
+
+    const auditEval = evaluateComprehensiveAudit(rawAudit, DEFAULT_AUDIT_RULES, {
+        today: '2026-12-15',
+        currentTime: '08:00'
+    });
+    assert.equal(auditEval.detentionReminders.length, 1);
+    assert.equal(auditEval.detentionReminders[0].dueLabel, 'Sisa 3 hari');
+    assert.equal(auditEval.minutasiReminders.length, 1);
+    assert.equal(auditEval.minutasiReminders[0].dueLabel, 'H-1 Minutasi');
+    assert.equal(auditEval.appealReminders.length, 1);
+    assert.equal(auditEval.appealReminders[0].kind, 'delegasi');
+
+    const { formatBhtMorningWhatsAppAlert, formatPersonalWhatsAppAlert } = require('./sicepuAudit');
+    const contacts = [
+        { role: 'panitera', sipp_name: 'A.R Yulisman Erika, S.H.', phone: '081211112222', active: true },
+        { role: 'jurusita', sipp_name: 'Hadry B', phone: '081355556666', active: true }
+    ];
+    const morning = formatBhtMorningWhatsAppAlert({ today: '2026-12-15', auditEval, contacts });
+    assert.ok(morning.text.includes('PENAHANAN KRITIS'));
+    assert.ok(morning.text.includes('MINUTASI TENGGAT'));
+    assert.ok(morning.text.includes('UPAYA HUKUM & DELEGASI'));
+    assert.ok(morning.mentions.includes('6281211112222@s.whatsapp.net'));
+    assert.ok(morning.mentions.includes('6281355556666@s.whatsapp.net'));
+
+    const personal = formatPersonalWhatsAppAlert({
+        contactsMatched: [contacts[0]],
+        senderPhone: '081211112222',
+        today: '2026-12-15',
+        evaluatedHearings: [],
+        auditEval
+    });
+    assert.equal(personal.myDetentions.length, 1);
+    assert.equal(personal.myMinutasi.length, 1);
+    assert.ok(personal.text.includes('PENAHANAN KRITIS'));
+    assert.ok(personal.text.includes('MINUTASI TENGGAT'));
+});

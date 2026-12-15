@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const Database = require('better-sqlite3');
-const { ensureAssignmentSchema, replaceAssignments, getJudgeLeaderboard } = require('./judgeLeaderboard');
+const { ensureAssignmentSchema, replaceAssignments, replacePaniteraAssignments, getJudgeLeaderboard, getPaniteraLeaderboard } = require('./judgeLeaderboard');
 
 test('assignment replacement rejects conflicting duplicate source IDs without silently discarding data', () => {
   const db = new Database(':memory:');
@@ -27,5 +27,50 @@ test('leaderboard uses appointment dates, distinct cases, all stages and inactiv
     assert.equal(getJudgeLeaderboard(db,{period:'yearly',year:'2026'}).coverage.period_rows,8);
     assert.deepEqual(getJudgeLeaderboard(db,{},new Date(2026,1,15)).period,{period:'monthly',year:2026,month:2,start:'2026-02-01',end:'2026-03-01'});
     for (const q of [{year:'2026junk'},{month:'13'},{period:'weekly'},{year:'0'}]) assert.throws(()=>getJudgeLeaderboard(db,q),/invalid/i);
+  } finally { db.close(); }
+});
+
+test('panitera leaderboard aggregates distinct cases by case type and active status', () => {
+  const db = new Database(':memory:');
+  try {
+    ensureAssignmentSchema(db);
+    const jenisMap = new Map([
+      ['10', 'Pidana'],
+      ['11', 'Perdata'],
+      ['12', 'Perikanan'],
+      ['13', 'Pidana']
+    ]);
+    replacePaniteraAssignments(db, [
+      { id: 1, perkara_id: 10, tahapan_id: 10, tanggal_penetapan: '2026-02-01', urutan: 1, panitera_id: 41, panitera_nama: 'PP Alpha', aktif: 'Y' },
+      { id: 2, perkara_id: 10, tahapan_id: 17, tanggal_penetapan: '2026-02-02', urutan: 1, panitera_id: 41, panitera_nama: 'PP Alpha', aktif: 'T' },
+      { id: 3, perkara_id: 11, tahapan_id: 10, tanggal_penetapan: '2026-02-05', urutan: 1, panitera_id: 41, panitera_nama: 'PP Alpha', aktif: 'Y' },
+      { id: 4, perkara_id: 12, tahapan_id: 10, tanggal_penetapan: '2026-02-08', urutan: 1, panitera_id: 41, panitera_nama: 'PP Alpha', aktif: 'T' },
+      { id: 5, perkara_id: 13, tahapan_id: 10, tanggal_penetapan: '2026-02-09', urutan: 1, panitera_id: 42, panitera_nama: 'PP Beta', aktif: 'Y' },
+      { id: 6, perkara_id: 13, tahapan_id: 10, tanggal_penetapan: '2026-02-10', urutan: 1, panitera_id: null, panitera_nama: '' }
+    ], jenisMap);
+    const res = getPaniteraLeaderboard(db, { period: 'monthly', year: '2026', month: '2' });
+    assert.equal(res.data.length, 2);
+    assert.deepEqual(res.data[0], {
+      panitera_id: 41,
+      panitera_nama: 'PP Alpha',
+      pidana: 1,
+      perdata: 1,
+      perikanan: 1,
+      lainnya: 0,
+      aktif: 2,
+      total: 3
+    });
+    assert.deepEqual(res.data[1], {
+      panitera_id: 42,
+      panitera_nama: 'PP Beta',
+      pidana: 1,
+      perdata: 0,
+      perikanan: 0,
+      lainnya: 0,
+      aktif: 1,
+      total: 1
+    });
+    assert.equal(res.coverage.counted_rows, 5);
+    assert.equal(res.coverage.missing_clerk_rows, 1);
   } finally { db.close(); }
 });
