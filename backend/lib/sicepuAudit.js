@@ -7,6 +7,7 @@ const {
     formatShortIndoDate,
     shiftIsoDate,
     isWorkday,
+    addWorkdaysIso,
     normalizeName,
     stripAcademicTitles,
     normalizePhone,
@@ -105,6 +106,7 @@ const AUDIT_RULE_META = [
     { id: 'kasasi_tenggat', categoryId: 'D_upaya_hukum', label: 'Tenggat Kasasi (Notice/Memori/Kirim)', role: 'panitera', description: 'Pantau pemberitahuan 2/7 hari kerja, penerimaan & penyerahan memori 14 hari, dan kirim MA 65 hari.' },
     { id: 'pk_tenggat', categoryId: 'D_upaya_hukum', label: 'Tenggat Peninjauan Kembali (PK)', role: 'panitera', description: 'Pantau pemberitahuan PK 14 hari, penerimaan memori/kontra PK, dan kirim MA 30 hari (pidana).' },
     { id: 'delegasi_masuk', categoryId: 'D_upaya_hukum', label: 'Relaas Delegasi Masuk (7 Hari Kerja)', role: 'jurusita', description: 'Delegasi masuk yang belum dilaksanakan relaasnya mendekati/lewat 7 hari kerja.' },
+    { id: 'eksekusi_perdata', categoryId: 'D_upaya_hukum', label: 'Tindak Lanjut Eksekusi & Aanmaning', role: 'jurusita', description: 'Pantau resume/telaah eksekusi, unggahan E-Doc Aanmaning, dan tindak lanjut pasca-teguran 8 hari.' },
 
     // E
     { id: 'kinerja_5_bulan', categoryId: 'E_kinerja', label: 'Penyelesaian Tepat Waktu (5 Bulan)', role: 'hakim', description: 'Perkara aktif yang mendekati (H-14) atau melewati batas 5 bulan kalender.' },
@@ -207,25 +209,73 @@ function nextWorkdayOnOrAfter(isoDate, isHolidayFn = isHoliday) {
     return cursor;
 }
 
-function addWorkdaysIso(startIso, count, isHolidayFn = isHoliday) {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(startIso || '').slice(0, 10))) return null;
-    let cursor = String(startIso).slice(0, 10);
-    let remaining = Math.max(0, Number(count) || 0);
-    for (let guard = 0; guard < 120 && remaining > 0; guard += 1) {
-        cursor = shiftIsoDate(cursor, 1);
-        if (isWorkday(cursor, isHolidayFn)) remaining -= 1;
-    }
-    return cursor;
+function isValidIso(val) {
+    return typeof val === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(val.slice(0, 10)) && !val.startsWith('0000') && !val.startsWith('1000');
+}
+
+function isAppealClosedOrSent(row, sendCol) {
+    if (!row) return false;
+    if (row[sendCol] || row.tanggal_kirim || row.tanggal_cabut || row.tanggal_gugur) return true;
+    const tms = String(row.tidak_memenuhi_syarat ?? '').trim().toLowerCase();
+    return Boolean(tms && !['0', 't', 'tidak', 'false', 'null', 'n'].includes(tms));
+}
+
+function isUrgent24hWindow(eventIso, today, currentTime) {
+    const ev = String(eventIso || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(ev) || !today) return false;
+    if (ev === shiftIsoDate(today, -1)) return true;
+    if (ev === today && String(currentTime || '') >= '14:30') return true;
+    return false;
 }
 
 function computeBhtSchedule(row, today, isHolidayFn = isHoliday) {
     if (!row?.tanggal_putusan) return null;
     const hasAppeal = Boolean(Number(row.has_banding) || Number(row.has_kasasi));
+    if (row.tanggal_cabut || row.tanggal_gugur) {
+        return {
+            baseDate: null,
+            baseLabel: 'cabut/gugur',
+            ruleLabel: 'Perkara Dicabut / Gugur',
+            bhtDueDate: null,
+            arsipDueDate: null,
+            daysUntilBht: null,
+            hasAppeal,
+            cancelled: true,
+            waitingPbt: false
+        };
+    }
+
     const putusanDate = String(row.tanggal_putusan).slice(0, 10);
-    const pbtDate = row.pemberitahuan_putusan_date ? String(row.pemberitahuan_putusan_date).slice(0, 10) : null;
-    const usePbt = Boolean(pbtDate && pbtDate > putusanDate);
-    const baseDate = usePbt ? pbtDate : putusanDate;
+    const pbtCandidates = [
+        row.pemberitahuan_putusan_date,
+        row.pemberitahuan_putusan,
+        row.pemberitahuan_putusan_pihak1,
+        row.pemberitahuan_putusan_pihak2,
+        row.pemberitahuan_putusan_pihak3
+    ]
+        .filter(isValidIso)
+        .map(v => v.slice(0, 10))
+        .filter(v => v >= putusanDate)
+        .sort();
+    const latestPbt = pbtCandidates.length > 0 ? pbtCandidates[pbtCandidates.length - 1] : null;
+    const usePbt = Boolean(latestPbt && latestPbt > putusanDate);
+    const baseDate = usePbt ? latestPbt : putusanDate;
     const baseLabel = usePbt ? 'pemberitahuan putusan' : 'putusan';
+
+    const isVerstek = String(row.putusan_verstek || '').trim().toUpperCase() === 'Y' || Number(row.putusan_verstek) === 1;
+    if (isVerstek && !latestPbt) {
+        return {
+            baseDate: putusanDate,
+            baseLabel: 'menunggu PBT Verstek',
+            ruleLabel: 'Putusan Verstek (tunggu PBT)',
+            bhtDueDate: null,
+            arsipDueDate: null,
+            daysUntilBht: null,
+            hasAppeal,
+            cancelled: false,
+            waitingPbt: true
+        };
+    }
 
     const alur = Number(row.alur_perkara_id);
     const nomor = String(row.nomor_perkara || '');
@@ -263,7 +313,9 @@ function computeBhtSchedule(row, today, isHolidayFn = isHoliday) {
         bhtDueDate,
         arsipDueDate,
         daysUntilBht,
-        hasAppeal
+        hasAppeal,
+        cancelled: false,
+        waitingPbt: false
     };
 }
 
@@ -280,10 +332,145 @@ function evaluateComprehensiveAudit(rawAudit, enabledRules = DEFAULT_AUDIT_RULES
     const bhtReminders = [];
     const bhtUpcoming = [];
     const inzageReminders = [];
+    const inzageMonitoring = [];
     const detentionReminders = [];
     const minutasiReminders = [];
     const appealReminders = [];
     const checkedPublikasiCases = new Set();
+
+    const trackAppealInzage = (row, level, ruleId) => {
+        const permohonanDate =
+            level === 'banding'
+                ? row.permohonan_banding
+                : level === 'kasasi'
+                    ? row.permohonan_kasasi
+                    : row.permohonan_pk;
+        if (!permohonanDate) return;
+
+        const levelLabel = level === 'banding' ? 'Banding' : level === 'kasasi' ? 'Kasasi' : 'PK';
+        const slaKind = level === 'banding' ? 'Wajib EIS 7 HK' : 'Kontrol Pra-Kirim';
+        const generalNotify =
+            level === 'banding'
+                ? row.pemberitahuan_inzage
+                : level === 'kasasi'
+                    ? row.pemberitahuan_inzage_kasasi
+                    : row.pemberitahuan_inzage_pk;
+        const sideA =
+            level === 'banding'
+                ? row.pemberitahuan_inzage_pembanding
+                : level === 'kasasi'
+                    ? row.pemberitahuan_inzage_pemohon_kasasi
+                    : row.pemberitahuan_inzage_pemohon_pk;
+        const sideB =
+            level === 'banding'
+                ? row.pemberitahuan_inzage_terbanding
+                : level === 'kasasi'
+                    ? row.pemberitahuan_inzage_termohon_kasasi
+                    : row.pemberitahuan_inzage_termohon_pk;
+        const hasBothSideCols =
+            level === 'banding'
+                ? 'pemberitahuan_inzage_pembanding' in row && 'pemberitahuan_inzage_terbanding' in row
+                : level === 'kasasi'
+                    ? 'pemberitahuan_inzage_pemohon_kasasi' in row && 'pemberitahuan_inzage_termohon_kasasi' in row
+                    : 'pemberitahuan_inzage_pemohon_pk' in row && 'pemberitahuan_inzage_termohon_pk' in row;
+        const missingSideLabel =
+            !generalNotify && !row.detil_inzage_date && hasBothSideCols && ((sideA && !sideB) || (!sideA && sideB))
+                ? !sideB
+                    ? (level === 'banding' ? 'Terbanding' : 'Termohon')
+                    : (level === 'banding' ? 'Pembanding' : 'Pemohon')
+                : null;
+        const notifyDate = generalNotify || sideA || sideB || row.detil_inzage_date || null;
+        const execDate =
+            level === 'banding'
+                ? (row.pelaksanaan_inzage || row.pelaksanaan_inzage_pembanding || row.pelaksanaan_inzage_terbanding || row.detil_pelaksanaan_date || null)
+                : level === 'kasasi'
+                    ? (row.pelaksanaan_inzage_kasasi || row.pelaksanaan_inzage_pemohon_kasasi || row.pelaksanaan_inzage_termohon_kasasi || row.detil_pelaksanaan_date || null)
+                    : (row.pelaksanaan_inzage_pk || row.pelaksanaan_inzage_pemohon_pk || row.pelaksanaan_inzage_termohon_pk || row.detil_pelaksanaan_date || null);
+        const missingParties = Number(row.detil_missing_inzage_count || 0);
+        const wDays = workdaysBetween(permohonanDate, today, isHoliday) ?? 0;
+        const remainingWorkdays = 7 - wDays;
+        const inzageDueDate = addWorkdaysIso(permohonanDate, 7, isHoliday);
+        const dueCountdownLabel = !inzageDueDate
+            ? 'Batas 7 hari kerja'
+            : remainingWorkdays < 0
+                ? `Lewat ${Math.abs(remainingWorkdays)} hk (${formatShortIndoDate(inzageDueDate)})`
+                : remainingWorkdays === 0
+                    ? `Jatuh Tempo Hari Ini (${formatShortIndoDate(inzageDueDate)})`
+                    : `Batas ${formatShortIndoDate(inzageDueDate)} (${remainingWorkdays} hk lagi)`;
+
+        if (!notifyDate || missingParties > 0 || missingSideLabel) {
+            if (wDays >= 5) {
+                push(ruleId, row, {
+                    severity: wDays > 7 ? 'critical' : 'warning',
+                    detail: !notifyDate
+                        ? `Pemberitahuan inzage ${levelLabel.toLowerCase()} belum tercatat (${slaKind.toLowerCase()} · 7 hari kerja).`
+                        : missingSideLabel
+                            ? `Pemberitahuan inzage ${levelLabel.toLowerCase()} pihak ${missingSideLabel} belum diinput.`
+                            : `${missingParties} pihak belum menerima pemberitahuan inzage ${levelLabel.toLowerCase()}.`,
+                    dueLabel: wDays > 7 ? `Lewat (${wDays}/7hk)` : `Hari ke-${wDays}/7hk`,
+                    eventDate: permohonanDate,
+                    extraKey: `inzage-${level}`
+                });
+            }
+            const stage = wDays > 7 ? 'inzage_overdue' : wDays >= 5 ? 'inzage_due_soon' : 'inzage_active';
+            const taskText = !notifyDate
+                ? `Laksanakan & input tanggal Pemberitahuan Inzage ${levelLabel} di SIPP (${slaKind} · 7 hari kerja)`
+                : missingSideLabel
+                    ? `Input pemberitahuan inzage pihak ${missingSideLabel} pada ${levelLabel}`
+                    : `Lengkapi tanggal pemberitahuan inzage untuk ${missingParties} pihak yang masih kosong pada ${levelLabel}`;
+            inzageReminders.push({
+                perkara_id: row.perkara_id,
+                nomor_perkara: row.nomor_perkara,
+                appealLevel: levelLabel,
+                slaKind,
+                permohonanDate,
+                permohonan_banding: permohonanDate,
+                inzageDueDate,
+                dueCountdownLabel,
+                workdaysElapsed: wDays,
+                remainingWorkdays,
+                stage,
+                severity: wDays >= 5 ? 'critical' : 'warning',
+                staff: resolveRowStaff(row),
+                tasks: [taskText]
+            });
+            return;
+        }
+
+        const daysSinceNotify = calendarDaysBetween(notifyDate, today) ?? 0;
+        if (!execDate && daysSinceNotify <= 14) {
+            const remRead = Math.max(0, 14 - daysSinceNotify);
+            inzageMonitoring.push({
+                perkara_id: row.perkara_id,
+                nomor_perkara: row.nomor_perkara,
+                appealLevel: levelLabel,
+                slaKind,
+                permohonanDate,
+                notifyDate,
+                execDate: null,
+                daysSinceNotify,
+                remainingReadingDays: remRead,
+                stage: 'inzage_period',
+                statusText: `Masa Inzage (${daysSinceNotify}/14h · sisa ${remRead}h)`,
+                staff: resolveRowStaff(row)
+            });
+        } else {
+            inzageMonitoring.push({
+                perkara_id: row.perkara_id,
+                nomor_perkara: row.nomor_perkara,
+                appealLevel: levelLabel,
+                slaKind,
+                permohonanDate,
+                notifyDate,
+                execDate: execDate || null,
+                daysSinceNotify,
+                remainingReadingDays: 0,
+                stage: 'inzage_done',
+                statusText: execDate ? `Sudah Inzage (${execDate}) · Siap Kirim` : `Selesai Masa Baca (14h) · Siap Kirim`,
+                staff: resolveRowStaff(row)
+            });
+        }
+    };
 
     const recordCaseDoc = (row, label, docPath) => {
         const meta = docMeta(docPath);
@@ -301,7 +488,17 @@ function evaluateComprehensiveAudit(rawAudit, enabledRules = DEFAULT_AUDIT_RULES
 
     const resolveRowStaff = row => {
         const pid = row?.perkara_id != null ? Number(row.perkara_id) : null;
-        return (pid && staffMap[String(pid)]) || row?.staff || { panitera: [], jurusita: [], hakim: [] };
+        const base = (pid && staffMap[String(pid)]) || row?.staff || { panitera: [], jurusita: [], hakim: [] };
+        const extraPp = row?.pp_nama_pk || row?.panitera_nama || row?.panitera_pembuat_akta_banding;
+        const extraJs = row?.jurusita_nama;
+        const hasPp = Array.isArray(base.panitera) && base.panitera.length > 0;
+        const hasJs = Array.isArray(base.jurusita) && base.jurusita.length > 0;
+        if ((hasPp || !extraPp) && (hasJs || !extraJs)) return base;
+        return {
+            ...base,
+            panitera: hasPp ? base.panitera : extraPp ? [{ panitera_nama: String(extraPp).trim() }] : [],
+            jurusita: hasJs ? base.jurusita : extraJs ? [{ jurusita_nama: String(extraJs).trim(), jurusita_id: row?.jurusita_id || null }] : []
+        };
     };
 
     const push = (
@@ -315,7 +512,8 @@ function evaluateComprehensiveAudit(rawAudit, enabledRules = DEFAULT_AUDIT_RULES
             eventDate = null,
             role = null,
             extraKey = '',
-            docPath = null
+            docPath = null,
+            urgent24h = false
         }
     ) => {
         if (!rules[ruleId]) return;
@@ -331,6 +529,7 @@ function evaluateComprehensiveAudit(rawAudit, enabledRules = DEFAULT_AUDIT_RULES
             ruleLabel: meta.label,
             severity,
             actionable: Boolean(actionable),
+            urgent24h: Boolean(urgent24h),
             perkara_id: pid,
             nomor_perkara: row.nomor_perkara || '-',
             detail,
@@ -443,6 +642,7 @@ function evaluateComprehensiveAudit(rawAudit, enabledRules = DEFAULT_AUDIT_RULES
         } else if (regDays >= 1) {
             push('penetapan_hakim', row, {
                 severity: regDays >= 3 ? 'critical' : 'warning',
+                urgent24h: regDays === 1 || (regDays === 0 && isUrgent24hWindow(row.tanggal_pendaftaran, today, currentTime)),
                 detail: 'Penetapan Majelis / Hakim belum diinput di SIPP (batas 3 hari sejak daftar).',
                 dueLabel: regDays >= 3 ? `Lewat (${regDays} hari)` : `Hari ke-${regDays}/3`,
                 eventDate: row.tanggal_pendaftaran
@@ -505,6 +705,7 @@ function evaluateComprehensiveAudit(rawAudit, enabledRules = DEFAULT_AUDIT_RULES
         const days = calendarDaysBetween(row.last_hearing_date, today) ?? 1;
         push('sidang_belum_ditunda', row, {
             severity: 'critical',
+            urgent24h: isUrgent24hWindow(row.last_hearing_date, today, currentTime),
             detail: `Sidang ke-${row.last_urutan || '?'} (${row.last_hearing_date}, ${agenda || 'tanpa agenda'}) sudah lewat namun belum ada jadwal berikutnya/putusan.`,
             dueLabel: `Terlewat ${days} hari`,
             eventDate: row.last_hearing_date
@@ -576,6 +777,7 @@ function evaluateComprehensiveAudit(rawAudit, enabledRules = DEFAULT_AUDIT_RULES
         if (!row.edoc_bas) {
             push('bas_bulan_ini', row, {
                 severity: 'critical',
+                urgent24h: isUrgent24hWindow(row.tanggal_sidang, today, currentTime),
                 detail: `Sidang ${row.tanggal_sidang} (ke-${row.urutan || '?'}) belum mengunggah E-Doc BAS.`,
                 dueLabel: row.tanggal_sidang,
                 eventDate: row.tanggal_sidang,
@@ -584,6 +786,7 @@ function evaluateComprehensiveAudit(rawAudit, enabledRules = DEFAULT_AUDIT_RULES
         } else if (!isPdf(row.edoc_bas)) {
             push('bas_bulan_ini', row, {
                 severity: 'critical',
+                urgent24h: isUrgent24hWindow(row.tanggal_sidang, today, currentTime),
                 detail: `E-Doc BAS sidang ${row.tanggal_sidang} berformat ${fileExt(row.edoc_bas) || 'non-PDF'}, wajib .pdf.`,
                 dueLabel: `Format ${fileExt(row.edoc_bas) || 'non-PDF'}`,
                 eventDate: row.tanggal_sidang,
@@ -591,7 +794,8 @@ function evaluateComprehensiveAudit(rawAudit, enabledRules = DEFAULT_AUDIT_RULES
                 docPath: row.edoc_bas
             });
         } else {
-            const uploadedDay = basUploadedDateJakarta(row.edoc_bas);
+            const auditDay = row.bas_audit_at ? String(row.bas_audit_at).slice(0, 10) : null;
+            const uploadedDay = basUploadedDateJakarta(row.edoc_bas) || (isValidIso(auditDay) ? auditDay : null);
             if (uploadedDay && row.tanggal_sidang && uploadedDay < row.tanggal_sidang) {
                 push('bas_bulan_ini', row, {
                     severity: 'critical',
@@ -726,11 +930,25 @@ function evaluateComprehensiveAudit(rawAudit, enabledRules = DEFAULT_AUDIT_RULES
 
     for (const row of groups.first_hearing_docs_month || []) {
         const hearingTime = parseTimeHHMM(row.jam_sidang);
+        const isFutureDay = Boolean(row.tanggal_sidang && row.tanggal_sidang > today);
         const isUpcomingToday = row.tanggal_sidang === today && hearingTime && currentTime < hearingTime;
-        if (isUpcomingToday) continue;
-
+        const isCivil = isCivilCase(row.nomor_perkara);
         const missingRelaas = Number(row.relaas_missing_doc || 0);
         const totalRelaas = Number(row.relaas_total || 0);
+
+        if (isCivil && totalRelaas === 0) {
+            const daysUntil = calendarDaysBetween(today, row.tanggal_sidang) ?? 0;
+            push('relaas_sidang_pertama', row, {
+                severity: daysUntil <= 3 ? 'critical' : 'warning',
+                detail: `Sidang pertama Perdata (${row.tanggal_sidang}) belum memiliki entri & E-Doc Relaas Panggilan di SIPP.`,
+                dueLabel: daysUntil < 0 ? `Terlewat ${Math.abs(daysUntil)}h` : daysUntil === 0 ? 'Sidang I Hari Ini' : `H-${daysUntil} Sidang I`,
+                eventDate: row.tanggal_sidang,
+                extraKey: `relaas-empty-${row.sidang_id}`
+            });
+        }
+
+        if (isFutureDay || isUpcomingToday) continue;
+
         if (missingRelaas > 0) {
             push('relaas_sidang_pertama', row, {
                 severity: 'critical',
@@ -759,69 +977,86 @@ function evaluateComprehensiveAudit(rawAudit, enabledRules = DEFAULT_AUDIT_RULES
         }
     }
 
-    for (const row of groups.active_detentions || []) {
-        if (Number(row.missing_sampai_count || 0) > 0 || !row.max_sampai) {
-            push('penahanan_kritis', row, {
-                severity: 'critical',
-                detail: 'Terdapat baris penahanan PN aktif tanpa tanggal berakhir penahanan.',
-                dueLabel: 'Tanggal akhir kosong',
-                eventDate: today
-            });
-            detentionReminders.push({
-                perkara_id: row.perkara_id,
-                nomor_perkara: row.nomor_perkara,
-                stage: 'missing_end',
-                severity: 'critical',
-                daysLeft: null,
-                maxSampai: null,
-                dueLabel: 'Tgl akhir kosong',
-                detail: 'Penahanan aktif tanpa tanggal berakhir penahanan di SIPP.',
-                staff: resolveRowStaff(row)
-            });
-            continue;
+    const evaluateDetentionGroup = (rows, { appealStage = false } = {}) => {
+        const prefix = appealStage ? 'Penahanan Kasasi' : 'Penahanan PN';
+        for (const row of rows || []) {
+            if (Number(row.missing_sampai_count || 0) > 0 || !row.max_sampai) {
+                push('penahanan_kritis', row, {
+                    severity: 'critical',
+                    detail: `Terdapat baris ${prefix} aktif tanpa tanggal berakhir penahanan.`,
+                    dueLabel: 'Tanggal akhir kosong',
+                    eventDate: today,
+                    extraKey: appealStage ? 'appeal-missing' : ''
+                });
+                detentionReminders.push({
+                    perkara_id: row.perkara_id,
+                    nomor_perkara: row.nomor_perkara,
+                    stage: 'missing_end',
+                    severity: 'critical',
+                    daysLeft: null,
+                    maxSampai: null,
+                    dueLabel: 'Tgl akhir kosong',
+                    detail: `${prefix} aktif tanpa tanggal berakhir penahanan di SIPP.`,
+                    staff: resolveRowStaff(row)
+                });
+                continue;
+            }
+            if (appealStage && Number(row.missing_doc_count || 0) > 0) {
+                push('penahanan_kritis', row, {
+                    severity: 'warning',
+                    detail: `Penetapan ${prefix} belum mengunggah dokumen penetapan di SIPP.`,
+                    dueLabel: 'Dokumen kosong',
+                    eventDate: row.max_sampai,
+                    extraKey: 'appeal-doc'
+                });
+            }
+            const daysLeft = calendarDaysBetween(today, row.max_sampai);
+            if (daysLeft != null && daysLeft < 0) {
+                const over = Math.abs(daysLeft);
+                push('penahanan_kritis', row, {
+                    severity: 'critical',
+                    detail: `Masa ${prefix} berakhir pada ${row.max_sampai} (lewat ${over} hari) & perkara belum putus.`,
+                    dueLabel: `Habis ${over}h lalu`,
+                    eventDate: row.max_sampai,
+                    extraKey: appealStage ? 'appeal-exp' : ''
+                });
+                detentionReminders.push({
+                    perkara_id: row.perkara_id,
+                    nomor_perkara: row.nomor_perkara,
+                    stage: 'detention_expired',
+                    severity: 'critical',
+                    daysLeft,
+                    maxSampai: row.max_sampai,
+                    dueLabel: `Habis ${over}h lalu`,
+                    detail: `${prefix} habis ${row.max_sampai} (lewat ${over} hari); periksa perpanjangan / putusan.`,
+                    staff: resolveRowStaff(row)
+                });
+            } else if (daysLeft != null && daysLeft <= 10) {
+                const sev = daysLeft <= 5 ? 'critical' : 'warning';
+                const dueLbl = daysLeft === 0 ? 'Habis hari ini!' : `Sisa ${daysLeft} hari`;
+                push('penahanan_kritis', row, {
+                    severity: sev,
+                    detail: `Masa ${prefix} akan berakhir pada ${row.max_sampai} (tersisa ${daysLeft} hari).`,
+                    dueLabel: dueLbl,
+                    eventDate: row.max_sampai,
+                    extraKey: appealStage ? 'appeal-soon' : ''
+                });
+                detentionReminders.push({
+                    perkara_id: row.perkara_id,
+                    nomor_perkara: row.nomor_perkara,
+                    stage: 'detention_due_soon',
+                    severity: sev,
+                    daysLeft,
+                    maxSampai: row.max_sampai,
+                    dueLabel: dueLbl,
+                    detail: `${prefix} berakhir ${row.max_sampai} (${dueLbl}).`,
+                    staff: resolveRowStaff(row)
+                });
+            }
         }
-        const daysLeft = calendarDaysBetween(today, row.max_sampai);
-        if (daysLeft != null && daysLeft < 0) {
-            const over = Math.abs(daysLeft);
-            push('penahanan_kritis', row, {
-                severity: 'critical',
-                detail: `Masa penahanan PN berakhir pada ${row.max_sampai} (lewat ${over} hari) & perkara belum putus.`,
-                dueLabel: `Habis ${over}h lalu`,
-                eventDate: row.max_sampai
-            });
-            detentionReminders.push({
-                perkara_id: row.perkara_id,
-                nomor_perkara: row.nomor_perkara,
-                stage: 'detention_expired',
-                severity: 'critical',
-                daysLeft,
-                maxSampai: row.max_sampai,
-                dueLabel: `Habis ${over}h lalu`,
-                detail: `Penahanan habis ${row.max_sampai} (lewat ${over} hari); periksa perpanjangan / putusan.`,
-                staff: resolveRowStaff(row)
-            });
-        } else if (daysLeft != null && daysLeft <= 10) {
-            const sev = daysLeft <= 5 ? 'critical' : 'warning';
-            const dueLbl = daysLeft === 0 ? 'Habis hari ini!' : `Sisa ${daysLeft} hari`;
-            push('penahanan_kritis', row, {
-                severity: sev,
-                detail: `Masa penahanan PN akan berakhir pada ${row.max_sampai} (tersisa ${daysLeft} hari).`,
-                dueLabel: dueLbl,
-                eventDate: row.max_sampai
-            });
-            detentionReminders.push({
-                perkara_id: row.perkara_id,
-                nomor_perkara: row.nomor_perkara,
-                stage: 'detention_due_soon',
-                severity: sev,
-                daysLeft,
-                maxSampai: row.max_sampai,
-                dueLabel: dueLbl,
-                detail: `Penahanan berakhir ${row.max_sampai} (${dueLbl}).`,
-                staff: resolveRowStaff(row)
-            });
-        }
-    }
+    };
+    evaluateDetentionGroup(groups.active_detentions, { appealStage: false });
+    evaluateDetentionGroup(groups.appeal_detentions, { appealStage: true });
 
     for (const row of groups.mediation_diversi || []) {
         if (row.kind === 'mediasi' && !isCivilCase(row.nomor_perkara)) continue;
@@ -938,6 +1173,7 @@ function evaluateComprehensiveAudit(rawAudit, enabledRules = DEFAULT_AUDIT_RULES
         if (!row.amar_putusan_dok) {
             push('putusan_doc_bulan_ini', row, {
                 severity: 'critical',
+                urgent24h: isUrgent24hWindow(row.tanggal_putusan, today, currentTime),
                 detail: `E-Doc putusan akhir belum diunggah (putusan ${row.tanggal_putusan}).`,
                 dueLabel: 'E-Doc kosong',
                 eventDate: row.tanggal_putusan,
@@ -1044,6 +1280,15 @@ function evaluateComprehensiveAudit(rawAudit, enabledRules = DEFAULT_AUDIT_RULES
         const bhtInfo = computeBhtSchedule(row, today, isHoliday);
         if (row.tanggal_bht) {
             recordCaseDone(row, 'bht', `BHT ${row.tanggal_bht}`);
+        } else if (bhtInfo?.cancelled) {
+            recordCaseDone(row, 'bht_cancelled', 'Cabut/Gugur');
+        } else if (bhtInfo?.waitingPbt && !bhtInfo.hasAppeal && daysSincePutus >= 3) {
+            push('bht_kosong', row, {
+                severity: daysSincePutus >= 14 ? 'critical' : 'warning',
+                detail: `Putusan verstek tanggal ${row.tanggal_putusan} belum mencatat tanggal pemberitahuan putusan (PBT) ke pihak.`,
+                dueLabel: 'Tunggu PBT Verstek',
+                eventDate: row.tanggal_putusan
+            });
         } else if (bhtInfo && !bhtInfo.hasAppeal && bhtInfo.daysUntilBht != null && bhtInfo.daysUntilBht <= 0) {
             const overdueDays = Math.abs(bhtInfo.daysUntilBht);
             push('bht_kosong', row, {
@@ -1057,9 +1302,9 @@ function evaluateComprehensiveAudit(rawAudit, enabledRules = DEFAULT_AUDIT_RULES
             });
         }
 
-        if (bhtInfo && !bhtInfo.hasAppeal) {
+        if (bhtInfo && !bhtInfo.hasAppeal && !bhtInfo.cancelled) {
             const pid = row.perkara_id != null ? Number(row.perkara_id) : null;
-            const staff = (pid && staffMap[String(pid)]) || row.staff || { panitera: [], jurusita: [], hakim: [] };
+            const staff = resolveRowStaff(row);
             const missingDecisionDoc = !row.amar_putusan_dok || !isDecisionDoc(row.amar_putusan_dok);
             const missingAnonim = wajibAnonim && ((!row.amar_putusan_anonimisasi_dok && !Number(row.anonim_text_present)) || hasAnonContentIssue);
             const missingArsip = !Number(row.has_arsip);
@@ -1068,7 +1313,29 @@ function evaluateComprehensiveAudit(rawAudit, enabledRules = DEFAULT_AUDIT_RULES
                 Number(row.biaya_rows || 0) > 0 &&
                 Number(row.sisa_biaya || 0) > 0;
 
-            if (!row.tanggal_bht && bhtInfo.daysUntilBht != null && bhtInfo.daysUntilBht <= 0) {
+            if (!row.tanggal_bht && bhtInfo.waitingPbt && daysSincePutus >= 3) {
+                const tasks = ['Input tanggal Pemberitahuan Putusan (PBT) Verstek di SIPP sebelum menghitung BHT 14 hari'];
+                if (!row.tanggal_minutasi) tasks.push('Lengkapi tanggal minutasi');
+                if (missingDecisionDoc) tasks.push('Unggah E-Doc Putusan Akhir');
+                bhtReminders.push({
+                    perkara_id: pid,
+                    nomor_perkara: row.nomor_perkara || '-',
+                    stage: 'bht_waiting_pbt',
+                    severity: daysSincePutus >= 14 ? 'critical' : 'warning',
+                    tanggal_putusan: row.tanggal_putusan,
+                    tanggal_minutasi: row.tanggal_minutasi || null,
+                    tanggal_bht: null,
+                    bhtDueDate: null,
+                    arsipDueDate: null,
+                    daysUntilBht: null,
+                    daysSinceBht: null,
+                    ruleLabel: bhtInfo.ruleLabel,
+                    baseDate: bhtInfo.baseDate,
+                    baseLabel: bhtInfo.baseLabel,
+                    tasks,
+                    staff
+                });
+            } else if (!row.tanggal_bht && bhtInfo.daysUntilBht != null && bhtInfo.daysUntilBht <= 0) {
                 const tasks = [
                     `Input Tanggal BHT di SIPP (${bhtInfo.ruleLabel}, jatuh tempo ${bhtInfo.bhtDueDate})`
                 ];
@@ -1200,11 +1467,24 @@ function evaluateComprehensiveAudit(rawAudit, enabledRules = DEFAULT_AUDIT_RULES
     }
 
     // D. Appeals & Delegations
-    for (const row of groups.appeals_banding || []) {
+    const buildAppealSteps = ({ noticed, memoryOk, inzageDone, sentOk }) => [
+        { label: 'PBT', state: noticed ? 'ok' : 'warn' },
+        { label: 'Memori', state: memoryOk === true ? 'ok' : memoryOk === false ? 'warn' : 'wait' },
+        { label: 'Inzage', state: inzageDone ? 'ok' : 'wait' },
+        { label: 'Kirim', state: sentOk ? 'ok' : 'wait' }
+    ];
+
+    const activeBandingRows = (groups.appeals_banding || []).filter(row => !isAppealClosedOrSent(row, 'pengiriman_berkas_banding'));
+    const activeKasasiRows = (groups.appeals_kasasi || []).filter(row => !isAppealClosedOrSent(row, 'pengiriman_berkas_kasasi'));
+    const activePkRows = (groups.appeals_pk || []).filter(row => !isAppealClosedOrSent(row, 'pengiriman_berkas_pk'));
+
+    for (const row of activeBandingRows) {
         const isPid = /^Pid\./i.test(String(row.alur_kode || '')) || isCriminalCase(row.nomor_perkara, null);
         const days = calendarDaysBetween(row.permohonan_banding, today) ?? 0;
-        const wDays = workdaysBetween(row.permohonan_banding, today, isHoliday) ?? 0;
         const notifyDate = row.pemberitahuan_permohonan_banding || row.proses_301_date;
+        const inzageOk = Boolean(row.pemberitahuan_inzage || row.pemberitahuan_inzage_pembanding || row.pemberitahuan_inzage_terbanding || row.detil_inzage_date);
+        const memOk = row.penerimaan_memori_banding ? Boolean(row.penyerahan_memori_banding) : null;
+        const bandingSteps = buildAppealSteps({ noticed: Boolean(notifyDate), memoryOk: memOk, inzageDone: inzageOk, sentOk: Boolean(row.pengiriman_berkas_banding || row.tanggal_kirim) });
 
         if (!notifyDate && days >= 5) {
             const sev = days > 7 ? 'critical' : 'warning';
@@ -1225,32 +1505,83 @@ function evaluateComprehensiveAudit(rawAudit, enabledRules = DEFAULT_AUDIT_RULES
                 dueLabel: dueLbl,
                 detail: 'Pemberitahuan permohonan banding belum tercatat (batas 7h).',
                 eventDate: row.permohonan_banding,
+                steps: bandingSteps,
                 staff: resolveRowStaff(row)
             });
         }
-        if (!row.pemberitahuan_inzage) {
-            if (wDays >= 5) {
-                push('banding_tenggat', row, {
-                    severity: wDays > 7 ? 'critical' : 'warning',
-                    detail: 'Pemberitahuan inzage banding belum tercatat (batas 7 hari kerja).',
-                    dueLabel: wDays > 7 ? `Lewat (${wDays}/7hk)` : `Hari ke-${wDays}/7hk`,
-                    eventDate: row.permohonan_banding,
-                    extraKey: 'inzage'
-                });
-            }
-            const stage = wDays > 7 ? 'inzage_overdue' : wDays >= 5 ? 'inzage_due_soon' : 'inzage_active';
-            inzageReminders.push({
+        if (row.penyerahan_memori_banding && !row.penerimaan_memori_banding) {
+            push('banding_tenggat', row, {
+                severity: 'critical',
+                detail: 'Penyerahan memori banding tercatat, tetapi tanggal penerimaan memori banding kosong.',
+                dueLabel: 'Tgl terima kosong',
+                eventDate: row.penyerahan_memori_banding,
+                extraKey: 'memori-receipt'
+            });
+            appealReminders.push({
                 perkara_id: row.perkara_id,
                 nomor_perkara: row.nomor_perkara,
-                permohonan_banding: row.permohonan_banding,
-                workdaysElapsed: wDays,
-                remainingWorkdays: 7 - wDays,
-                stage,
-                severity: wDays >= 5 ? 'critical' : 'warning',
-                staff: resolveRowStaff(row),
-                tasks: ['Laksanakan & input tanggal Pemberitahuan Inzage Banding di SIPP (batas 7 hari kerja sejak permohonan banding)']
+                kind: 'banding_memori',
+                typeLabel: 'Memori Banding',
+                severity: 'critical',
+                dueLabel: 'Tgl terima kosong',
+                detail: 'Penyerahan memori tercatat, tanggal terima masih kosong.',
+                eventDate: row.penyerahan_memori_banding,
+                steps: bandingSteps,
+                staff: resolveRowStaff(row)
             });
+        } else if (row.penerimaan_memori_banding && !row.penyerahan_memori_banding) {
+            const memDays = calendarDaysBetween(row.penerimaan_memori_banding, today) ?? 0;
+            if (memDays >= 5) {
+                const sev = memDays > 7 ? 'critical' : 'warning';
+                const dueLbl = memDays > 7 ? `Lewat ${memDays - 7}h` : `Hari ke-${memDays}/7`;
+                push('banding_tenggat', row, {
+                    severity: sev,
+                    detail: 'Memori banding telah diterima, namun penyerahan memori kepada terbanding belum tercatat.',
+                    dueLabel: dueLbl,
+                    eventDate: row.penerimaan_memori_banding,
+                    extraKey: 'memori-deliver'
+                });
+                appealReminders.push({
+                    perkara_id: row.perkara_id,
+                    nomor_perkara: row.nomor_perkara,
+                    kind: 'banding_memori',
+                    typeLabel: 'Serah Memori Banding',
+                    severity: sev,
+                    dueLabel: dueLbl,
+                    detail: 'Penyerahan memori banding ke terbanding belum tercatat.',
+                    eventDate: row.penerimaan_memori_banding,
+                    steps: bandingSteps,
+                    staff: resolveRowStaff(row)
+                });
+            }
         }
+        if (row.penerimaan_kontra_banding && !row.penyerahan_kontra_banding) {
+            const kDays = calendarDaysBetween(row.penerimaan_kontra_banding, today) ?? 0;
+            if (kDays >= 5) {
+                const sev = kDays > 7 ? 'critical' : 'warning';
+                const dueLbl = kDays > 7 ? `Lewat ${kDays - 7}h` : `Hari ke-${kDays}/7`;
+                push('banding_tenggat', row, {
+                    severity: sev,
+                    detail: 'Kontra memori banding sudah diterima, tetapi penyerahan ke pembanding belum tercatat.',
+                    dueLabel: dueLbl,
+                    eventDate: row.penerimaan_kontra_banding,
+                    extraKey: 'kontra-deliver'
+                });
+                appealReminders.push({
+                    perkara_id: row.perkara_id,
+                    nomor_perkara: row.nomor_perkara,
+                    kind: 'banding_kontra',
+                    typeLabel: 'Serah Kontra Banding',
+                    severity: sev,
+                    dueLabel: dueLbl,
+                    detail: 'Penyerahan kontra memori banding belum tercatat.',
+                    eventDate: row.penerimaan_kontra_banding,
+                    steps: bandingSteps,
+                    staff: resolveRowStaff(row)
+                });
+            }
+        }
+        trackAppealInzage(row, 'banding', 'banding_tenggat');
         const sendLimit = isPid ? 14 : 30;
         const hardSendLimit = isPid ? 17 : 30;
         if (days >= sendLimit - 4) {
@@ -1272,16 +1603,24 @@ function evaluateComprehensiveAudit(rawAudit, enabledRules = DEFAULT_AUDIT_RULES
                 dueLabel: dueLbl,
                 detail: `Berkas banding belum dikirim ke PT (batas ${sendLimit} hari).`,
                 eventDate: row.permohonan_banding,
+                steps: bandingSteps,
                 staff: resolveRowStaff(row)
             });
         }
     }
 
-    for (const row of groups.appeals_kasasi || []) {
+    for (const row of activeKasasiRows) {
         const isPid = /^Pid\./i.test(String(row.alur_kode || '')) || isCriminalCase(row.nomor_perkara, null);
         const days = calendarDaysBetween(row.permohonan_kasasi, today) ?? 0;
         const wDays = workdaysBetween(row.permohonan_kasasi, today, isHoliday) ?? 0;
         const noticeLimit = isPid ? 2 : 7;
+        const inzageOk = Boolean(row.pemberitahuan_inzage_kasasi || row.pemberitahuan_inzage_pemohon_kasasi || row.pemberitahuan_inzage_termohon_kasasi || row.detil_inzage_date);
+        const kasSteps = buildAppealSteps({
+            noticed: Boolean(row.pemberitahuan_kasasi),
+            memoryOk: row.penerimaan_memori_kasasi ? Boolean(row.penyerahan_memori_kasasi) : false,
+            inzageDone: inzageOk,
+            sentOk: Boolean(row.pengiriman_berkas_kasasi || row.tanggal_kirim)
+        });
 
         if (!row.pemberitahuan_kasasi && wDays >= Math.max(1, noticeLimit - 1)) {
             const sev = wDays > noticeLimit ? 'critical' : 'warning';
@@ -1302,6 +1641,7 @@ function evaluateComprehensiveAudit(rawAudit, enabledRules = DEFAULT_AUDIT_RULES
                 dueLabel: dueLbl,
                 detail: `Pemberitahuan kasasi belum tercatat (batas ${noticeLimit} hari kerja).`,
                 eventDate: row.permohonan_kasasi,
+                steps: kasSteps,
                 staff: resolveRowStaff(row)
             });
         }
@@ -1323,13 +1663,15 @@ function evaluateComprehensiveAudit(rawAudit, enabledRules = DEFAULT_AUDIT_RULES
                     dueLabel: 'Tgl terima kosong',
                     detail: 'Penyerahan memori tercatat, tanggal terima masih kosong.',
                     eventDate: row.penyerahan_memori_kasasi || row.permohonan_kasasi,
+                    steps: kasSteps,
                     staff: resolveRowStaff(row)
                 });
-            } else if (days >= 14) {
+            } else if ('penerimaan_memori_kasasi' in row && days >= 10 && days < 14) {
+                const remMem = 14 - days;
                 push('kasasi_tenggat', row, {
                     severity: 'warning',
-                    detail: 'Tanggal penerimaan memori kasasi belum tercatat (periksa bila pemohon menyerahkan memori).',
-                    dueLabel: `Hari ke-${days}`,
+                    detail: `Batas pengajuan memori kasasi 14 hari tinggal ${remMem} hari (hari ke-${days}/14).`,
+                    dueLabel: `H-${remMem} Memori`,
                     eventDate: row.permohonan_kasasi,
                     extraKey: 'memori-receipt'
                 });
@@ -1337,11 +1679,34 @@ function evaluateComprehensiveAudit(rawAudit, enabledRules = DEFAULT_AUDIT_RULES
                     perkara_id: row.perkara_id,
                     nomor_perkara: row.nomor_perkara,
                     kind: 'kasasi_memori',
-                    typeLabel: 'Cek Memori Kasasi',
+                    typeLabel: 'Tenggat Memori Kasasi',
                     severity: 'warning',
-                    dueLabel: `Hari ke-${days}`,
-                    detail: 'Tanggal penerimaan memori kasasi belum tercatat.',
+                    dueLabel: `H-${remMem} Memori`,
+                    detail: `Batas 14h pengajuan memori kasasi tinggal ${remMem} hari.`,
                     eventDate: row.permohonan_kasasi,
+                    steps: kasSteps,
+                    staff: resolveRowStaff(row)
+                });
+            } else if (days >= 14) {
+                const overMem = days - 14;
+                const dueLbl = overMem > 0 ? `Lewat ${overMem}h (Cek TMS)` : 'Hari ke-14 (Batas)';
+                push('kasasi_tenggat', row, {
+                    severity: 'warning',
+                    detail: `Lewat batas 14 hari pengajuan memori kasasi (hari ke-${days}) — periksa tanda terima atau buat SK Tidak Mengajukan Memori (TMS).`,
+                    dueLabel: dueLbl,
+                    eventDate: row.permohonan_kasasi,
+                    extraKey: 'memori-receipt'
+                });
+                appealReminders.push({
+                    perkara_id: row.perkara_id,
+                    nomor_perkara: row.nomor_perkara,
+                    kind: 'kasasi_memori',
+                    typeLabel: 'Cek Memori / SK TMS',
+                    severity: 'warning',
+                    dueLabel: dueLbl,
+                    detail: 'Belum ada memori kasasi — cek tanda terima / siapkan SK TMS.',
+                    eventDate: row.permohonan_kasasi,
+                    steps: kasSteps,
                     staff: resolveRowStaff(row)
                 });
             }
@@ -1367,6 +1732,41 @@ function evaluateComprehensiveAudit(rawAudit, enabledRules = DEFAULT_AUDIT_RULES
                     dueLabel: dueLbl,
                     detail: 'Penyerahan memori kasasi ke termohon belum tercatat.',
                     eventDate: row.penerimaan_memori_kasasi,
+                    steps: kasSteps,
+                    staff: resolveRowStaff(row)
+                });
+            }
+        }
+        if (row.penyerahan_kontra_kasasi && !row.penerimaan_kontra_kasasi) {
+            push('kasasi_tenggat', row, {
+                severity: 'critical',
+                detail: 'Penyerahan kontra memori kasasi tercatat, tetapi tanggal penerimaan kontra kosong.',
+                dueLabel: 'Tgl terima kontra kosong',
+                eventDate: row.penyerahan_kontra_kasasi,
+                extraKey: 'kontra-receipt'
+            });
+        } else if (row.penerimaan_kontra_kasasi && !row.penyerahan_kontra_kasasi) {
+            const kDays = calendarDaysBetween(row.penerimaan_kontra_kasasi, today) ?? 0;
+            if (kDays >= 5) {
+                const sev = kDays > 7 ? 'critical' : 'warning';
+                const dueLbl = kDays > 7 ? `Lewat ${kDays - 7}h` : `Hari ke-${kDays}/7`;
+                push('kasasi_tenggat', row, {
+                    severity: sev,
+                    detail: 'Kontra memori kasasi sudah diterima, tetapi penyerahan ke pemohon belum tercatat.',
+                    dueLabel: dueLbl,
+                    eventDate: row.penerimaan_kontra_kasasi,
+                    extraKey: 'kontra-deliver'
+                });
+                appealReminders.push({
+                    perkara_id: row.perkara_id,
+                    nomor_perkara: row.nomor_perkara,
+                    kind: 'kasasi_kontra',
+                    typeLabel: 'Serah Kontra Kasasi',
+                    severity: sev,
+                    dueLabel: dueLbl,
+                    detail: 'Penyerahan kontra memori kasasi belum tercatat.',
+                    eventDate: row.penerimaan_kontra_kasasi,
+                    steps: kasSteps,
                     staff: resolveRowStaff(row)
                 });
             }
@@ -1390,15 +1790,25 @@ function evaluateComprehensiveAudit(rawAudit, enabledRules = DEFAULT_AUDIT_RULES
                 dueLabel: dueLbl,
                 detail: 'Berkas kasasi belum dikirim ke MA (batas 65 hari).',
                 eventDate: row.permohonan_kasasi,
+                steps: kasSteps,
                 staff: resolveRowStaff(row)
             });
         }
+        trackAppealInzage(row, 'kasasi', 'kasasi_tenggat');
     }
 
-    for (const row of groups.appeals_pk || []) {
+    for (const row of activePkRows) {
+        trackAppealInzage(row, 'pk', 'pk_tenggat');
         const isPid = /^Pid\./i.test(String(row.alur_kode || '')) || isCriminalCase(row.nomor_perkara, null);
         const days = calendarDaysBetween(row.permohonan_pk, today) ?? 0;
         const pkKey = row.pk_id ?? '';
+        const inzageOk = Boolean(row.pemberitahuan_inzage_pk || row.pemberitahuan_inzage_pemohon_pk || row.pemberitahuan_inzage_termohon_pk || row.detil_inzage_date);
+        const pkSteps = buildAppealSteps({
+            noticed: Boolean(row.pemberitahuan_pk),
+            memoryOk: Boolean(row.penerimaan_memori_pk),
+            inzageDone: inzageOk,
+            sentOk: Boolean(row.pengiriman_berkas_pk || row.tanggal_kirim)
+        });
 
         if (!row.pemberitahuan_pk && days >= 10) {
             const sev = days > 14 ? 'critical' : 'warning';
@@ -1419,6 +1829,7 @@ function evaluateComprehensiveAudit(rawAudit, enabledRules = DEFAULT_AUDIT_RULES
                 dueLabel: dueLbl,
                 detail: 'Pemberitahuan permohonan PK belum tercatat (batas 14h).',
                 eventDate: row.permohonan_pk,
+                steps: pkSteps,
                 staff: resolveRowStaff(row)
             });
         }
@@ -1443,8 +1854,61 @@ function evaluateComprehensiveAudit(rawAudit, enabledRules = DEFAULT_AUDIT_RULES
                 dueLabel: dueLbl,
                 detail: 'Tanggal penerimaan memori PK belum tercatat.',
                 eventDate: row.permohonan_pk,
+                steps: pkSteps,
                 staff: resolveRowStaff(row)
             });
+        }
+        if (row.penerimaan_memori_pk && 'penyerahan_memori_pk' in row && !row.penyerahan_memori_pk) {
+            const mDays = calendarDaysBetween(row.penerimaan_memori_pk, today) ?? 0;
+            if (mDays >= 7) {
+                const sev = mDays > 14 ? 'critical' : 'warning';
+                const dueLbl = mDays > 14 ? `Lewat ${mDays - 14}h` : `Hari ke-${mDays}/14`;
+                push('pk_tenggat', row, {
+                    severity: sev,
+                    detail: 'Penyerahan memori PK ke termohon belum tercatat.',
+                    dueLabel: dueLbl,
+                    eventDate: row.penerimaan_memori_pk,
+                    extraKey: `memori-deliver-${pkKey}`
+                });
+                appealReminders.push({
+                    perkara_id: row.perkara_id,
+                    nomor_perkara: row.nomor_perkara,
+                    kind: 'pk_memori',
+                    typeLabel: 'Serah Memori PK',
+                    severity: sev,
+                    dueLabel: dueLbl,
+                    detail: 'Penyerahan memori PK ke termohon belum tercatat.',
+                    eventDate: row.penerimaan_memori_pk,
+                    steps: pkSteps,
+                    staff: resolveRowStaff(row)
+                });
+            }
+        }
+        if (row.penerimaan_kontra_pk && 'penyerahan_kontra_pk' in row && !row.penyerahan_kontra_pk) {
+            const kDays = calendarDaysBetween(row.penerimaan_kontra_pk, today) ?? 0;
+            if (kDays >= 7) {
+                const sev = kDays > 14 ? 'critical' : 'warning';
+                const dueLbl = kDays > 14 ? `Lewat ${kDays - 14}h` : `Hari ke-${kDays}/14`;
+                push('pk_tenggat', row, {
+                    severity: sev,
+                    detail: 'Penyerahan kontra memori PK ke pemohon belum tercatat.',
+                    dueLabel: dueLbl,
+                    eventDate: row.penerimaan_kontra_pk,
+                    extraKey: `kontra-deliver-${pkKey}`
+                });
+                appealReminders.push({
+                    perkara_id: row.perkara_id,
+                    nomor_perkara: row.nomor_perkara,
+                    kind: 'pk_kontra',
+                    typeLabel: 'Serah Kontra PK',
+                    severity: sev,
+                    dueLabel: dueLbl,
+                    detail: 'Penyerahan kontra memori PK belum tercatat.',
+                    eventDate: row.penerimaan_kontra_pk,
+                    steps: pkSteps,
+                    staff: resolveRowStaff(row)
+                });
+            }
         }
         if (isPid && row.pemeriksaan_pk && !row.pengiriman_berkas_pk) {
             const exDays = calendarDaysBetween(row.pemeriksaan_pk, today) ?? 0;
@@ -1467,6 +1931,7 @@ function evaluateComprehensiveAudit(rawAudit, enabledRules = DEFAULT_AUDIT_RULES
                     dueLabel: dueLbl,
                     detail: 'Berkas PK pidana belum dikirim ke MA (batas 30 hari).',
                     eventDate: row.pemeriksaan_pk,
+                    steps: pkSteps,
                     staff: resolveRowStaff(row)
                 });
             }
@@ -1475,27 +1940,139 @@ function evaluateComprehensiveAudit(rawAudit, enabledRules = DEFAULT_AUDIT_RULES
 
     for (const row of groups.delegations || []) {
         const wDays = workdaysBetween(row.tgl_surat_diterima, today, isHoliday) ?? 0;
-        if (wDays >= 4) {
-            const sev = wDays > 7 ? 'critical' : 'warning';
-            const dueLbl = wDays > 7 ? `Lewat (${wDays}/7hk)` : `Hari ke-${wDays}/7hk`;
+        if (!row.tgl_relaas) {
+            if (wDays >= 4) {
+                const sev = wDays > 7 ? 'critical' : 'warning';
+                const dueLbl = wDays > 7 ? `Lewat (${wDays}/7hk)` : `Hari ke-${wDays}/7hk`;
+                push('delegasi_masuk', row, {
+                    severity: sev,
+                    detail: `Delegasi dari ${row.pn_asal_text || 'PN asal'} belum dilaksanakan relaasnya (batas 7 hari kerja).`,
+                    dueLabel: dueLbl,
+                    eventDate: row.tgl_surat_diterima,
+                    extraKey: `del-${row.delegasi_id}`
+                });
+                appealReminders.push({
+                    perkara_id: row.perkara_id,
+                    nomor_perkara: row.nomor_perkara,
+                    pnAsal: row.pn_asal_text || 'PN Asal',
+                    kind: 'delegasi',
+                    typeLabel: `Delegasi ${row.pn_asal_text || 'Masuk'}`,
+                    severity: sev,
+                    dueLabel: dueLbl,
+                    detail: `Relaas delegasi dari ${row.pn_asal_text || 'PN asal'} belum selesai (batas 7hk).`,
+                    eventDate: row.tgl_surat_diterima,
+                    staff: resolveRowStaff(row)
+                });
+            }
+        } else if ('relaas_doc' in row && !row.relaas_doc) {
             push('delegasi_masuk', row, {
-                severity: sev,
-                detail: `Delegasi dari ${row.pn_asal_text || 'PN asal'} belum dilaksanakan relaasnya (batas 7 hari kerja).`,
-                dueLabel: dueLbl,
-                eventDate: row.tgl_surat_diterima,
-                extraKey: `del-${row.delegasi_id}`
+                severity: 'critical',
+                detail: `Relaas delegasi dari ${row.pn_asal_text || 'PN asal'} (${row.tgl_relaas}) sudah dilaksanakan, tetapi file e-doc relaas belum diunggah.`,
+                dueLabel: 'E-Doc relaas kosong',
+                eventDate: row.tgl_relaas,
+                extraKey: `del-doc-${row.delegasi_id}`
             });
             appealReminders.push({
                 perkara_id: row.perkara_id,
                 nomor_perkara: row.nomor_perkara,
+                pnAsal: row.pn_asal_text || 'PN Asal',
                 kind: 'delegasi',
-                typeLabel: `Delegasi ${row.pn_asal_text || 'Masuk'}`,
-                severity: sev,
-                dueLabel: dueLbl,
-                detail: `Relaas delegasi dari ${row.pn_asal_text || 'PN asal'} belum selesai (batas 7hk).`,
-                eventDate: row.tgl_surat_diterima,
+                typeLabel: 'E-Doc Delegasi',
+                severity: 'critical',
+                dueLabel: 'E-Doc kosong',
+                detail: 'E-Doc relaas delegasi belum diunggah.',
+                eventDate: row.tgl_relaas,
                 staff: resolveRowStaff(row)
             });
+        } else if ('tgl_pengiriman_relaas' in row && !row.tgl_pengiriman_relaas && (calendarDaysBetween(row.tgl_relaas, today) ?? 0) >= 2) {
+            const shipWait = calendarDaysBetween(row.tgl_relaas, today) ?? 0;
+            push('delegasi_masuk', row, {
+                severity: shipWait >= 5 ? 'critical' : 'warning',
+                detail: `Relaas delegasi (${row.tgl_relaas}) belum tercatat tanggal pengiriman balasannya ke ${row.pn_asal_text || 'PN asal'}.`,
+                dueLabel: `Tunggu kirim (${shipWait}h)`,
+                eventDate: row.tgl_relaas,
+                extraKey: `del-ship-${row.delegasi_id}`
+            });
+            appealReminders.push({
+                perkara_id: row.perkara_id,
+                nomor_perkara: row.nomor_perkara,
+                pnAsal: row.pn_asal_text || 'PN Asal',
+                kind: 'delegasi',
+                typeLabel: 'Kirim Relaas Delegasi',
+                severity: shipWait >= 5 ? 'critical' : 'warning',
+                dueLabel: `Tunggu kirim (${shipWait}h)`,
+                detail: 'Tanggal pengiriman relaas delegasi ke PN asal belum diinput.',
+                eventDate: row.tgl_relaas,
+                staff: resolveRowStaff(row)
+            });
+        }
+    }
+
+    for (const row of groups.civil_executions || []) {
+        const permDays = calendarDaysBetween(row.permohonan_eksekusi, today) ?? 0;
+        const ekKey = row.eksekusi_id ?? row.perkara_id ?? row.nomor_perkara;
+        if (row.has_telaah != null && !Number(row.has_telaah) && permDays >= 7) {
+            const sev = permDays >= 14 ? 'critical' : 'warning';
+            const dueLbl = `${permDays}h tanpa telaah`;
+            push('eksekusi_perdata', row, {
+                severity: sev,
+                detail: `Permohonan eksekusi (${row.permohonan_eksekusi}) belum mencatat resume/telaah panitera atau ketua.`,
+                dueLabel: dueLbl,
+                eventDate: row.permohonan_eksekusi,
+                extraKey: `eks-tel-${ekKey}`
+            });
+            appealReminders.push({
+                perkara_id: row.perkara_id,
+                nomor_perkara: row.nomor_perkara,
+                kind: 'eksekusi',
+                typeLabel: 'Telaah Eksekusi',
+                severity: sev,
+                dueLabel: dueLbl,
+                detail: 'Resume/telaah eksekusi belum tercatat di SIPP.',
+                eventDate: row.permohonan_eksekusi,
+                staff: resolveRowStaff(row)
+            });
+        } else if (row.penetapan_teguran_eksekusi && !row.edoc_aanmaning) {
+            push('eksekusi_perdata', row, {
+                severity: 'warning',
+                detail: `Penetapan teguran/aanmaning (${row.penetapan_teguran_eksekusi}) belum mengunggah E-Doc Aanmaning.`,
+                dueLabel: 'E-Doc Aanmaning kosong',
+                eventDate: row.penetapan_teguran_eksekusi,
+                extraKey: `eks-doc-${ekKey}`
+            });
+            appealReminders.push({
+                perkara_id: row.perkara_id,
+                nomor_perkara: row.nomor_perkara,
+                kind: 'eksekusi',
+                typeLabel: 'E-Doc Aanmaning',
+                severity: 'warning',
+                dueLabel: 'E-Doc kosong',
+                eventDate: row.penetapan_teguran_eksekusi,
+                staff: resolveRowStaff(row)
+            });
+        } else if (row.pelaksanaan_teguran_eksekusi) {
+            const tegDays = calendarDaysBetween(row.pelaksanaan_teguran_eksekusi, today) ?? 0;
+            if (tegDays > 8) {
+                const over = tegDays - 8;
+                push('eksekusi_perdata', row, {
+                    severity: over >= 7 ? 'critical' : 'warning',
+                    detail: `Masa teguran/aanmaning (${row.pelaksanaan_teguran_eksekusi}) lewat ${over} hari dari batas 8 hari tanpa penetapan sita/eksekusi.`,
+                    dueLabel: `Pasca-Aanmaning +${over}h`,
+                    eventDate: row.pelaksanaan_teguran_eksekusi,
+                    extraKey: `eks-post-${ekKey}`
+                });
+                appealReminders.push({
+                    perkara_id: row.perkara_id,
+                    nomor_perkara: row.nomor_perkara,
+                    kind: 'eksekusi',
+                    typeLabel: 'Tindak Eksekusi',
+                    severity: over >= 7 ? 'critical' : 'warning',
+                    dueLabel: `Lewat 8h (+${over}h)`,
+                    detail: 'Teguran 8 hari selesai, cek penetapan sita / perintah eksekusi.',
+                    eventDate: row.pelaksanaan_teguran_eksekusi,
+                    staff: resolveRowStaff(row)
+                });
+            }
         }
     }
 
@@ -1728,6 +2305,7 @@ function evaluateComprehensiveAudit(rawAudit, enabledRules = DEFAULT_AUDIT_RULES
         bhtReminders,
         bhtUpcoming,
         inzageReminders,
+        inzageMonitoring,
         detentionReminders,
         minutasiReminders,
         appealReminders,
@@ -1741,6 +2319,8 @@ function evaluateComprehensiveAudit(rawAudit, enabledRules = DEFAULT_AUDIT_RULES
             bhtReminderCount: bhtReminders.length,
             bhtUpcomingCount: bhtUpcoming.length,
             inzageCount: inzageReminders.length,
+            inzageMonitoringCount: inzageMonitoring.length,
+            activeAppealsCount: activeBandingRows.length + activeKasasiRows.length + activePkRows.length,
             detentionCount: detentionReminders.length,
             minutasiCount: minutasiReminders.length,
             appealReminderCount: appealReminders.length,
@@ -2081,7 +2661,7 @@ function formatBhtMorningWhatsAppAlert({
     if (!omitHeader) {
         lines.push(headerTitle);
         lines.push(`📅 ${shortDate} · ${slotLabel}`);
-        const inzPart = inzageList.length > 0 ? ` · *${inzageList.length} Inzage Banding*` : '';
+        const inzPart = inzageList.length > 0 ? ` · *${inzageList.length} Inzage Upaya Hukum*` : '';
         lines.push(`📊 *${reminders.length} perkara* siap/lewat BHT${inzPart} (${totalTasks} tindak lanjut)`);
         lines.push('');
     }
@@ -2173,15 +2753,26 @@ function formatBhtMorningWhatsAppAlert({
     }
 
     if (inzageList.length > 0) {
-        lines.push(`▸ *INZAGE BANDING (BATAS 7 HARI KERJA · ${inzageList.length})*`);
+        lines.push(`▸ *INZAGE UPAYA HUKUM (BATAS 7 HARI KERJA · ${inzageList.length})*`);
         inzageList.slice(0, maxCases).forEach((item, idx) => {
             const staffTxt = collectRecipientsText(item.staff, ['panitera', 'jurusita']);
+            const lvl = item.appealLevel || 'Banding';
             const tag =
                 item.stage === 'inzage_overdue'
-                    ? `[LEWAT INZAGE ${item.workdaysElapsed}/7hk]`
-                    : `[INZAGE HARI KE-${item.workdaysElapsed}/7hk]`;
-            lines.push(`  ${idx + 1}. ${tag} *${item.nomor_perkara}*${staffTxt}`);
+                    ? `[${lvl} · LEWAT INZAGE ${item.workdaysElapsed}/7hk]`
+                    : `[${lvl} · INZAGE HARI KE-${item.workdaysElapsed}/7hk]`;
+            const duePart = item.dueCountdownLabel ? ` (${item.dueCountdownLabel})` : '';
+            lines.push(`  ${idx + 1}. ${tag} *${item.nomor_perkara}*${duePart}${staffTxt}`);
         });
+        lines.push('');
+    }
+
+    const inzMon = auditEval?.inzageMonitoring || [];
+    if (inzMon.length > 0) {
+        lines.push(`*Pemantauan Inzage (${inzMon.length} perkara):*`);
+        for (const m of inzMon.slice(0, 4)) {
+            lines.push(`• *${m.nomor_perkara}* (${m.appealLevel || 'Banding'}) · ${m.statusText}`);
+        }
         lines.push('');
     }
 
@@ -2380,9 +2971,10 @@ function formatPersonalWhatsAppAlert({
     }
 
     if (myInzage.length > 0) {
-        lines.push(`▸ *INZAGE BANDING (${myInzage.length})*`);
+        lines.push(`▸ *INZAGE UPAYA HUKUM (${myInzage.length})*`);
         myInzage.forEach((z, idx) => {
-            const st = z.stage === 'inzage_overdue' ? `[LEWAT ${z.workdaysElapsed}/7hk]` : `[HARI KE-${z.workdaysElapsed}/7hk]`;
+            const lvl = z.appealLevel || 'Banding';
+            const st = z.stage === 'inzage_overdue' ? `[${lvl} · LEWAT ${z.workdaysElapsed}/7hk]` : `[${lvl} · HARI KE-${z.workdaysElapsed}/7hk]`;
             lines.push(`  ${idx + 1}. ${st} *${z.nomor_perkara}* → Pemberitahuan Inzage`);
         });
         lines.push('');
@@ -2456,11 +3048,17 @@ function computeStaffComplianceStats(rawAudit, evaluatedAudit, contacts = []) {
     const staffMap = rawAudit?.staff_by_perkara || {};
     const findContact = buildContactLookup(contacts);
 
-    // Collect distinct active/current-month cases across hearings, overdue hearings, and post-decision.
-    const allCaseIds = new Set();
-    const collect = rows => {
+    // Collect distinct active/current-month cases across hearings, overdue hearings, post-decision, appeals, detentions, and delegations.
+    const allCaseEntries = new Map();
+    const collect = (rows, directStaffExtractor = null) => {
         for (const row of rows || []) {
-            if (row.perkara_id != null) allCaseIds.add(String(row.perkara_id));
+            if (row.perkara_id != null) {
+                const pid = String(row.perkara_id);
+                if (!allCaseEntries.has(pid)) allCaseEntries.set(pid, null);
+                if (directStaffExtractor && !allCaseEntries.get(pid)) {
+                    allCaseEntries.set(pid, directStaffExtractor(row));
+                }
+            }
         }
     };
     collect(groups.monthly_hearings);
@@ -2469,7 +3067,14 @@ function computeStaffComplianceStats(rawAudit, evaluatedAudit, contacts = []) {
     collect(groups.registration_cases);
     collect(groups.monthly_charges);
     collect(groups.first_hearing_docs_month);
-    collect(groups.appeals_pk);
+    collect(groups.early_appointments);
+    collect(groups.active_detentions);
+    collect(groups.appeal_detentions);
+    collect(groups.appeals_banding, r => r.panitera_pembuat_akta_banding ? { panitera: [{ panitera_nama: r.panitera_pembuat_akta_banding }], jurusita: [] } : null);
+    collect(groups.appeals_kasasi);
+    collect(groups.appeals_pk, r => r.pp_nama_pk ? { panitera: [{ panitera_nama: r.pp_nama_pk }], jurusita: [] } : null);
+    collect(groups.delegations, r => r.jurusita_nama ? { panitera: [], jurusita: [{ jurusita_nama: r.jurusita_nama, jurusita_id: r.jurusita_id || null }] } : null);
+    collect(groups.civil_executions, r => r.jurusita_nama ? { panitera: [], jurusita: [{ jurusita_nama: r.jurusita_nama, jurusita_id: r.jurusita_id || null }] } : null);
 
     const findingsByCaseId = new Map();
     for (const c of evaluatedAudit?.byCase || []) {
@@ -2477,8 +3082,12 @@ function computeStaffComplianceStats(rawAudit, evaluatedAudit, contacts = []) {
     }
 
     const staffStats = new Map();
-    for (const pid of allCaseIds) {
-        const staff = staffMap[pid] || {};
+    for (const [pid, directStaff] of allCaseEntries.entries()) {
+        const mapped = staffMap[pid] || {};
+        const staff = {
+            panitera: Array.isArray(mapped.panitera) && mapped.panitera.length > 0 ? mapped.panitera : (directStaff?.panitera || []),
+            jurusita: Array.isArray(mapped.jurusita) && mapped.jurusita.length > 0 ? mapped.jurusita : (directStaff?.jurusita || [])
+        };
         const caseFindings = findingsByCaseId.get(pid);
         const actionableList = caseFindings
             ? caseFindings.findings.filter(f => f.actionable !== false)

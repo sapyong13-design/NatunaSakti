@@ -124,7 +124,106 @@ def audit_bounds(period, cutoff=None):
         end = min(end, limit)
     return start.isoformat(), end.isoformat()
 
-def read_snapshot(nomor=None, schema_only=False, audit=None, compliance=None, sicepu=None):
+def _pick_presiding_hakim(hakim_list):
+    if not hakim_list:
+        return None
+    for h in hakim_list:
+        role = str(h.get('jabatan_hakim_nama') or '').lower()
+        if 'ketua' in role or 'tunggal' in role:
+            return h.get('hakim_nama')
+    return hakim_list[0].get('hakim_nama')
+
+
+def read_case_staff_by_nomor(cursor, nomor_list):
+    clean_nomors = []
+    seen = set()
+    for raw in nomor_list or []:
+        if not isinstance(raw, str):
+            continue
+        s = raw.strip()
+        if not s or len(s) > 120 or s in seen:
+            continue
+        seen.add(s)
+        clean_nomors.append(s)
+    if not clean_nomors:
+        return {}
+
+    case_rows = []
+    for i in range(0, len(clean_nomors), 200):
+        chunk = clean_nomors[i:i + 200]
+        placeholders = ', '.join(['%s'] * len(chunk))
+        cursor.execute(
+            f"SELECT perkara_id, nomor_perkara, jenis_perkara_nama FROM perkara WHERE nomor_perkara IN ({placeholders})",
+            tuple(chunk),
+        )
+        case_rows.extend(cursor.fetchall() or [])
+
+    perkara_ids = list({int(r['perkara_id']) for r in case_rows if r.get('perkara_id') is not None})
+    staff_by_pid = {}
+    if perkara_ids:
+        from sicepu_sipp import _fetch_staff_by_perkara
+        for i in range(0, len(perkara_ids), 200):
+            staff_by_pid.update(_fetch_staff_by_perkara(cursor, perkara_ids[i:i + 200]))
+
+    staff_map = {}
+    for row in case_rows:
+        pid = int(row['perkara_id'])
+        st = staff_by_pid.get(pid, {})
+        pp_list = st.get('panitera') or []
+        js_list = st.get('jurusita') or []
+        hakim_list = st.get('hakim') or []
+        staff_map[row['nomor_perkara']] = {
+            'hakim': _pick_presiding_hakim(hakim_list),
+            'pp': pp_list[0].get('panitera_nama') if pp_list else None,
+            'js': js_list[0].get('jurusita_nama') if js_list else None,
+            'jenis': row.get('jenis_perkara_nama') or None,
+        }
+    return staff_map
+
+
+def read_eis_batch(cursor, start, end):
+    from eis_compliance_appeals import RULES as appeals
+    from eis_compliance_casework import RULES as casework
+    from eis_compliance_events import RULES as events
+    from eis_compliance_fit import RULES as fit
+    from eis_compliance_kinerja import RULES as kinerja
+
+    all_rules = appeals | casework | events | fit | kinerja
+    compliance_out = {}
+    all_nomors = []
+
+    for key, rule in all_rules.items():
+        if rule.get('params', True):
+            cursor.execute(rule['sql'], (start, end))
+        else:
+            cursor.execute(rule['sql'])
+        rows = cursor.fetchall() or []
+        compliance_out[key] = {'basis': rule['basis'], 'mode': rule['mode'], 'rows': rows}
+        for r in rows:
+            if isinstance(r, dict) and r.get('nomor_perkara'):
+                all_nomors.append(r['nomor_perkara'])
+
+    witness_out = read_eis_audit(cursor, 'witness', start, end)
+    bas_out = read_eis_audit(cursor, 'bas', start, end)
+    for r in witness_out.get('entries') or []:
+        if r.get('nomor_perkara'):
+            all_nomors.append(r['nomor_perkara'])
+    for r in witness_out.get('hearings') or []:
+        if r.get('nomor_perkara'):
+            all_nomors.append(r['nomor_perkara'])
+    for r in bas_out or []:
+        if r.get('nomor_perkara'):
+            all_nomors.append(r['nomor_perkara'])
+
+    staff_map = read_case_staff_by_nomor(cursor, all_nomors)
+    return {
+        'compliance': compliance_out,
+        'audits': {'witness': witness_out, 'bas': bas_out},
+        'staff': staff_map,
+    }
+
+
+def read_snapshot(nomor=None, schema_only=False, audit=None, compliance=None, sicepu=None, eis_batch=None):
     config = credentials()
     ssh = None
     db = None
@@ -161,13 +260,29 @@ def read_snapshot(nomor=None, schema_only=False, audit=None, compliance=None, si
                     cursor.execute(rule['sql'], (start, end))
                 else:
                     cursor.execute(rule['sql'])
-                result = {'basis': rule['basis'], 'mode': rule['mode'], 'rows': cursor.fetchall()}
+                rows = cursor.fetchall() or []
+                staff = read_case_staff_by_nomor(cursor, [r.get('nomor_perkara') for r in rows if isinstance(r, dict)])
+                result = {'basis': rule['basis'], 'mode': rule['mode'], 'rows': rows, 'staff': staff}
                 db.rollback()
                 return result
             if audit is not None:
                 rows = read_eis_audit(cursor, *audit)
+                if audit[0] == 'witness':
+                    nomors = [r.get('nomor_perkara') for r in rows.get('entries') or []] + [r.get('nomor_perkara') for r in rows.get('hearings') or []]
+                    rows['staff'] = read_case_staff_by_nomor(cursor, nomors)
+                elif isinstance(rows, list):
+                    staff_map = read_case_staff_by_nomor(cursor, [r.get('nomor_perkara') for r in rows if isinstance(r, dict)])
+                    for r in rows:
+                        if isinstance(r, dict) and r.get('nomor_perkara'):
+                            st = staff_map.get(r['nomor_perkara'])
+                            if st:
+                                r['staff'] = st
                 db.rollback()
                 return rows
+            if eis_batch is not None:
+                result = read_eis_batch(cursor, *eis_batch)
+                db.rollback()
+                return result
             if sicepu is not None:
                 from sicepu_sipp import read_sicepu_audit, read_sicepu_check, read_sicepu_staff
                 action, payload = sicepu
@@ -235,6 +350,9 @@ if __name__ == "__main__":
     try:
         if sys.argv[1:] == ['--schema']:
             json.dump(read_snapshot(schema_only=True), sys.stdout, ensure_ascii=False)
+            sys.exit(0)
+        if len(sys.argv) == 3 and sys.argv[1] == '--eis-batch':
+            json.dump(read_snapshot(eis_batch=audit_bounds(sys.argv[2])), sys.stdout, ensure_ascii=False, default=encode)
             sys.exit(0)
         if len(sys.argv) == 4 and sys.argv[1] == '--eis-audit' and sys.argv[2] in ('witness', 'bas'):
             audit = (sys.argv[2], *audit_bounds(sys.argv[3]))

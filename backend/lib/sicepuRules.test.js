@@ -966,4 +966,18 @@ test('isUpcomingHearing respects sampai_jam + hearingGraceMinutes, urgent24h sor
 
     assert.ok(resolveEscalationHeader({ scope: 'morning_schedule' }).includes('JADWAL SIDANG PAGI'));
     assert.ok(resolveEscalationHeader({ scope: 'weekly_recap' }).includes('REKAP MINGGUAN'));
+    assert.ok(resolveEscalationHeader({ scope: 'inzage' }).includes('INZAGE UPAYA HUKUM'));
+});
+
+test('addWorkdaysIso skips weekends and national holidays cleanly', () => {
+    const { addWorkdaysIso } = require('./sicepuRules');
+    // Friday 2026-12-11 + 7 workdays = Tuesday 2026-12-22 (skips Sat/Sun Dec 12-13 & Sat/Sun Dec 19-20)
+    assert.equal(addWorkdaysIso('2026-12-11', 7, isHoliday), '2026-12-22');
+    // Zero workdays returns start iso date
+    assert.equal(addWorkdaysIso('2026-12-11', 0, isHoliday), '2026-12-11');
+    // 2027 holiday skip: Friday 2027-03-05 + 1 workday skips Mon 2027-03-08 (Nyepi)? Actually verify next workday != 2027-03-08 if holiday
+    const nextAfter = addWorkdaysIso('2027-03-05', 1, isHoliday);
+    assert.equal(isWorkday(nextAfter, isHoliday), true);
+    assert.notEqual(nextAfter, '2027-03-06');
+    assert.notEqual(nextAfter, '2027-03-07');
 });

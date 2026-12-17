@@ -1,6 +1,6 @@
 <script setup>
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import Icon from '../components/Icon.vue'
 import SiCepuAuditTab from '../components/sicepu/SiCepuAuditTab.vue'
 import SiCepuDailyTab from '../components/sicepu/SiCepuDailyTab.vue'
@@ -10,6 +10,7 @@ import SiCepuStatsTab from '../components/sicepu/SiCepuStatsTab.vue'
 import '../components/sicepu/sicepu.css'
 import { useToast } from '../composables/useToast'
 import {
+    batchUpdateSiCepuContacts,
     clearAdminPin,
     connectWa,
     createSiCepuContact,
@@ -24,6 +25,7 @@ import {
     getWaStatus,
     logoutWa,
     previewSiCepuAlert,
+    resetWaSession,
     runSiCepuCheck,
     sendAdminTestAlert,
     sendSiCepuAlert,
@@ -35,12 +37,22 @@ import {
     updateSiCepuContact,
     verifyAdminPin
 } from '../lib/sicepuApi'
-import { formatTimestamp } from '../lib/sicepuFormat'
+import { formatRelativeCheckAge, formatTimestamp, humanizeOperationalError } from '../lib/sicepuFormat'
 
+const heroArtUrl = `${import.meta.env.BASE_URL}art/hero-judicial-cutout.png`
+
+const VALID_TABS = ['pantauan', 'audit', 'statistik', 'pengaturan']
+
+const route = useRoute()
 const router = useRouter()
 const toast = useToast()
 
-const activeTab = ref('pantauan')
+const initialTab = VALID_TABS.includes(String(route.query?.tab || ''))
+    ? String(route.query.tab)
+    : 'pantauan'
+const activeTab = ref(initialTab)
+const tabSlideDir = ref('forward')
+const settingsTabRequest = ref(null)
 const loading = ref(true)
 const checking = ref(false)
 const syncStaffBusy = ref(false)
@@ -72,15 +84,60 @@ const previewFormat = ref('image')
 
 const pinUnlocked = ref(false)
 const contactFocusRequest = ref(null)
+const settingsDirty = ref(false)
+const auditStaffJump = ref(null)
+const nowTick = ref(Date.now())
 const motionEnabled = inject('sicepuMotionEnabled', ref(true))
 
+function emitSiCepuUpdated() {
+    if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('sicepu-updated'))
+    }
+}
+
+function setActiveTab(tab, settingsSubTab = null) {
+    if (!VALID_TABS.includes(tab)) return
+    const prevIdx = VALID_TABS.indexOf(activeTab.value)
+    const nextIdx = VALID_TABS.indexOf(tab)
+    if (prevIdx !== -1 && nextIdx !== -1 && prevIdx !== nextIdx) {
+        tabSlideDir.value = nextIdx < prevIdx ? 'back' : 'forward'
+    }
+    activeTab.value = tab
+    if (tab === 'statistik') {
+        void loadStats()
+    }
+    if (settingsSubTab) {
+        settingsTabRequest.value = { subTab: settingsSubTab, seq: Date.now() }
+    }
+    const nextQuery = { ...route.query }
+    if (tab === 'pantauan') delete nextQuery.tab
+    else nextQuery.tab = tab
+    if (String(route.query?.tab || '') !== String(nextQuery.tab || '')) {
+        void router.replace({ query: nextQuery })
+    }
+}
+
 function openContactEditor(staffName = '') {
-    activeTab.value = 'pengaturan'
+    setActiveTab('pengaturan', 'kontak')
     contactFocusRequest.value = { query: String(staffName || '').trim(), seq: Date.now() }
 }
 const navTabsRef = ref(null)
 const tabSlider = ref({ left: 0, width: 0, visible: false })
+const tabSliderGliding = ref(false)
+let tabGlideTimer = null
 let tabsResizeObserver = null
+
+function triggerTabGlide() {
+    if (typeof window === 'undefined') return
+    tabSliderGliding.value = false
+    window.clearTimeout(tabGlideTimer)
+    window.requestAnimationFrame?.(() => {
+        tabSliderGliding.value = true
+        tabGlideTimer = window.setTimeout(() => {
+            tabSliderGliding.value = false
+        }, 230)
+    })
+}
 
 async function syncTabSlider() {
     await nextTick()
@@ -92,11 +149,22 @@ async function syncTabSlider() {
         return
     }
     const slantOffset = 9
+    const nextLeft = activeBtn.offsetLeft
+    const nextWidth = Math.max(0, activeBtn.offsetWidth - slantOffset)
+    const moved = Math.abs(tabSlider.value.left - nextLeft) > 2
     tabSlider.value = {
-        left: activeBtn.offsetLeft,
-        width: Math.max(0, activeBtn.offsetWidth - slantOffset),
+        left: nextLeft,
+        width: nextWidth,
         visible: true
     }
+    if (el.scrollWidth > el.clientWidth + 4 && typeof activeBtn.scrollIntoView === 'function') {
+        activeBtn.scrollIntoView({
+            behavior: motionEnabled.value ? 'smooth' : 'auto',
+            block: 'nearest',
+            inline: 'center'
+        })
+    }
+    if (moved) triggerTabGlide()
 }
 
 const tabSliderStyle = computed(() => ({
@@ -107,6 +175,15 @@ const tabSliderStyle = computed(() => ({
 
 let waPollTimer = null
 let overviewPollTimer = null
+let ageTickTimer = null
+let overviewReqSeq = 0
+let overviewAbort = null
+let previewReqSeq = 0
+let previewAbort = null
+
+const lastCheckMeta = computed(() =>
+    formatRelativeCheckAge(snapshot.value?.checkedAt || audit.value?.checkedAt, nowTick.value)
+)
 
 const snapshot = computed(() => overview.value?.snapshot || null)
 const summary = computed(() => snapshot.value?.summary || {
@@ -144,10 +221,10 @@ const waBadge = computed(() => {
 const pinStatus = computed(() => overview.value?.adminPinStatus || { configured: false, source: 'none' })
 const adminWriteLocked = computed(() => Boolean(pinStatus.value.configured && !pinUnlocked.value))
 
-function syncDraftsFromOverview(data) {
+function syncDraftsFromOverview(data, { preserveDirty = false } = {}) {
     if (!data) return
     if (!selectedDate.value) selectedDate.value = data.selectedDate || data.today
-    if (data.config) {
+    if (data.config && (!preserveDirty || !settingsDirty.value)) {
         configDraft.value = JSON.parse(JSON.stringify(data.config))
         selectedGroupJid.value = data.config.group_jid || ''
     }
@@ -162,7 +239,7 @@ function handleAdminError(error) {
         pinUnlocked.value = false
         setStoredAdminPin('')
     }
-    toast.error(error.message)
+    toast.error(humanizeOperationalError(error.message))
 }
 
 function manageWaPolling(status) {
@@ -182,6 +259,7 @@ async function pollWaStatus() {
         manageWaPolling(status.status)
         if (status.connected) {
             toast.success('WhatsApp Si Cepu berhasil terhubung')
+            emitSiCepuUpdated()
             await loadGroups()
         }
     } catch {
@@ -190,16 +268,24 @@ async function pollWaStatus() {
 }
 
 async function loadOverview(date = selectedDate.value || null, silent = false) {
+    overviewAbort?.abort()
+    const controller = new AbortController()
+    overviewAbort = controller
+    const reqSeq = ++overviewReqSeq
+
     if (!silent) loading.value = true
     try {
-        const data = await getSiCepuOverview(date)
+        const data = await getSiCepuOverview(date, { signal: controller.signal })
+        if (reqSeq !== overviewReqSeq) return
         overview.value = data
         selectedDate.value = data.selectedDate
-        syncDraftsFromOverview(data)
+        syncDraftsFromOverview(data, { preserveDirty: silent })
+        emitSiCepuUpdated()
     } catch (error) {
-        if (!silent) toast.error(error.message)
+        if (error?.name === 'AbortError' || controller.signal.aborted) return
+        if (reqSeq === overviewReqSeq && !silent) toast.error(humanizeOperationalError(error.message))
     } finally {
-        if (!silent) loading.value = false
+        if (reqSeq === overviewReqSeq && !silent) loading.value = false
     }
 }
 
@@ -242,14 +328,14 @@ async function handleCheckNow(includeFullSync = false) {
         const res = await runSiCepuCheck({ dates, includeFullSync })
         if (res.overview) {
             overview.value = res.overview
-            syncDraftsFromOverview(res.overview)
+            syncDraftsFromOverview(res.overview, { preserveDirty: true })
         } else {
             await loadOverview(selectedDate.value, true)
         }
         void loadStats()
         toast.success('Pemeriksaan jadwal sidang SIPP selesai diperbarui')
     } catch (error) {
-        toast.error(error.message)
+        toast.error(humanizeOperationalError(error.message))
     } finally {
         checking.value = false
     }
@@ -321,6 +407,7 @@ async function handleConnectWa() {
         const status = await connectWa()
         if (overview.value) overview.value = { ...overview.value, waStatus: status }
         manageWaPolling(status.status)
+        emitSiCepuUpdated()
         if (status.connected) await loadGroups()
     } catch (error) {
         handleAdminError(error)
@@ -336,7 +423,24 @@ async function handleLogoutWa() {
         if (overview.value) overview.value = { ...overview.value, waStatus: status }
         waGroups.value = []
         manageWaPolling(status.status)
+        emitSiCepuUpdated()
         toast.info('Sesi WhatsApp diputuskan')
+    } catch (error) {
+        handleAdminError(error)
+    } finally {
+        waBusy.value = false
+    }
+}
+
+async function handleResetWaSession() {
+    waBusy.value = true
+    try {
+        const status = await resetWaSession()
+        if (overview.value) overview.value = { ...overview.value, waStatus: status }
+        waGroups.value = []
+        manageWaPolling(status.status)
+        emitSiCepuUpdated()
+        toast.success('Sesi WhatsApp direset. Silakan scan QR baru')
     } catch (error) {
         handleAdminError(error)
     } finally {
@@ -448,12 +552,39 @@ async function handleCreateContact(payload) {
     }
 }
 
+async function handleSaveContactsBatch(updates) {
+    if (!Array.isArray(updates) || !updates.length) return
+    savingContactId.value = 'batch'
+    try {
+        const res = await batchUpdateSiCepuContacts(updates)
+        if (Array.isArray(res.contacts)) {
+            contacts.value = res.contacts
+            for (const c of contacts.value) contactDrafts[c.id] = c.phone || ''
+        } else {
+            await loadContacts()
+        }
+        toast.success(`${res.updatedCount ?? updates.length} nomor WhatsApp petugas disimpan sekaligus`)
+        await loadOverview(selectedDate.value, true)
+    } catch (error) {
+        handleAdminError(error)
+    } finally {
+        savingContactId.value = null
+    }
+}
+
+function handleInspectStaff(staffName) {
+    if (!staffName) return
+    auditStaffJump.value = { name: staffName, token: Date.now() }
+    setActiveTab('audit')
+}
+
 async function handleSaveConfig(configPayload) {
     savingConfig.value = true
     try {
         const updated = await updateSiCepuConfig(configPayload)
         if (overview.value) overview.value = { ...overview.value, config: updated }
         configDraft.value = JSON.parse(JSON.stringify(updated))
+        settingsDirty.value = false
         toast.success('Pengaturan Si Cepu berhasil disimpan')
         await loadOverview(selectedDate.value, true)
     } catch (error) {
@@ -464,22 +595,32 @@ async function handleSaveConfig(configPayload) {
 }
 
 async function loadPreviewForScope(scope, formatOverride = null) {
+    previewAbort?.abort()
+    const controller = new AbortController()
+    previewAbort = controller
+    const reqSeq = ++previewReqSeq
+
     previewScope.value = scope
     const targetFormat = formatOverride || previewFormat.value || overview.value?.config?.wa_format || 'image'
     previewFormat.value = targetFormat
     previewBusy.value = true
     try {
         const isTodayScope = scope === 'today'
-        previewData.value = await previewSiCepuAlert({
+        const data = await previewSiCepuAlert({
             targetDate: isTodayScope ? (selectedDate.value || overview.value?.today) : null,
             scope,
             format: targetFormat
-        })
+        }, { signal: controller.signal })
+        if (reqSeq !== previewReqSeq) return
+        previewData.value = data
     } catch (error) {
-        toast.error(error.message)
-        previewOpen.value = false
+        if (error?.name === 'AbortError' || controller.signal.aborted) return
+        if (reqSeq === previewReqSeq) {
+            toast.error(humanizeOperationalError(error.message))
+            previewOpen.value = false
+        }
     } finally {
-        previewBusy.value = false
+        if (reqSeq === previewReqSeq) previewBusy.value = false
     }
 }
 
@@ -559,18 +700,59 @@ async function handleDeleteSnooze(id) {
     }
 }
 
+function inferScopeFromLog(log = {}) {
+    const slotId = String(log.slot_id || '').toLowerCase()
+    const slotLabel = String(log.slot_label || '').toLowerCase()
+    if (slotId === 'morning_schedule' || slotLabel.includes('jadwal sidang pagi')) return 'morning_schedule'
+    if (slotId === 'bht_morning' || slotLabel.includes('bht')) return 'bht_morning'
+    if (slotId === 'inzage' || slotLabel.includes('inzage')) return 'inzage'
+    if (slotId === 'sidang_and_bht' || slotLabel.includes('sore')) return 'sidang_and_bht'
+    if (slotId === 'weekly_recap' || slotLabel.includes('mingguan')) return 'weekly_recap'
+    if (slotId === 'audit_all' || slotLabel.includes('audit')) return 'audit_all'
+    return 'today'
+}
+
+async function handleRetryLog(log) {
+    if (log?.target_date && /^\d{4}-\d{2}-\d{2}$/.test(log.target_date)) {
+        selectedDate.value = log.target_date
+    }
+    await openPreview(inferScopeFromLog(log))
+}
+
 function openCaseDetail(caseId) {
     if (!caseId) return
     router.push({ name: 'Data', query: { perkara: caseId } })
 }
 
 watch(
+    () => route.query?.tab,
+    nextTab => {
+        const clean = String(nextTab || '')
+        const resolved = VALID_TABS.includes(clean) ? clean : 'pantauan'
+        if (resolved !== activeTab.value) {
+            const prevIdx = VALID_TABS.indexOf(activeTab.value)
+            const nextIdx = VALID_TABS.indexOf(resolved)
+            tabSlideDir.value = nextIdx < prevIdx ? 'back' : 'forward'
+            activeTab.value = resolved
+            if (resolved === 'statistik') void loadStats()
+        }
+    }
+)
+
+watch(
     [activeTab, () => summary.value.caseWithFindings, () => auditSummary.value.totalCases, adminWriteLocked],
     () => { void syncTabSlider() }
 )
 
+function onCmdAction(event) {
+    if (event?.detail === 'sicepu-check') {
+        void handleCheckNow(false)
+    }
+}
+
 onMounted(async () => {
     void syncTabSlider()
+    window.addEventListener('ns-cmd-action', onCmdAction)
     if (typeof document !== 'undefined' && document.fonts?.ready) {
         document.fonts.ready.then(() => { void syncTabSlider() }).catch(() => {})
     }
@@ -597,21 +779,30 @@ onMounted(async () => {
             void loadOverview(selectedDate.value, true)
         }
     }, 60000)
+    ageTickTimer = window.setInterval(() => {
+        nowTick.value = Date.now()
+    }, 30000)
 })
 
 onBeforeUnmount(() => {
     tabsResizeObserver?.disconnect()
+    overviewAbort?.abort()
+    previewAbort?.abort()
+    window.removeEventListener('ns-cmd-action', onCmdAction)
+    if (typeof window !== 'undefined') window.clearTimeout(tabGlideTimer)
     if (waPollTimer) window.clearInterval(waPollTimer)
     if (overviewPollTimer) window.clearInterval(overviewPollTimer)
+    if (ageTickTimer) window.clearInterval(ageTickTimer)
 })
 </script>
 
 <template>
     <section class="sc-page" :class="{ 'is-reduced-motion': !motionEnabled }" aria-labelledby="sicepu-heading">
-        <header class="sc-header">
+        <header class="sc-header" :class="{ 'ns-radar-scan-active': checking }">
+            <img :src="heroArtUrl" alt="" class="sc-header-art" aria-hidden="true" decoding="async" />
             <div class="sc-header-left">
                 <div class="sc-title-row">
-                    <h1 id="sicepu-heading" class="sc-title">Si Cepu</h1>
+                    <h1 id="sicepu-heading" class="sc-title ns-title-kinetic">Si Cepu</h1>
                     <span
                         v-if="snapshot?.hasSnapshot && summary.caseWithFindings > 0"
                         class="sc-p3-stamp is-critical"
@@ -626,23 +817,68 @@ onBeforeUnmount(() => {
                     </span>
                 </div>
                 <div class="sc-status-strip">
-                    <span class="sc-chip" :class="`is-${waBadge.tone}`">
+                    <button
+                        type="button"
+                        class="sc-chip is-interactive"
+                        :class="`is-${waBadge.tone}`"
+                        title="Buka pengaturan koneksi WhatsApp"
+                        @click="setActiveTab('pengaturan', 'whatsapp')"
+                    >
                         <span class="sc-dot" />
                         {{ waBadge.label }}
                         <template v-if="waStatus.connected && waStatus.me?.phone"> · +{{ waStatus.me.phone }}</template>
-                    </span>
-                    <span class="sc-chip" :class="overview?.config?.auto_send_enabled ? 'is-success' : 'is-warn'">
+                    </button>
+                    <button
+                        type="button"
+                        class="sc-chip is-interactive"
+                        :class="overview?.config?.auto_send_enabled ? 'is-success' : 'is-warn'"
+                        title="Buka pengaturan jadwal alarm"
+                        @click="setActiveTab('pengaturan', 'jadwal')"
+                    >
                         {{ overview?.config?.auto_send_enabled ? 'Alarm Otomatis Aktif' : 'Mode Pantau' }}
-                    </span>
-                    <span class="sc-meta-inline sc-group-meta" :class="{ 'is-empty-group': !overview?.config?.group_name }">
+                    </button>
+                    <button
+                        type="button"
+                        class="sc-chip is-interactive sc-group-chip"
+                        :class="{ 'is-warn': !overview?.config?.group_name }"
+                        title="Pilih grup tujuan WhatsApp"
+                        @click="setActiveTab('pengaturan', 'whatsapp')"
+                    >
                         <span>Grup: <strong>{{ overview?.config?.group_name || 'Belum dipilih' }}</strong></span>
+                    </button>
+                    <button
+                        v-if="snoozes.length > 0"
+                        type="button"
+                        class="sc-chip is-interactive is-muted"
+                        title="Lihat perkara yang sedang ditunda hari ini"
+                        @click="setActiveTab('pengaturan', 'jadwal')"
+                    >
+                        {{ snoozes.length }} Ditunda
+                    </button>
+                    <span
+                        v-if="snapshot?.checkedAt || audit?.checkedAt"
+                        class="sc-meta-inline sc-last-check"
+                        :class="{ 'is-stale': lastCheckMeta.isStale }"
+                        aria-live="polite"
+                    >
+                        Cek: <strong>{{ formatTimestamp(snapshot?.checkedAt || audit?.checkedAt) }}</strong>
+                        <span class="sc-age-pill" :class="{ 'is-stale': lastCheckMeta.isStale }">
+                            {{ lastCheckMeta.label }}<template v-if="lastCheckMeta.isStale"> · Perlu cek ulang</template>
+                        </span>
                     </span>
                 </div>
             </div>
             <div class="sc-hero-actions">
-                <button type="button" class="sc-btn sc-btn-primary" :disabled="checking" @click="handleCheckNow(false)">
-                    <Icon name="refresh" :size="15" />
-                    <span>{{ checking ? 'Memeriksa SIPP…' : 'Cek SIPP Sekarang' }}</span>
+                <button type="button" class="sc-btn sc-btn-primary" :class="{ 'is-scanning': checking }" :disabled="checking" @click="handleCheckNow(false)">
+                    <span v-if="checking" class="sc-sonar-wrap" aria-hidden="true">
+                        <span class="sc-sonar-core" />
+                        <span class="sc-sonar-ring" />
+                        <span class="sc-sonar-ring is-delayed" />
+                    </span>
+                    <Icon v-else name="refresh" :size="15" />
+                    <Transition name="ns-slot-flip" mode="out-in">
+                        <span :key="checking ? 'checking' : 'idle'">{{ checking ? 'Memeriksa SIPP…' : 'Cek SIPP Sekarang' }}</span>
+                    </Transition>
                 </button>
                 <button type="button" class="sc-btn sc-btn-ghost" :disabled="loading || previewBusy" @click="openPreview()">
                     <Icon name="bell" :size="15" />
@@ -652,14 +888,14 @@ onBeforeUnmount(() => {
         </header>
 
         <nav ref="navTabsRef" class="sc-tabs" role="tablist" aria-label="Navigasi Si Cepu">
-            <span class="sc-tab-slider" :style="tabSliderStyle" aria-hidden="true" />
+            <span class="sc-tab-slider" :class="{ 'is-gliding': tabSliderGliding }" :style="tabSliderStyle" aria-hidden="true" />
             <button
                 type="button"
                 role="tab"
                 class="sc-tab"
                 :class="{ 'is-active': activeTab === 'pantauan' }"
                 :aria-selected="activeTab === 'pantauan'"
-                @click="activeTab = 'pantauan'"
+                @click="setActiveTab('pantauan')"
             >
                 Sidang Hari Ini
                 <span v-if="summary.caseWithFindings > 0" class="sc-tab-badge is-danger">{{ summary.caseWithFindings }}</span>
@@ -670,7 +906,7 @@ onBeforeUnmount(() => {
                 class="sc-tab"
                 :class="{ 'is-active': activeTab === 'audit' }"
                 :aria-selected="activeTab === 'audit'"
-                @click="activeTab = 'audit'"
+                @click="setActiveTab('audit')"
             >
                 Audit EIS &amp; BHT
                 <span
@@ -687,7 +923,7 @@ onBeforeUnmount(() => {
                 class="sc-tab"
                 :class="{ 'is-active': activeTab === 'statistik' }"
                 :aria-selected="activeTab === 'statistik'"
-                @click="activeTab = 'statistik'; loadStats()"
+                @click="setActiveTab('statistik')"
             >
                 Statistik
             </button>
@@ -697,14 +933,14 @@ onBeforeUnmount(() => {
                 class="sc-tab"
                 :class="{ 'is-active': activeTab === 'pengaturan' }"
                 :aria-selected="activeTab === 'pengaturan'"
-                @click="activeTab = 'pengaturan'"
+                @click="setActiveTab('pengaturan')"
             >
                 Pengaturan WA
                 <span v-if="adminWriteLocked" class="sc-tab-badge">PIN</span>
             </button>
         </nav>
 
-        <Transition name="sc-p3-wipe" mode="out-in">
+        <Transition :name="tabSlideDir === 'back' ? 'sc-p3-wipe-back' : 'sc-p3-wipe'" mode="out-in">
             <SiCepuDailyTab
                 v-if="activeTab === 'pantauan'"
                 key="tab-pantauan"
@@ -719,7 +955,7 @@ onBeforeUnmount(() => {
                 @switch-date="switchDate"
                 @check-now="handleCheckNow"
                 @open-case="openCaseDetail"
-                @open-audit="activeTab = 'audit'"
+                @open-audit="setActiveTab('audit')"
                 @edit-contact="openContactEditor"
             />
 
@@ -729,6 +965,7 @@ onBeforeUnmount(() => {
                 :audit="audit"
                 :audit-summary="auditSummary"
                 :audit-categories="overview?.auditCategories || []"
+                :staff-jump="auditStaffJump"
                 :loading="loading"
                 :checking="checking"
                 @check-now="handleCheckNow"
@@ -742,6 +979,7 @@ onBeforeUnmount(() => {
                 key="tab-statistik"
                 :stats-data="statsData"
                 :fallback-staff-compliance="overview?.staffCompliance || []"
+                @inspect-staff="handleInspectStaff"
             />
 
             <SiCepuSettingsTab
@@ -750,6 +988,7 @@ onBeforeUnmount(() => {
                 :overview="overview"
                 :wa-status="waStatus"
                 :wa-badge="waBadge"
+                :renderer-status="overview?.rendererStatus || null"
                 :wa-groups="waGroups"
                 :selected-group-jid="selectedGroupJid"
                 :contacts="contacts"
@@ -773,12 +1012,14 @@ onBeforeUnmount(() => {
                 :audit-categories="overview?.auditCategories || []"
                 :audit-rule-meta="overview?.auditRuleMeta || []"
                 :contact-focus-request="contactFocusRequest"
+                :settings-tab-request="settingsTabRequest"
                 @unlock-pin="handleUnlockPin"
                 @lock-pin="handleLockPin"
                 @set-pin="handleSetPin"
                 @clear-pin="handleClearPin"
                 @connect-wa="handleConnectWa"
                 @logout-wa="handleLogoutWa"
+                @reset-wa-session="handleResetWaSession"
                 @load-groups="loadGroups"
                 @save-group="saveGroupSelection"
                 @test-send="handleTestSend"
@@ -788,9 +1029,12 @@ onBeforeUnmount(() => {
                 @sync-staff="handleSyncStaff"
                 @create-contact="handleCreateContact"
                 @save-contact="handleSaveContact"
+                @save-contacts-batch="handleSaveContactsBatch"
+                @dirty-change="settingsDirty = $event"
                 @toggle-contact-active="handleToggleContactActive"
                 @delete-contact="handleDeleteContact"
                 @save-config="handleSaveConfig"
+                @retry-log="handleRetryLog"
             />
         </Transition>
 
@@ -804,11 +1048,14 @@ onBeforeUnmount(() => {
             :send-admin-busy="sendAdminBusy"
             :admin-it-phone="overview?.config?.admin_it_phone || ''"
             :admin-write-locked="adminWriteLocked"
+            :pin-busy="pinBusy"
+            :renderer-status="overview?.rendererStatus || null"
             @close="previewOpen = false"
             @change-scope="loadPreviewForScope"
             @change-format="loadPreviewForFormat"
             @send="handleSendManual"
             @send-admin-test="handleSendAdminTest()"
+            @unlock-pin="handleUnlockPin"
         />
     </section>
 </template>

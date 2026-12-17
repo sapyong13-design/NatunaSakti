@@ -1,6 +1,11 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import Icon from '../components/Icon.vue'
 import SyncLogDetail from '../components/SyncLogDetail.vue'
+import { getStoredAdminPin, setStoredAdminPin } from '../lib/sicepuApi'
+import { classifyStageDiagnostics, computeStageProgress, summarizeStageMutations } from '../lib/syncDiagnostics'
+
+const heroArtUrl = `${import.meta.env.BASE_URL}art/hero-judicial-cutout.png`
 
 const history = shallowRef([])
 const run = shallowRef(null)
@@ -14,14 +19,40 @@ const search = ref('')
 const configured = ref(null)
 const error = ref('')
 const busy = ref(false)
-const showSuccessTimes = ref(false)
+const showMisPanel = ref(false)
+const misTouchedByUser = ref(false)
+const showPkgPanel = ref(false)
+const filterSwitchRef = ref(null)
+const filterSwitchSlider = ref({ left: 0, width: 0, visible: false })
+let filterResizeObserver = null
 const manual = shallowRef(null)
 const confirmTarget = ref(null)
+const confirmMode = ref('normal')
 const starting = ref(false)
 const manualError = ref('')
+const misStatus = shallowRef(null)
+const misBusy = ref(false)
+const misResetInfo = shallowRef(null)
+const syncStats = shallowRef(null)
+const packageInfo = shallowRef(null)
+const pingResult = shallowRef(null)
+const pingBusy = ref(false)
+const selectedExcessTables = ref([])
+const selectedSubParts = ref([])
+const retryFailedStagesList = ref([])
+const diagnosticFilterKey = ref('')
+const resetForm = ref({ pin: getStoredAdminPin() || '', username: '', password: '', force: false })
+const misResetFormError = ref('')
+const cancelConfirmOpen = ref(false)
+const cancelPin = ref('')
+const cancelBusy = ref(false)
+const cancelError = ref('')
+const copiedErrorReport = ref(false)
+let copyTimer = null
 let confirmOpener
 const cancelButton = ref(null)
 const consoleBox = ref(null)
+const consoleCanScroll = ref(false)
 const follow = ref(true)
 const newRows = ref(0)
 const pinnedId = ref('')
@@ -36,7 +67,8 @@ let mounted = false
 let loadVersion = 0
 
 const jobs = { ma: 'MA', pt: 'PT-Kepri', web: 'Web SIPP', mis: 'MIS Badilum' }
-const statusLabels = { pending: 'Menunggu', running: 'Berjalan', ok: 'Selesai', partial: 'Sebagian', failed: 'Gagal', skipped: 'Dilewati', unconfirmed: 'Belum terkonfirmasi' }
+const exportCsvUrl = `${import.meta.env.BASE_URL}api/sync-monitor/export?days=30`
+const statusLabels = { pending: 'Menunggu', running: 'Berjalan', ok: 'Selesai', partial: 'Sebagian', failed: 'Gagal', skipped: 'Dilewati', cancelled: 'Dibatalkan', unconfirmed: 'Belum terkonfirmasi' }
 const outcomes = { accepted: 'Diterima', rejected: 'Ditolak', uncertain: 'Belum terkonfirmasi', skipped: 'Dilewati', failed: 'Gagal' }
 const parts = { before: 'Persiapan', delegasi: 'Delegasi', job: 'Sinkron data', after: 'Penutup' }
 const triggerLabels = { cron: 'Jadwal otomatis', manual: 'Manual' }
@@ -52,8 +84,18 @@ const duration = (start, end) => {
     const seconds = Math.max(0, Math.floor((new Date(end).getTime() - new Date(start).getTime()) / 1000))
     return `${Math.floor(seconds / 60)} mnt ${seconds % 60} dtk`
 }
+const formatAvgDuration = seconds => {
+    if (seconds == null || !Number.isFinite(Number(seconds))) return '—'
+    const s = Math.max(0, Math.round(Number(seconds)))
+    if (s >= 60) {
+        const m = Math.floor(s / 60)
+        const rem = s % 60
+        return rem > 0 ? `${m} mnt ${rem} dtk` : `${m} mnt`
+    }
+    return `${s} dtk`
+}
 const timeSince = value => duration(value, now.value)
-const tones = { ok: 'success', failed: 'danger', partial: 'warn', running: 'accent', unconfirmed: 'warn' }
+const tones = { ok: 'success', failed: 'danger', partial: 'warn', running: 'accent', cancelled: 'warn', unconfirmed: 'warn' }
 const toneFor = status => tones[status] ?? 'muted'
 const displayedStatus = (value, interrupted) => interrupted && (value === 'running' || value === 'pending') ? 'unconfirmed' : value
 
@@ -74,6 +116,25 @@ const noNewOutput = computed(() => {
     return now.value - Date.parse(active.lastOutputAt || active.startedAt) >= 30000
 })
 const stageId = computed(() => `${run.value?.id}:${selectedStage.value}`)
+const isScheduleStale = computed(() => Boolean(
+    schedule.value?.enabled &&
+    lastRun.value?.finishedAt &&
+    now.value - Date.parse(lastRun.value.finishedAt) > 12 * 3600000
+))
+const misDiffTables = computed(() =>
+    (misStatus.value?.tables || []).filter(t => t.state === 'behind' || t.state === 'excess')
+)
+const misBehindTables = computed(() =>
+    (misStatus.value?.tables || []).filter(t => t.state === 'behind').map(t => t.tabel)
+)
+const misExcessTables = computed(() =>
+    (misStatus.value?.tables || []).filter(t => t.state === 'excess')
+)
+const selectedRequiresForce = computed(() =>
+    misExcessTables.value.some(
+        t => selectedExcessTables.value.includes(t.tabel) && (t.lokal === 0 || Math.abs(t.diff) > 50)
+    )
+)
 
 
 function stageEntries(item) {
@@ -236,22 +297,63 @@ const stageViews = computed(() => {
 const failures = computed(() => (run.value?.stages ?? []).filter(item => {
     return item.status === 'failed' || stageViews.value[item.key].filters.failed
 }))
+const retryableFailedStages = computed(() =>
+    (run.value?.stages ?? [])
+        .filter(s => s.status === 'failed' || (s.key === 'mis' && s.status === 'partial'))
+        .map(s => s.key)
+)
+const stageMutations = computed(() => {
+    const map = {}
+    for (const item of run.value?.stages ?? []) {
+        map[item.key] = summarizeStageMutations(item)
+    }
+    return map
+})
+const liveStageProgress = computed(() => {
+    const active = runningStage.value
+    if (!active) return null
+    const recorded = stageViews.value[active.key]?.tableCount ?? 0
+    const avgSec = syncStats.value?.stages?.[active.key]?.avgDurationSec ?? null
+    return computeStageProgress(active, recorded, avgSec, now.value)
+})
+const packageSummary = computed(() => {
+    const pkgs = packageInfo.value?.packages ?? []
+    const totalTables = pkgs.reduce((acc, p) => acc + (p.tableCounts?.total || 0), 0)
+    const updateCount = pkgs.reduce((acc, p) => acc + (p.updateCandidates?.length || 0), 0)
+    const warningCount = pkgs.reduce((acc, p) => acc + (p.vendorWarnings?.length || 0), 0)
+    return { pkgs, totalTables, updateCount, warningCount }
+})
 const stageView = computed(() => stageViews.value[selectedStage.value])
+const selectedDiagnostics = computed(() => classifyStageDiagnostics(stageView.value?.entries ?? []))
+const selectedNewFailureSet = computed(() => new Set(stage.value?.diff?.newFailures ?? []))
 const filters = { all: 'Semua', failed: 'Gagal', mismatch: 'Selisih jumlah', changed: 'Berubah' }
 const visibleConsoleRows = computed(() => {
     const rows = stageView.value?.entries ?? []
     const query = search.value.trim().toLowerCase()
-    if (!query && filterMode.value === 'all') return rows
-    return rows.filter(entry => (filterMode.value === 'all' || entry[filterMode.value]) && (!query || entry.table.toLowerCase().includes(query)))
+    const diagKey = diagnosticFilterKey.value
+    const diagBucket = diagKey ? selectedDiagnostics.value.find(d => d.key === diagKey) : null
+    const diagIds = diagBucket ? new Set(diagBucket.matchIds) : null
+    if (!query && filterMode.value === 'all' && !diagIds) return rows
+    return rows.filter(entry =>
+        (filterMode.value === 'all' || entry[filterMode.value]) &&
+        (!diagIds || diagIds.has(entry.id)) &&
+        (!query || entry.table.toLowerCase().includes(query))
+    )
 })
 
+function updateConsoleOverflow() {
+    const el = consoleBox.value
+    consoleCanScroll.value = Boolean(el && el.scrollHeight - el.clientHeight > 12)
+}
 function followOutput() {
     follow.value = true
     newRows.value = 0
     if (consoleBox.value) consoleBox.value.scrollTop = consoleBox.value.scrollHeight
+    updateConsoleOverflow()
 }
 function onConsoleScroll(event) {
     const el = event.currentTarget
+    updateConsoleOverflow()
     follow.value = el.scrollHeight - el.scrollTop - el.clientHeight < 12
     if (follow.value) newRows.value = 0
 }
@@ -270,6 +372,7 @@ watch([stageId, filterMode, search, visibleConsoleRows], ([id, filter, query, ro
             for (const entry of rows) if (!seen.has(entry.id)) newRows.value++
         }
     }
+    updateConsoleOverflow()
 }, { flush: 'post' })
 
 async function showFailures(key) {
@@ -293,9 +396,27 @@ async function get(suffix = '', method = 'GET') {
     return response.json()
 }
 
+const STAGE_ORDER = ['ma', 'pt', 'web', 'mis']
+const stageSlideDir = ref('forward')
+
 function selectStageTab(key) {
+    const prevIdx = STAGE_ORDER.indexOf(selectedStage.value)
+    const nextIdx = STAGE_ORDER.indexOf(key)
+    if (prevIdx !== -1 && nextIdx !== -1 && prevIdx !== nextIdx) {
+        stageSlideDir.value = nextIdx < prevIdx ? 'back' : 'forward'
+    }
     selectedStage.value = key
+    diagnosticFilterKey.value = ''
     stagePinnedByUser.value = runningStage.value ? runningStage.value.key !== key : false
+}
+
+function toggleDiagnosticFilter(key) {
+    if (diagnosticFilterKey.value === key) {
+        diagnosticFilterKey.value = ''
+        return
+    }
+    diagnosticFilterKey.value = key
+    filterMode.value = 'failed'
 }
 
 function followActiveStage() {
@@ -399,15 +520,214 @@ function onRunSelected(id, resume = false) {
     connectStream()
 }
 
+async function loadSyncStats() {
+    try {
+        const res = await fetch(`${import.meta.env.BASE_URL}api/sync-monitor/stats`, { signal: AbortSignal.timeout(8000) })
+        if (res.ok) syncStats.value = await res.json()
+    } catch {
+        // Ignore transient stats load errors.
+    }
+}
+
+async function loadPackageInfo() {
+    try {
+        const res = await fetch(`${import.meta.env.BASE_URL}api/sync-monitor/package-info`, { signal: AbortSignal.timeout(8000) })
+        if (res.ok) packageInfo.value = await res.json()
+    } catch {
+        // Ignore transient package scan errors.
+    }
+}
+
+async function runPingCheck() {
+    if (pingBusy.value) return
+    pingBusy.value = true
+    try {
+        const res = await fetch(`${import.meta.env.BASE_URL}api/sync-monitor/ping`, { signal: AbortSignal.timeout(10000) })
+        if (res.ok) pingResult.value = await res.json()
+    } catch {
+        pingResult.value = { checkedAt: new Date().toISOString(), error: 'Gagal menghubungi endpoint pengecekan koneksi.', targets: [] }
+    } finally {
+        pingBusy.value = false
+    }
+}
+
+async function triggerEisCoreSync() {
+    if (!canStart.value) return
+    loadVersion++
+    starting.value = true
+    manualError.value = ''
+    try {
+        const { id } = await get('/manual?stage=mis&eisCore=1', 'POST')
+        pinnedId.value = ''
+        stagePinnedByUser.value = false
+        selectedStage.value = 'mis'
+        search.value = ''
+        filterMode.value = 'all'
+        follow.value = true
+        await load({ id: id || undefined })
+    } catch (failure) {
+        manualError.value = failure.message || 'Gagal memulai sinkron Inti EIS.'
+    } finally {
+        starting.value = false
+        if (mounted) connectStream()
+    }
+}
+
+function openCancelConfirm() {
+    cancelConfirmOpen.value = true
+    cancelPin.value = getStoredAdminPin() || cancelPin.value || ''
+    cancelError.value = ''
+}
+
+async function submitCancelSync() {
+    if (!cancelPin.value.trim()) {
+        cancelError.value = 'Masukkan PIN Admin terlebih dahulu.'
+        return
+    }
+    cancelBusy.value = true
+    cancelError.value = ''
+    try {
+        const response = await fetch(`${import.meta.env.BASE_URL}api/sync-monitor/manual/cancel`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-SiCepu-Pin': cancelPin.value.trim()
+            },
+            signal: AbortSignal.timeout(8000)
+        })
+        const data = await response.json().catch(() => null)
+        if (!response.ok) {
+            cancelError.value = data?.error || `HTTP ${response.status}`
+            return
+        }
+        setStoredAdminPin(cancelPin.value.trim())
+        cancelConfirmOpen.value = false
+        await load({ background: true })
+    } catch (err) {
+        cancelError.value = err.message || 'Gagal menghentikan proses sinkron.'
+    } finally {
+        cancelBusy.value = false
+    }
+}
+
+async function copySanitizedErrorReport() {
+    if (!run.value) return
+    const lines = [
+        `LAPORAN ERROR SINKRONISASI SIPP — PN NATUNA`,
+        `Waktu: ${stamp(run.value.startedAt)}`,
+        `Status Keseluruhan: ${statusLabels[selectedRunStatus.value] || selectedRunStatus.value}`
+    ]
+    for (const item of failures.value) {
+        const view = stageViews.value[item.key]
+        lines.push('')
+        lines.push(`[${jobs[item.key]}] (${statusLabels[item.status] || item.status})`)
+        const errRows = (view?.entries || []).filter(e => e.failed).slice(0, 15)
+        if (errRows.length === 0) {
+            lines.push('  • Tahap berakhir gagal tanpa rincian tabel.')
+        } else {
+            for (const row of errRows) {
+                lines.push(`  • ${row.table || '-'}: ${row.error || row.detail || row.message || 'Gagal'}`)
+            }
+        }
+    }
+    try {
+        await navigator.clipboard.writeText(lines.join('\n'))
+        copiedErrorReport.value = true
+        clearTimeout(copyTimer)
+        copyTimer = setTimeout(() => { copiedErrorReport.value = false }, 2500)
+    } catch {
+        manualError.value = 'Tidak dapat mengakses clipboard browser untuk menyalin laporan.'
+    }
+}
+
+watch(() => manual.value?.activeId, (cur, prev) => {
+    if (prev && !cur) {
+        void loadMisLiveStatus()
+        void loadSyncStats()
+    }
+})
+
+watch(
+    () => [run.value?.id, run.value?.finishedAt],
+    ([id, fin], [prevId, prevFin]) => {
+        if (id && prevId === id && !prevFin && fin) {
+            void loadMisLiveStatus()
+            void loadSyncStats()
+        }
+    }
+)
+
+async function loadMisLiveStatus() {
+    misBusy.value = true
+    try {
+        const [misRes, infoRes] = await Promise.all([
+            fetch(`${import.meta.env.BASE_URL}api/eis/mis-status`, { signal: AbortSignal.timeout(10000) }).then(r => r.json()),
+            fetch(`${import.meta.env.BASE_URL}api/sync-monitor/mis-reset-info`, { signal: AbortSignal.timeout(6000) }).then(r => r.json()).catch(() => null)
+        ])
+        misStatus.value = misRes
+        if (infoRes) misResetInfo.value = infoRes
+        const nextExcess = (misRes?.tables || []).filter(t => t.state === 'excess').map(t => t.tabel)
+        selectedExcessTables.value = nextExcess
+    } catch {
+        // Keep last loaded MIS status if transient timeout occurs.
+    } finally {
+        misBusy.value = false
+    }
+}
+
 async function confirmStart(target, event) {
     confirmOpener = event.currentTarget
+    confirmMode.value = 'normal'
     confirmTarget.value = target
+    selectedSubParts.value = []
+    misResetFormError.value = ''
     await nextTick()
     cancelButton.value?.focus()
 }
 
+async function confirmRetryFailed(event) {
+    if (!retryableFailedStages.value.length) return
+    confirmOpener = event.currentTarget
+    confirmMode.value = 'retry_failed'
+    confirmTarget.value = 'all'
+    retryFailedStagesList.value = [...retryableFailedStages.value]
+    misResetFormError.value = ''
+    await nextTick()
+    cancelButton.value?.focus()
+}
+
+async function confirmMisBehind(event) {
+    if (!misBehindTables.value.length) return
+    confirmOpener = event.currentTarget
+    confirmMode.value = 'mis_behind'
+    confirmTarget.value = 'mis'
+    misResetFormError.value = ''
+    await nextTick()
+    cancelButton.value?.focus()
+}
+
+async function confirmMisReset(event) {
+    confirmOpener = event.currentTarget
+    confirmMode.value = 'mis_reset'
+    confirmTarget.value = 'mis'
+    misResetFormError.value = ''
+    resetForm.value.pin = getStoredAdminPin() || resetForm.value.pin || ''
+    await nextTick()
+    cancelButton.value?.focus()
+}
+
+function toggleExcessTable(tableName) {
+    const cur = new Set(selectedExcessTables.value)
+    if (cur.has(tableName)) cur.delete(tableName)
+    else cur.add(tableName)
+    selectedExcessTables.value = Array.from(cur)
+}
+
 async function cancelStart() {
     confirmTarget.value = null
+    confirmMode.value = 'normal'
+    misResetFormError.value = ''
+    resetForm.value.password = ''
     await nextTick()
     confirmOpener?.focus()
 }
@@ -415,25 +735,103 @@ async function cancelStart() {
 async function start() {
     const target = confirmTarget.value || 'all'
     if (!canStart.value) return
+    if (confirmMode.value === 'mis_reset') {
+        if (selectedExcessTables.value.length === 0) {
+            misResetFormError.value = 'Pilih minimal 1 tabel Badilum > Lokal untuk di-reset.'
+            return
+        }
+        if (!resetForm.value.pin.trim()) {
+            misResetFormError.value = 'Masukkan PIN Admin terlebih dahulu.'
+            return
+        }
+        if (misResetInfo.value?.needsMisCreds && (!resetForm.value.username.trim() || !resetForm.value.password)) {
+            misResetFormError.value = 'Masukkan Username dan Password Administrator SIPP untuk Reset MIS.'
+            return
+        }
+    }
     loadVersion++
     starting.value = true
     manualError.value = ''
+    misResetFormError.value = ''
     try {
-        const suffix = target !== 'all' ? `/manual?stage=${encodeURIComponent(target)}` : '/manual'
-        const { id } = await get(suffix, 'POST')
+        let data
+        if (confirmMode.value === 'mis_reset') {
+            const headers = {
+                'Content-Type': 'application/json',
+                'X-SiCepu-Pin': resetForm.value.pin.trim()
+            }
+            const response = await fetch(`${import.meta.env.BASE_URL}api/sync-monitor/manual?stage=mis&reset=1`, {
+                method: 'POST',
+                headers,
+                body: JSON.stringify({
+                    stage: 'mis',
+                    reset: true,
+                    tables: selectedExcessTables.value,
+                    force: Boolean(resetForm.value.force),
+                    username: resetForm.value.username.trim(),
+                    password: resetForm.value.password
+                }),
+                signal: AbortSignal.timeout(12000)
+            })
+            data = await response.json().catch(() => null)
+            if (!response.ok) {
+                misResetFormError.value = data?.error || `HTTP ${response.status}`
+                return
+            }
+            setStoredAdminPin(resetForm.value.pin.trim())
+            resetForm.value.password = ''
+            resetForm.value.username = ''
+            resetForm.value.force = false
+        } else if (confirmMode.value === 'mis_behind') {
+            const response = await fetch(`${import.meta.env.BASE_URL}api/sync-monitor/manual?stage=mis`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ stage: 'mis', tables: misBehindTables.value }),
+                signal: AbortSignal.timeout(10000)
+            })
+            data = await response.json().catch(() => null)
+            if (!response.ok) throw new Error(data?.error || `HTTP ${response.status}`)
+        } else if (confirmMode.value === 'retry_failed') {
+            const response = await fetch(`${import.meta.env.BASE_URL}api/sync-monitor/manual?stage=all`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ stage: 'all', stages: retryFailedStagesList.value }),
+                signal: AbortSignal.timeout(10000)
+            })
+            data = await response.json().catch(() => null)
+            if (!response.ok) throw new Error(data?.error || `HTTP ${response.status}`)
+        } else {
+            const partQuery = selectedSubParts.value.length > 0 && ['ma', 'pt', 'web'].includes(target)
+                ? `&parts=${encodeURIComponent(selectedSubParts.value.join(','))}`
+                : ''
+            const suffix = target !== 'all' ? `/manual?stage=${encodeURIComponent(target)}${partQuery}` : '/manual'
+            data = await get(suffix, 'POST')
+        }
+        const id = data?.id
         confirmTarget.value = null
+        confirmMode.value = 'normal'
+        selectedSubParts.value = []
         pinnedId.value = ''
         stagePinnedByUser.value = false
-        selectedStage.value = target === 'all' ? 'ma' : target
+        selectedStage.value = confirmMode.value === 'retry_failed'
+            ? (retryFailedStagesList.value[0] || 'ma')
+            : (target === 'all' ? 'ma' : target)
+        retryFailedStagesList.value = []
         search.value = ''
         filterMode.value = 'all'
         follow.value = true
         await load({ id: id || undefined })
+        void loadMisLiveStatus()
     } catch (failure) {
-        manualError.value = failure.name === 'TimeoutError' || failure instanceof TypeError
+        const msg = failure.name === 'TimeoutError' || failure instanceof TypeError
             ? 'Respons mulai tidak diterima. Periksa status sebelum mencoba lagi.' : failure.message
-        confirmTarget.value = null
-        await load()
+        if (confirmMode.value === 'mis_reset') {
+            misResetFormError.value = msg
+        } else {
+            manualError.value = msg
+            confirmTarget.value = null
+            await load()
+        }
     } finally {
         starting.value = false
         if (mounted) connectStream()
@@ -448,17 +846,70 @@ async function refreshFallback() {
     if (connection.value !== 'live') await load({ background: true })
     if (mounted) refreshTimer = setTimeout(refreshFallback, manual.value?.activeId ? 1000 : 3000)
 }
+function toggleMisPanel() {
+    misTouchedByUser.value = true
+    showMisPanel.value = !showMisPanel.value
+}
+function onCmdAction(event) {
+    if (event?.detail === 'sync-ping') {
+        void runPingCheck()
+    }
+}
+async function syncFilterSlider() {
+    await nextTick()
+    const el = filterSwitchRef.value
+    if (!el) {
+        filterSwitchSlider.value = { left: 0, width: 0, visible: false }
+        return
+    }
+    const activeBtn = el.querySelector('button[aria-pressed="true"]')
+    if (!activeBtn) {
+        filterSwitchSlider.value = { left: 0, width: 0, visible: false }
+        return
+    }
+    filterSwitchSlider.value = {
+        left: activeBtn.offsetLeft,
+        width: activeBtn.offsetWidth,
+        visible: true
+    }
+}
+watch(misDiffTables, (diffs) => {
+    if (!misTouchedByUser.value && diffs.length > 0) {
+        showMisPanel.value = true
+    }
+})
+watch(filterSwitchRef, el => {
+    if (el) {
+        filterResizeObserver?.observe(el)
+        void syncFilterSlider()
+    }
+})
+watch([filterMode, selectedStage, diagnosticFilterKey, () => run.value?.id], () => {
+    void syncFilterSlider()
+})
 onMounted(() => {
     mounted = true
     void load()
+    void loadMisLiveStatus()
+    void loadSyncStats()
+    void loadPackageInfo()
     connectStream()
     refreshTimer = setTimeout(refreshFallback, 1500)
     clockTimer = setInterval(() => { now.value = Date.now() }, 1000)
+    window.addEventListener('ns-cmd-action', onCmdAction)
+    void syncFilterSlider()
+    if (typeof ResizeObserver !== 'undefined') {
+        filterResizeObserver = new ResizeObserver(() => { void syncFilterSlider() })
+        if (filterSwitchRef.value) filterResizeObserver.observe(filterSwitchRef.value)
+    }
 })
 onBeforeUnmount(() => {
     mounted = false
     clearTimeout(refreshTimer)
     clearInterval(clockTimer)
+    clearTimeout(copyTimer)
+    window.removeEventListener('ns-cmd-action', onCmdAction)
+    filterResizeObserver?.disconnect()
     loadVersion++
     if (stream) stream.close()
 })
@@ -466,8 +917,8 @@ onBeforeUnmount(() => {
 
 <template>
     <section class="sync-monitor" aria-labelledby="sync-heading">
-        <header class="sync-heading">
-            <div>
+        <header class="sync-heading" :class="{ 'ns-radar-scan-active': !run && (Boolean(manual?.activeId && monitorFresh) || busy || pingBusy) }">
+            <div class="sync-heading-copy">
                 <h1 id="sync-heading">Monitoring Sinkron</h1>
                 <p class="sync-subline">
                     <span>MA → PT-Kepri → Web SIPP → MIS Badilum<template v-if="schedule?.enabled"> · Jadwal {{ schedule.times.join(' & ') }} WIB</template></span>
@@ -475,24 +926,124 @@ onBeforeUnmount(() => {
                         <span class="sync-live-dot" aria-hidden="true" />
                         <span>{{ connection === 'live' ? 'Live' : connectionText }}</span>
                     </span>
+                    <span v-if="misResetInfo?.runnerKind" class="sync-chip sync-runner-chip">
+                        Runner: {{ misResetInfo.runnerKind === 'centos' ? 'CentOS Server' : 'Windows Lokal' }}
+                        <template v-if="misResetInfo.resetCapable"> · Reset Siap</template>
+                    </span>
                 </p>
             </div>
+            <div class="sync-heading-art" aria-hidden="true">
+                <img :src="heroArtUrl" alt="" class="sync-hero-art" loading="lazy" />
+                <svg class="sync-relay-svg" viewBox="0 0 240 96" fill="none">
+                    <path d="M18 76 C68 18, 152 18, 224 44" stroke="currentColor" stroke-width="1.2" stroke-dasharray="4 4" opacity="0.55" />
+                    <path d="M36 84 C92 38, 162 42, 230 68" stroke="currentColor" stroke-width="1" opacity="0.28" />
+                    <circle cx="88" cy="39" r="3.5" fill="currentColor" opacity="0.7" />
+                    <circle cx="158" cy="33" r="4" fill="currentColor" opacity="0.88" />
+                    <polygon points="196,42 204,50 196,58 188,50" stroke="currentColor" stroke-width="1.3" opacity="0.75" />
+                </svg>
+            </div>
             <div class="sync-actions">
-                <button type="button" class="ns-btn ns-btn-ghost" :disabled="busy" @click="load()">Muat ulang</button>
+                <button type="button" class="ns-btn ns-btn-ghost" :disabled="pingBusy" @click="runPingCheck()">
+                    {{ pingBusy ? 'Mengecek Koneksi…' : 'Tes Koneksi' }}
+                </button>
+                <button
+                    type="button"
+                    class="ns-btn ns-btn-ghost ns-btn-icon"
+                    :disabled="busy"
+                    aria-label="Muat ulang"
+                    title="Muat ulang laporan sinkron"
+                    @click="load()"
+                >
+                    <Icon name="refresh" :size="15" :class="{ 'ns-spin': busy }" />
+                </button>
                 <button v-if="manual?.enabled" type="button" class="ns-btn ns-btn-primary" :disabled="!canStart || !!confirmTarget" @click="confirmStart('all', $event)">Jalankan semua</button>
             </div>
         </header>
 
+        <section v-if="pingResult" class="sync-notice sync-ping-strip" aria-label="Hasil tes koneksi tujuan sinkron">
+            <div class="sync-ping-head">
+                <strong>Cek Koneksi Tujuan ({{ shortTime(pingResult.checkedAt) }})</strong>
+                <button type="button" class="ns-btn ns-btn-ghost sync-stage-run-btn" @click="pingResult = null">Tutup</button>
+            </div>
+            <p v-if="pingResult.error" class="sync-stage-issue">{{ pingResult.error }}</p>
+            <div v-else class="sync-ping-grid">
+                <div v-for="t in pingResult.targets" :key="t.key" class="sync-ping-item" :data-ok="t.reachable">
+                    <span class="sync-badge" :data-tone="t.reachable ? 'success' : 'danger'">
+                        {{ jobs[t.key] || t.key }}: {{ t.reachable ? `${t.latencyMs ?? '—'} ms` : 'Terputus' }}
+                    </span>
+                    <small>{{ t.detail }}</small>
+                </div>
+            </div>
+        </section>
+
         <section v-if="confirmTarget" class="sync-notice sync-confirm" aria-labelledby="sync-confirm-heading" @keydown.esc="!starting && cancelStart()">
-            <h2 id="sync-confirm-heading">{{ confirmTarget === 'all' ? 'Kirim semua data sinkron sekarang?' : `Jalankan sinkron tahap ${jobs[confirmTarget]} sekarang?` }}</h2>
-            <p>
-                <template v-if="confirmTarget === 'all'">Urutan: MA → PT-Kepri → Web SIPP → MIS Badilum.</template>
-                <template v-else>Hanya menjalankan tahap <strong>{{ jobs[confirmTarget] }}</strong>; tahap lain dilewati.</template>
-                Pengiriman berjalan ke tujuan asli dengan mode tanpa reset tabel MIS.
+            <h2 id="sync-confirm-heading">
+                <template v-if="confirmMode === 'mis_reset'">Reset &amp; Sinkron Ulang Tabel MIS Badilum (Dengan PIN)</template>
+                <template v-else-if="confirmMode === 'mis_behind'">Kirim Tabel MIS Tertinggal ({{ misBehindTables.length }} Tabel)</template>
+                <template v-else-if="confirmMode === 'retry_failed'">Ulangi Tahap Bermasalah ({{ retryFailedStagesList.map(k => jobs[k]).join(' → ') }})?</template>
+                <template v-else>{{ confirmTarget === 'all' ? 'Kirim semua data sinkron sekarang?' : `Jalankan sinkron tahap ${jobs[confirmTarget]} sekarang?` }}</template>
+            </h2>
+            <div v-if="confirmMode === 'normal'" class="sync-confirm-body">
+                <p>
+                    <template v-if="confirmTarget === 'all'">Urutan: MA → PT-Kepri → Web SIPP → MIS Badilum.</template>
+                    <template v-else>Hanya menjalankan tahap <strong>{{ jobs[confirmTarget] }}</strong>; tahap lain dilewati.</template>
+                    Pengiriman berjalan ke tujuan asli dengan mode tanpa reset tabel MIS.
+                </p>
+                <div v-if="['ma', 'pt', 'web'].includes(confirmTarget)" class="sync-substep-picker" role="group" aria-label="Pilih sub-langkah SJA">
+                    <span class="sync-meta-label">Sub-langkah:</span>
+                    <button type="button" class="sync-filter-btn" :aria-pressed="selectedSubParts.length === 0" @click="selectedSubParts = []">Semua langkah</button>
+                    <button type="button" class="sync-filter-btn" :aria-pressed="selectedSubParts.length === 1 && selectedSubParts[0] === 'job'" @click="selectedSubParts = ['job']">Hanya Sinkron Data (job.xml)</button>
+                    <button v-if="confirmTarget !== 'web'" type="button" class="sync-filter-btn" :aria-pressed="selectedSubParts.length === 1 && selectedSubParts[0] === 'delegasi'" @click="selectedSubParts = ['delegasi']">Hanya Delegasi (delegasi.xml)</button>
+                </div>
+            </div>
+            <p v-else-if="confirmMode === 'mis_behind'">
+                Mengirim <strong>{{ misBehindTables.length }} tabel</strong> berstatus tertinggal (Lokal &gt; Badilum) tanpa reset:
+                <strong>{{ misBehindTables.join(', ') }}</strong>.
             </p>
+            <p v-else-if="confirmMode === 'retry_failed'">
+                Hanya mengulang tahap yang gagal/bermasalah: <strong>{{ retryFailedStagesList.map(k => jobs[k]).join(', ') }}</strong>.
+                Tahap yang sudah selesai tidak diulang.
+            </p>
+            <div v-else class="sync-reset-box">
+                <p>
+                    Tabel terpilih akan di-reset di MIS Badilum lalu dikirim ulang secara bertahap per tahun/kuartal ({{ selectedExcessTables.length }} tabel:
+                    <strong>{{ selectedExcessTables.join(', ') || 'belum dipilih' }}</strong>).
+                </p>
+                <div v-if="misResetInfo && !misResetInfo.pinConfigured" class="sync-notice sync-notice-danger">
+                    PIN Admin belum dipasang. Pasang PIN Admin terlebih dahulu di menu <strong>Si Cepu → Pengaturan WA</strong>.
+                </div>
+                <div v-else class="sync-reset-fields">
+                    <label class="sync-field">
+                        <span>PIN Admin Bot/Sinkron</span>
+                        <input v-model="resetForm.pin" type="password" autocomplete="off" placeholder="Masukkan PIN Admin" />
+                    </label>
+                    <template v-if="misResetInfo?.needsMisCreds">
+                        <label class="sync-field">
+                            <span>Username Admin SIPP</span>
+                            <input v-model="resetForm.username" type="text" autocomplete="off" placeholder="Admin SIPP" />
+                        </label>
+                        <label class="sync-field">
+                            <span>Password Admin SIPP</span>
+                            <input v-model="resetForm.password" type="password" autocomplete="new-password" placeholder="Password Admin SIPP" />
+                        </label>
+                    </template>
+                    <label v-if="selectedRequiresForce" class="sync-check-force">
+                        <input v-model="resetForm.force" type="checkbox" />
+                        <span>Izinkan reset paksa untuk selisih &gt; 50 atau lokal = 0</span>
+                    </label>
+                </div>
+                <p v-if="misResetFormError" role="alert" class="sync-notice sync-notice-danger">{{ misResetFormError }}</p>
+            </div>
             <div class="sync-actions">
                 <button ref="cancelButton" type="button" class="ns-btn ns-btn-ghost" :disabled="starting" @click="cancelStart">Batal</button>
-                <button type="button" class="ns-btn ns-btn-primary" :disabled="!canStart" @click="start">{{ starting ? 'Memulai…' : 'Ya, kirim sekarang' }}</button>
+                <button
+                    type="button"
+                    class="ns-btn ns-btn-primary"
+                    :disabled="!canStart || (confirmMode === 'mis_reset' && misResetInfo && !misResetInfo.pinConfigured)"
+                    @click="start"
+                >
+                    {{ starting ? 'Memulai…' : confirmMode === 'mis_reset' ? 'Konfirmasi Reset & Kirim' : 'Ya, kirim sekarang' }}
+                </button>
             </div>
         </section>
 
@@ -503,20 +1054,204 @@ onBeforeUnmount(() => {
                 <template v-if="runningStage">
                     — {{ jobs[runningStage.key] }}<template v-if="runningStep"> · {{ parts[runningStep.part] }}</template>
                     <div class="sync-live-metrics">
-                        <span>{{ stageViews[runningStage.key].tableCount }} tabel tercatat</span>
+                        <span v-if="liveStageProgress?.expected">
+                            {{ fmt(liveStageProgress.count) }} / {{ fmt(liveStageProgress.expected) }} tabel ({{ liveStageProgress.percent }}%)
+                        </span>
+                        <span v-else>{{ stageViews[runningStage.key].tableCount }} tabel tercatat</span>
+                        <span v-if="liveStageProgress?.etaText">{{ liveStageProgress.etaText }}</span>
                         <span v-if="monitorFresh">Berjalan {{ timeSince(runningStage.startedAt) }}</span>
                         <span v-if="runningStage.lastOutputAt && monitorFresh">Output terakhir {{ timeSince(runningStage.lastOutputAt) }} lalu</span>
                         <span v-else-if="runningStage.lastOutputAt">Output terakhir {{ stamp(runningStage.lastOutputAt) }}</span>
                         <span v-if="monitorFresh && !runningStage.lastOutputAt">Menunggu output log</span>
                         <span v-else-if="monitorFresh && noNewOutput">Belum ada output baru</span>
                     </div>
+                    <div v-if="liveStageProgress?.expected" class="sync-live-progress" role="progressbar" :aria-valuenow="liveStageProgress.percent" aria-valuemin="0" aria-valuemax="100">
+                        <div class="sync-live-progress-fill" :style="{ width: `${liveStageProgress.percent}%` }" />
+                    </div>
                 </template>
                 <p v-else class="sync-stage-times">{{ selectedId === manual.activeId ? 'Menunggu tahap tercatat.' : 'Anda sedang melihat pelaksanaan lain.' }}</p>
             </div>
-            <button v-if="selectedId !== manual.activeId || stagePinnedByUser" type="button" class="ns-btn ns-btn-ghost" @click="selectedId !== manual.activeId ? onRunSelected(manual.activeId, true) : followActiveStage()">Lihat proses aktif</button>
+            <div class="sync-actions">
+                <button v-if="selectedId !== manual.activeId || stagePinnedByUser" type="button" class="ns-btn ns-btn-ghost" @click="selectedId !== manual.activeId ? onRunSelected(manual.activeId, true) : followActiveStage()">Lihat proses aktif</button>
+                <button v-if="misResetInfo?.canCancel !== false && !cancelConfirmOpen" type="button" class="ns-btn ns-btn-ghost" @click="openCancelConfirm">Hentikan Proses (PIN)</button>
+            </div>
+            <div v-if="cancelConfirmOpen" class="sync-cancel-bar">
+                <input v-model="cancelPin" type="password" autocomplete="off" placeholder="PIN Admin untuk hentikan" aria-label="PIN Admin hentikan sinkron" @keyup.enter="submitCancelSync" />
+                <button type="button" class="ns-btn ns-btn-primary sync-stage-run-btn" :disabled="cancelBusy" @click="submitCancelSync">
+                    {{ cancelBusy ? 'Menghentikan…' : 'Hentikan Sekarang' }}
+                </button>
+                <button type="button" class="ns-btn ns-btn-ghost sync-stage-run-btn" :disabled="cancelBusy" @click="cancelConfirmOpen = false">Batal</button>
+                <span v-if="cancelError" class="sync-stage-issue">{{ cancelError }}</span>
+            </div>
         </div>
         <p v-if="unconfirmedRun && monitorFresh" role="status" class="sync-notice sync-notice-danger">Laporan ini belum selesai dan prosesnya tidak terkonfirmasi aktif. Periksa log sebelum menjalankan ulang.</p>
+        <p v-if="isScheduleStale && !manual?.activeId" role="status" class="sync-notice">Jadwal otomatis belum mencatat pelaksanaan selesai baru dalam 12 jam terakhir.</p>
         <p v-if="manual?.blocked && monitorFresh" role="status" class="sync-notice">Runner masih terkunci. Periksa proses sebelumnya sebelum melepas kunci.</p>
+
+        <section
+            v-if="run"
+            class="sync-overview-card"
+            :class="{ 'ns-radar-scan-active': Boolean(manual?.activeId && monitorFresh) || busy || pingBusy }"
+            aria-label="Ringkasan pelaksanaan, koneksi MIS, dan paket sinkron"
+        >
+            <div v-if="lastRun" class="sync-last-top">
+                <div class="sync-last-main">
+                    <label class="sync-run-select-wrap" for="sync-run">
+                        <span class="sync-meta-label">Pelaksanaan</span>
+                        <select id="sync-run" :value="selectedId" :disabled="busy" @change="onRunSelected($event.target.value)">
+                            <option v-for="item in history" :key="item.id" :value="item.id">{{ shortTime(item.startedAt) }}</option>
+                        </select>
+                    </label>
+                    <span v-if="selectedId === lastRun.id" class="sync-latest-pill">Terbaru</span>
+                    <span v-if="statusLabels[selectedRunStatus]" class="sync-badge" :data-tone="toneFor(selectedRunStatus)">{{ statusLabels[selectedRunStatus] }}</span>
+                    <span v-if="run.trigger" class="sync-chip">{{ triggerLabels[run.trigger] ?? run.trigger }}</span>
+                </div>
+                <div class="sync-overview-right">
+                    <dl class="sync-run-timing">
+                        <div><dt>Selesai</dt><dd>{{ stamp(run.finishedAt) }}</dd></div>
+                        <div><dt>Durasi</dt><dd>{{ duration(run.startedAt, run.finishedAt) }}</dd></div>
+                    </dl>
+                    <div class="sync-overview-toggles">
+                        <button
+                            type="button"
+                            class="ns-btn ns-btn-sm ns-btn-ghost"
+                            :class="{ 'is-open': showMisPanel }"
+                            :aria-expanded="showMisPanel"
+                            @click="toggleMisPanel"
+                        >
+                            <span>MIS Live</span>
+                            <span
+                                v-if="misStatus?.status === 'ready'"
+                                class="sync-badge sync-badge-mini"
+                                :data-tone="misDiffTables.length > 0 ? 'warn' : 'success'"
+                            >
+                                {{ misDiffTables.length > 0 ? `${misDiffTables.length} selisih` : `${misStatus.summary?.ok || 0}/${misStatus.summary?.total || 0}` }}
+                            </span>
+                            <span aria-hidden="true">{{ showMisPanel ? '▴' : '▾' }}</span>
+                        </button>
+                        <button
+                            v-if="packageInfo?.available"
+                            type="button"
+                            class="ns-btn ns-btn-sm ns-btn-ghost"
+                            :class="{ 'is-open': showPkgPanel }"
+                            :aria-expanded="showPkgPanel"
+                            @click="showPkgPanel = !showPkgPanel"
+                        >
+                            <span>Paket XML ({{ fmt(packageSummary.totalTables) }})</span>
+                            <span v-if="packageSummary.updateCount > 0" class="sync-badge sync-badge-mini" data-tone="warn">{{ packageSummary.updateCount }}</span>
+                            <span aria-hidden="true">{{ showPkgPanel ? '▴' : '▾' }}</span>
+                        </button>
+                        <a v-if="syncStats?.totalRuns > 0" :href="exportCsvUrl" class="ns-btn ns-btn-sm ns-btn-ghost" download>
+                            CSV 14h
+                        </a>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Collapsible MIS Live Section (no nested box) -->
+            <div class="sync-drawer-accordion" :class="{ 'is-open': showMisPanel }">
+                <div class="sync-drawer-accordion-inner">
+                    <div class="sync-drawer-section" aria-label="Status Live MIS Badilum">
+                        <div class="sync-mis-live-head">
+                            <div>
+                                <strong class="sync-mis-live-title">MIS Badilum (192.168.1.2/mis)</strong>
+                                <p class="sync-stage-times" v-if="misStatus?.status === 'ready'">
+                                    {{ misStatus.summary?.ok || 0 }}/{{ misStatus.summary?.total || 0 }} sama ·
+                                    Tertinggal: {{ misStatus.summary?.behind || 0 }} ·
+                                    Badilum &gt; Lokal: {{ misStatus.summary?.excess || 0 }}
+                                    <template v-if="misStatus.summary?.knownBug"> · Bug Tilang: {{ misStatus.summary.knownBug }}</template>
+                                    · Dicek {{ stamp(misStatus.checkedAt) }}
+                                </p>
+                                <p class="sync-stage-times" v-else-if="misStatus?.error">
+                                    MIS lokal belum dapat dihubungi: {{ misStatus.error }}
+                                </p>
+                                <p class="sync-stage-times" v-else>Memeriksa jumlah tabel MIS lokal vs Badilum…</p>
+                            </div>
+                            <div class="sync-actions">
+                                <button type="button" class="ns-btn ns-btn-sm ns-btn-ghost" :disabled="misBusy" @click="loadMisLiveStatus()">
+                                    {{ misBusy ? 'Mengecek…' : 'Cek MIS Live' }}
+                                </button>
+                                <button
+                                    v-if="manual?.enabled"
+                                    type="button"
+                                    class="ns-btn ns-btn-sm ns-btn-ghost"
+                                    :disabled="!canStart || !!confirmTarget"
+                                    title="Sinkron cepat ~33 tabel inti penentu skor EIS tanpa reset"
+                                    @click="triggerEisCoreSync()"
+                                >
+                                    Sinkron Inti EIS
+                                </button>
+                                <button
+                                    v-if="manual?.enabled && misBehindTables.length > 0"
+                                    type="button"
+                                    class="ns-btn ns-btn-sm ns-btn-ghost"
+                                    :disabled="!canStart || !!confirmTarget"
+                                    title="Kirim cepat hanya tabel yang tertinggal di MIS tanpa reset"
+                                    @click="confirmMisBehind($event)"
+                                >
+                                    Kirim Tertinggal ({{ misBehindTables.length }})
+                                </button>
+                                <button
+                                    v-if="manual?.enabled && misExcessTables.length > 0 && misResetInfo?.resetCapable !== false"
+                                    type="button"
+                                    class="ns-btn ns-btn-sm ns-btn-primary"
+                                    :disabled="!canStart || !!confirmTarget || selectedExcessTables.length === 0"
+                                    @click="confirmMisReset($event)"
+                                >
+                                    Reset &amp; Sinkron MIS ({{ selectedExcessTables.length }})
+                                </button>
+                            </div>
+                        </div>
+                        <div v-if="misDiffTables.length > 0" class="sync-mis-diff-list">
+                            <label
+                                v-for="tbl in misDiffTables"
+                                :key="tbl.tabel"
+                                class="sync-mis-diff-chip"
+                                :data-state="tbl.state"
+                            >
+                                <input
+                                    v-if="tbl.state === 'excess'"
+                                    type="checkbox"
+                                    :checked="selectedExcessTables.includes(tbl.tabel)"
+                                    @change="toggleExcessTable(tbl.tabel)"
+                                />
+                                <strong>{{ tbl.tabel }}</strong>
+                                <span>Lokal {{ fmt(tbl.lokal) }} / Badilum {{ fmt(tbl.badilum) }} ({{ tbl.diff > 0 ? `+${tbl.diff}` : tbl.diff }})</span>
+                            </label>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Collapsible Read-Only XML Packages Section -->
+            <div v-if="packageInfo?.available" class="sync-drawer-accordion" :class="{ 'is-open': showPkgPanel }">
+                <div class="sync-drawer-accordion-inner">
+                    <div class="sync-drawer-section">
+                        <div class="sync-pkg-grid">
+                            <article v-for="pkg in packageSummary.pkgs" :key="pkg.key" class="sync-pkg-card">
+                                <div class="sync-stage-top">
+                                    <strong>{{ jobs[pkg.key] || pkg.folder }}</strong>
+                                    <span class="sync-badge" :data-tone="pkg.exists && pkg.hasExe ? 'success' : 'danger'">
+                                        {{ pkg.exists && pkg.hasExe ? `${fmt(pkg.tableCounts.total)} tabel` : 'Tidak lengkap' }}
+                                    </span>
+                                </div>
+                                <p class="sync-stage-times">
+                                    Delegasi: {{ fmt(pkg.tableCounts.delegasi) }} · Sinkron data: {{ fmt(pkg.tableCounts.job) }}
+                                    <template v-if="pkg.lastModifiedAt"> · Ubah {{ shortTime(pkg.lastModifiedAt) }}</template>
+                                </p>
+                                <ul v-if="pkg.vendorWarnings.length || pkg.updateCandidates.length" class="sync-pkg-notes">
+                                    <li v-for="(warn, wi) in pkg.vendorWarnings" :key="`w-${wi}`" class="sync-pkg-warn">{{ warn }}</li>
+                                    <li v-for="(cand, ci) in pkg.updateCandidates" :key="`c-${ci}`" class="sync-pkg-update">
+                                        Folder paket baru terdeteksi: <strong>{{ cand.relPath }}</strong>
+                                        <template v-if="cand.jobTables"> ({{ fmt(cand.jobTables) }} tabel)</template>
+                                    </li>
+                                </ul>
+                            </article>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
 
         <p v-if="error" role="alert" class="sync-notice sync-notice-danger">{{ error }}</p>
         <div v-if="busy && !run" class="sync-skeleton-wrap" aria-label="Memuat riwayat sinkron">
@@ -525,48 +1260,14 @@ onBeforeUnmount(() => {
                 <span class="ns-shimmer sync-skel-line" style="width: 72%"></span>
             </div>
         </div>
-        <p v-else-if="!error && !configured" class="sync-notice">Sumber laporan belum dikonfigurasi.</p>
-        <p v-else-if="!error && !run" class="sync-notice">Belum ada laporan sinkron. Riwayat muncul setelah jadwal atau sinkron manual pertama berjalan.</p>
+        <div v-else-if="!error && !configured" class="sync-empty-block">
+            <p>Sumber laporan belum dikonfigurasi.</p>
+        </div>
+        <div v-else-if="!error && !run" class="sync-empty-block">
+            <p>Belum ada laporan sinkron. Riwayat muncul setelah jadwal atau sinkron manual pertama berjalan.</p>
+        </div>
 
         <template v-if="run">
-            <section v-if="lastRun" class="sync-last-bar" aria-label="Riwayat pelaksanaan dan sukses per tujuan">
-                <div class="sync-last-top">
-                    <div class="sync-last-main">
-                        <label class="sync-run-select-wrap" for="sync-run">
-                            <span class="sync-meta-label">Pelaksanaan</span>
-                            <select id="sync-run" :value="selectedId" :disabled="busy" @change="onRunSelected($event.target.value)">
-                                <option v-for="item in history" :key="item.id" :value="item.id">{{ shortTime(item.startedAt) }}</option>
-                            </select>
-                        </label>
-                        <span v-if="selectedId === lastRun.id" class="sync-latest-pill">Terbaru</span>
-                        <span v-if="statusLabels[selectedRunStatus]" class="sync-badge" :data-tone="toneFor(selectedRunStatus)">{{ statusLabels[selectedRunStatus] }}</span>
-                        <span v-if="run.trigger" class="sync-chip">{{ triggerLabels[run.trigger] ?? run.trigger }}</span>
-                    </div>
-                    <dl class="sync-run-timing">
-                        <div><dt>Selesai</dt><dd>{{ stamp(run.finishedAt) }}</dd></div>
-                        <div><dt>Durasi</dt><dd>{{ duration(run.startedAt, run.finishedAt) }}</dd></div>
-                    </dl>
-                </div>
-                <div class="sync-success-wrap" :class="{ 'is-collapsed-mobile': !showSuccessTimes }">
-                    <button
-                        type="button"
-                        class="sync-success-toggle"
-                        :aria-expanded="showSuccessTimes"
-                        @click="showSuccessTimes = !showSuccessTimes"
-                    >
-                        <span>Terakhir sukses per tujuan</span>
-                        <span class="sync-success-caret" aria-hidden="true">{{ showSuccessTimes ? '▴' : '▾' }}</span>
-                    </button>
-                    <div class="sync-success-collapse">
-                        <dl class="sync-success-times" aria-label="Terakhir sukses per tujuan">
-                            <div v-for="(label, key) in jobs" :key="key">
-                                <dt>{{ label }} · terakhir sukses</dt>
-                                <dd>{{ lastSuccess[key] ? stamp(lastSuccess[key]) : 'Belum tercatat di riwayat' }}</dd>
-                            </div>
-                        </dl>
-                    </div>
-                </div>
-            </section>
 
             <section v-if="failures.length" class="sync-failures" aria-labelledby="sync-failures-heading">
                 <span id="sync-failures-heading" class="sync-failures-label">Perlu diperiksa:</span>
@@ -574,38 +1275,101 @@ onBeforeUnmount(() => {
                     <button v-for="item in failures" :key="item.key" type="button" class="ns-btn ns-btn-ghost sync-failure-btn" @click="showFailures(item.key)">
                         {{ jobs[item.key] }} · {{ stageViews[item.key].failedTables ? `${stageViews[item.key].failedTables} tabel` : 'Error tahap' }}
                     </button>
+                    <button
+                        v-if="manual?.enabled && retryableFailedStages.length > 0 && retryableFailedStages.length < 4"
+                        type="button"
+                        class="ns-btn ns-btn-primary sync-failure-retry-btn"
+                        :disabled="!canStart || !!confirmTarget"
+                        @click="confirmRetryFailed($event)"
+                    >
+                        Ulangi Tahap Bermasalah ({{ retryableFailedStages.length }})
+                    </button>
+                    <button type="button" class="ns-btn ns-btn-ghost sync-failure-btn" @click="copySanitizedErrorReport">
+                        {{ copiedErrorReport ? 'Laporan Tersalin!' : 'Salin Laporan Error' }}
+                    </button>
                 </div>
             </section>
 
-            <div class="sync-stages" role="group" aria-label="Tahap sinkron">
-                <button v-for="item in run.stages" :key="item.key" type="button" :aria-pressed="selectedStage === item.key" @click="selectStageTab(item.key)">
-                    <span class="sync-stage-top">
-                        <strong>{{ jobs[item.key] }}</strong>
-                        <span class="sync-badge" :data-tone="toneFor(displayedStatus(item.status, unconfirmedRun))">
-                            {{ statusLabels[displayedStatus(item.status, unconfirmedRun)] ?? 'Tidak tercatat' }}
-                        </span>
-                    </span>
-                    <span class="sync-stage-meta">
-                        <span>{{ stageViews[item.key].tableCount }} tabel</span>
-                        <span v-if="stageViews[item.key].filters.failed" class="sync-stage-issue">{{ stageViews[item.key].filters.failed }} error</span>
-                        <span v-if="stageViews[item.key].filters.mismatch" class="sync-stage-change">{{ stageViews[item.key].filters.mismatch }} selisih</span>
-                    </span>
-                </button>
-            </div>
+            <div class="sync-workbench">
+                <div class="sync-conduit-wrap" aria-hidden="true">
+                    <svg class="sync-conduit-svg" viewBox="0 0 800 20" preserveAspectRatio="none" fill="none">
+                        <line x1="100" y1="10" x2="700" y2="10" class="sync-conduit-track" />
+                        <line
+                            x1="100"
+                            y1="10"
+                            x2="700"
+                            y2="10"
+                            class="sync-conduit-flow"
+                            :class="{ 'is-active': Boolean(runningStage && monitorFresh) }"
+                        />
+                        <circle
+                            v-for="(item, idx) in run.stages"
+                            :key="`node-${item.key}`"
+                            :cx="100 + idx * 200"
+                            cy="10"
+                            :r="selectedStage === item.key ? 5.5 : 4"
+                            class="sync-conduit-node"
+                            :data-tone="toneFor(displayedStatus(item.status, unconfirmedRun))"
+                            :data-selected="selectedStage === item.key"
+                        />
+                    </svg>
+                    <span v-if="runningStage && monitorFresh" class="sync-conduit-pulse" />
+                </div>
 
-            <section v-if="stage" class="sync-detail" aria-labelledby="sync-stage-heading">
-                <header>
-                    <div>
-                        <h2 id="sync-stage-heading">{{ jobs[stage.key] }}</h2>
-                        <p class="sync-stage-times">Mulai: {{ stamp(stage.startedAt) }} · Selesai: {{ stamp(stage.finishedAt) }}</p>
-                    </div>
-                    <div class="sync-stage-actions">
-                        <button v-if="manual?.enabled" type="button" class="ns-btn ns-btn-ghost sync-stage-run-btn" :disabled="!canStart || !!confirmTarget" @click="confirmStart(stage.key, $event)">
-                            Jalankan {{ jobs[stage.key] }}
-                        </button>
-                        <span class="sync-duration-pill">{{ duration(stage.startedAt, stage.finishedAt) }}</span>
-                    </div>
-                </header>
+                <div class="sync-stages" role="group" aria-label="Tahap sinkron">
+                    <button
+                        v-for="item in run.stages"
+                        :key="item.key"
+                        type="button"
+                        :aria-pressed="selectedStage === item.key"
+                        :data-running="displayedStatus(item.status, unconfirmedRun) === 'running' && monitorFresh"
+                        @click="selectStageTab(item.key)"
+                    >
+                        <span class="sync-stage-top">
+                            <strong>{{ jobs[item.key] }}</strong>
+                            <span class="sync-badge" :data-tone="toneFor(displayedStatus(item.status, unconfirmedRun))">
+                                {{ statusLabels[displayedStatus(item.status, unconfirmedRun)] ?? 'Tidak tercatat' }}
+                            </span>
+                        </span>
+                        <span class="sync-stage-meta">
+                            <span>{{ stageViews[item.key].tableCount }} tabel</span>
+                            <span v-if="stageMutations[item.key]?.hasChanges" class="sync-stage-delta">
+                                <template v-if="stageMutations[item.key].inserted">+{{ fmt(stageMutations[item.key].inserted) }}</template>
+                                <template v-if="stageMutations[item.key].updated"> ~{{ fmt(stageMutations[item.key].updated) }}</template>
+                                <template v-if="stageMutations[item.key].deleted"> −{{ fmt(stageMutations[item.key].deleted) }}</template>
+                            </span>
+                            <span v-if="stageViews[item.key].filters.failed" class="sync-stage-issue">{{ stageViews[item.key].filters.failed }} error</span>
+                            <span v-if="stageViews[item.key].filters.mismatch" class="sync-stage-change">{{ stageViews[item.key].filters.mismatch }} selisih</span>
+                        </span>
+                        <span class="sync-stage-health">
+                            <span
+                                v-if="syncStats?.totalRuns > 0 && (syncStats.stages?.[item.key]?.dataSuccessRate ?? syncStats.stages?.[item.key]?.successRate) != null"
+                                class="sync-health-pct"
+                                :data-tone="(syncStats.stages[item.key].dataSuccessRate ?? syncStats.stages[item.key].successRate) >= 90 ? 'success' : (syncStats.stages[item.key].dataSuccessRate ?? syncStats.stages[item.key].successRate) >= 70 ? 'warn' : 'danger'"
+                            >
+                                14h: {{ syncStats.stages[item.key].dataSuccessRate ?? syncStats.stages[item.key].successRate }}%<small v-if="syncStats.stages?.[item.key]?.avgDurationSec != null"> · {{ formatAvgDuration(syncStats.stages[item.key].avgDurationSec) }}</small>
+                            </span>
+                            <span class="sync-stage-last-ok">
+                                Sukses: {{ (lastSuccess[item.key] || syncStats?.lastDataSuccess?.[item.key]) ? shortTime(lastSuccess[item.key] || syncStats.lastDataSuccess[item.key]) : 'Belum tercatat' }}
+                            </span>
+                        </span>
+                    </button>
+                </div>
+
+                <Transition :name="stageSlideDir === 'back' ? 'sync-detail-wipe-back' : 'sync-detail-wipe'" mode="out-in">
+                <section v-if="stage" :key="stage.key" class="sync-detail" aria-labelledby="sync-stage-heading">
+                    <header>
+                        <div>
+                            <h2 id="sync-stage-heading" class="sync-sr-only">{{ jobs[stage.key] }}</h2>
+                            <p class="sync-stage-times"><strong>{{ jobs[stage.key] }}</strong> · Mulai: {{ stamp(stage.startedAt) }} · Selesai: {{ stamp(stage.finishedAt) }}</p>
+                        </div>
+                        <div class="sync-stage-actions">
+                            <button v-if="manual?.enabled" type="button" class="ns-btn ns-btn-ghost sync-stage-run-btn" :disabled="!canStart || !!confirmTarget" @click="confirmStart(stage.key, $event)">
+                                Jalankan {{ jobs[stage.key] }}
+                            </button>
+                            <span class="sync-duration-pill">{{ duration(stage.startedAt, stage.finishedAt) }}</span>
+                        </div>
+                    </header>
 
                 <ul v-if="stage.steps.length" class="sync-steps" aria-label="Durasi langkah sinkron">
                     <li v-for="step in stage.steps" :key="step.part">
@@ -615,9 +1379,36 @@ onBeforeUnmount(() => {
                     </li>
                 </ul>
 
+                <div v-if="stage.diff && (stage.diff.newFailures.length || stage.diff.resolvedFailures.length)" class="sync-diff-bar">
+                    <span v-if="stage.diff.newFailures.length" class="sync-badge" data-tone="danger">
+                        +{{ stage.diff.newFailures.length }} error baru: {{ stage.diff.newFailures.slice(0, 4).join(', ') }}
+                    </span>
+                    <span v-if="stage.diff.resolvedFailures.length" class="sync-badge" data-tone="success">
+                        ✓ {{ stage.diff.resolvedFailures.length }} teratasi dibanding run sebelumnya
+                    </span>
+                </div>
+
+                <div v-if="selectedDiagnostics.length" class="sync-diag-cards" aria-label="Kelompok penyebab kendala">
+                    <button
+                        v-for="diag in selectedDiagnostics"
+                        :key="diag.key"
+                        type="button"
+                        class="sync-diag-card"
+                        :data-tone="diag.tone"
+                        :aria-pressed="diagnosticFilterKey === diag.key"
+                        @click="toggleDiagnosticFilter(diag.key)"
+                    >
+                        <div class="sync-diag-top">
+                            <strong>{{ diag.title }}</strong>
+                            <span class="sync-badge" :data-tone="diag.tone">{{ diag.count }}</span>
+                        </div>
+                        <small>{{ diag.advice }}</small>
+                    </button>
+                </div>
+
                 <div class="sync-console-heading">
                     <h3 :id="`sync-console-${stage.key}`">Log Tabel Sinkron</h3>
-                    <button v-if="!follow && visibleConsoleRows.length" type="button" class="ns-btn ns-btn-ghost sync-jump" @click="followOutput">
+                    <button v-if="(!follow && consoleCanScroll && visibleConsoleRows.length) || newRows > 0" type="button" class="ns-btn ns-btn-sm ns-btn-ghost sync-jump" @click="followOutput">
                         {{ newRows ? `${fmt(newRows)} baris baru · Lihat` : 'Ke baris terakhir' }}
                     </button>
                 </div>
@@ -634,8 +1425,17 @@ onBeforeUnmount(() => {
                             @click="search = ''"
                         >×</button>
                     </div>
-                    <div class="sync-filter-group" role="group" aria-label="Filter baris console">
-                        <button v-for="(label, key) in filters" :key="key" type="button" class="sync-filter-btn" :class="{ 'has-issues': key === 'failed' && stageView.filters.failed }" :aria-pressed="filterMode === key" @click="filterMode = key">
+                    <div ref="filterSwitchRef" class="sync-filter-group" role="group" aria-label="Filter baris console">
+                        <span
+                            class="sync-filter-glider"
+                            :style="{
+                                transform: `translateX(${filterSwitchSlider.left}px)`,
+                                width: `${filterSwitchSlider.width}px`,
+                                opacity: filterSwitchSlider.visible && !diagnosticFilterKey ? 1 : 0
+                            }"
+                            aria-hidden="true"
+                        />
+                        <button v-for="(label, key) in filters" :key="key" type="button" class="sync-filter-btn" :class="{ 'has-issues': key === 'failed' && stageView.filters.failed }" :aria-pressed="filterMode === key && !diagnosticFilterKey" @click="filterMode = key; diagnosticFilterKey = ''">
                             {{ label }} ({{ stageView.filters[key] }})
                         </button>
                     </div>
@@ -648,6 +1448,7 @@ onBeforeUnmount(() => {
                             <span class="sync-row-badge" :data-tone="entry.tone">{{ entry.badge }}</span>
                             <div class="sync-row-name">
                                 <strong>{{ entry.table }}</strong>
+                                <span v-if="entry.failed && selectedNewFailureSet.has(entry.table)" class="sync-badge sync-badge-mini" data-tone="danger">BARU</span>
                                 <span v-if="entry.part && entry.part !== 'job'" class="sync-chip">{{ parts[entry.part] }}</span>
                             </div>
                             <div v-if="entry.kind === 'error'" class="sync-row-msg">
@@ -685,11 +1486,16 @@ onBeforeUnmount(() => {
                             </div>
                         </div>
                     </template>
-                    <p v-else class="sync-console-empty">
-                        <template v-if="search.trim()">Tidak ada tabel yang cocok dengan pencarian dan filter ini.</template>
-                        <template v-else-if="filterMode !== 'all'">Tidak ada baris dengan status {{ filters[filterMode].toLowerCase() }} pada tahap ini.</template>
-                        <template v-else>{{ runningStage?.key === stage.key ? 'Menunggu baris tabel pertama dari log…' : 'Belum ada baris tabel yang tercatat.' }}</template>
-                    </p>
+                    <div v-else class="sync-console-empty">
+                        <p>
+                            <template v-if="search.trim()">Tidak ada tabel yang cocok dengan pencarian dan filter ini.</template>
+                            <template v-else-if="filterMode !== 'all'">Tidak ada baris dengan status {{ filters[filterMode].toLowerCase() }} pada tahap ini.</template>
+                            <template v-else>{{ runningStage?.key === stage.key ? 'Menunggu baris tabel pertama dari log…' : 'Belum ada baris tabel yang tercatat.' }}</template>
+                        </p>
+                        <button v-if="search.trim() || filterMode !== 'all' || diagnosticFilterKey" type="button" class="ns-btn ns-btn-sm ns-btn-ghost" @click="search = ''; filterMode = 'all'; diagnosticFilterKey = ''">
+                            Reset filter log
+                        </button>
+                    </div>
                 </div>
 
                 <details v-if="stage.tables.length" :key="stageId" class="sync-report-details">
@@ -732,6 +1538,8 @@ onBeforeUnmount(() => {
                     </div>
                 </details>
             </section>
+            </Transition>
+            </div>
         </template>
     </section>
 </template>
@@ -750,8 +1558,18 @@ onBeforeUnmount(() => {
 }
 
 .sync-heading, .sync-detail > header { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
-.sync-heading { position: relative; overflow: hidden; padding: 6px 0 14px 14px; border-left: 4px solid var(--p3-cyan, var(--accent)); border-bottom: 1px solid var(--border); }
-.sync-heading::after { content: ''; position: absolute; top: -14px; right: 200px; width: 120px; height: 150%; background: linear-gradient(160deg, color-mix(in srgb, var(--p3-cyan, var(--accent)) 8%, transparent), transparent 72%); clip-path: polygon(36% 0, 100% 0, 64% 100%, 0% 100%); pointer-events: none; }
+.sync-heading { position: relative; overflow: hidden; padding: 6px 0 14px 14px; border-bottom: 1px solid var(--border); }
+.sync-heading::before { content: ''; position: absolute; left: 0; top: 8px; bottom: 16px; width: 4px; border-radius: 2px; background: var(--p3-cyan, var(--accent)); transform-origin: top center; animation: ns-p3-card-in 260ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both; }
+.sync-heading::after { content: ''; position: absolute; top: -14px; right: 200px; width: 120px; height: 150%; background: linear-gradient(160deg, color-mix(in srgb, var(--p3-cyan, var(--accent)) 8%, transparent), transparent 72%); clip-path: polygon(36% 0, 100% 0, 64% 100%, 0% 100%); pointer-events: none; animation: sync-caustic-drift 12s ease-in-out infinite alternate; }
+@keyframes sync-caustic-drift {
+    from { transform: translate3d(-6px, 0, 0); }
+    to { transform: translate3d(8px, 4px, 0); }
+}
+.sync-heading-copy, .sync-actions { position: relative; z-index: 1; }
+.sync-heading-art { position: absolute; right: 210px; top: 0; bottom: 0; width: 290px; pointer-events: none; z-index: 0; display: flex; align-items: center; justify-content: flex-end; overflow: hidden; }
+.sync-hero-art { height: 140%; width: auto; max-width: 240px; object-fit: cover; opacity: 0.13; -webkit-mask-image: linear-gradient(95deg, transparent 0%, rgba(0, 0, 0, 0.85) 38%, rgba(0, 0, 0, 0.85) 70%, transparent 100%); mask-image: linear-gradient(95deg, transparent 0%, rgba(0, 0, 0, 0.85) 38%, rgba(0, 0, 0, 0.85) 70%, transparent 100%); }
+.sync-relay-svg { position: absolute; inset: 0; width: 100%; height: 100%; color: var(--p3-cyan, var(--accent)); opacity: 0.45; }
+.sync-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 .sync-heading h1 { font-family: var(--font-display); margin: 0; font-size: var(--text-page-title, 1.85rem); font-weight: 700; line-height: 1.15; letter-spacing: var(--tracking-page-title, -0.025em); }
 .sync-heading p, .sync-stage-times, .sync-detail .sync-hint { margin: 5px 0 0; color: var(--text-2); font-size: .875rem; }
 .sync-subline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
@@ -760,6 +1578,7 @@ onBeforeUnmount(() => {
 .sync-live-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .sync-live-pill[data-state='live'] .sync-live-dot { background: var(--success); box-shadow: 0 0 6px var(--success); }
 .sync-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.ns-btn-icon { width: 36px; min-width: 36px; padding: 0; }
 .sync-actions .ns-btn-primary { color: #fff; }
 .sync-confirm h2 { margin: 0; font-size: 1.125rem; }
 .sync-confirm p { margin: 4px 0 12px; max-width: 62ch; }
@@ -772,38 +1591,134 @@ onBeforeUnmount(() => {
 .sync-stage-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .sync-stage-run-btn { font-size: .8rem; padding: 5px 10px; }
 
-.sync-last-bar { display: flex; flex-direction: column; gap: 12px; margin-top: 16px; padding: 14px 18px; border: 1px solid var(--border); border-radius: var(--radius-lg, 12px); background: var(--surface); box-shadow: var(--card-shadow, none); animation: ns-p3-card-in 200ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both; }
-.sync-last-top { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px 24px; width: 100%; }
-.sync-last-main { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
-.sync-last-label { display: grid; gap: 2px; }
-.sync-run-picker { display: flex; flex-wrap: wrap; align-items: end; gap: 10px 18px; }
+.sync-overview-card { display: flex; flex-direction: column; gap: 12px; margin-top: 16px; padding: 14px 18px; border: 1px solid var(--border); border-radius: var(--radius-lg, 12px); background: var(--surface); box-shadow: var(--card-shadow, none); animation: ns-p3-card-in 200ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both; }
+.sync-last-top { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px 20px; width: 100%; }
+.sync-last-main { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.sync-overview-right { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
+.sync-overview-toggles { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.sync-overview-toggles .is-open { border-color: var(--p3-cyan, var(--accent)); background: var(--p3-cobalt-soft, var(--accent-soft)); color: var(--p3-text-accent, var(--accent)); }
 .sync-run-select-wrap { display: inline-flex; align-items: center; gap: 8px; }
 .sync-latest-pill { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; font-size: .72rem; font-weight: 700; background: var(--p3-cobalt-soft, var(--accent-soft)); color: var(--p3-text-accent, var(--accent)); border: 1px solid color-mix(in srgb, var(--p3-cyan, var(--accent)) 35%, transparent); }
-.sync-run-select-wrap select { font: inherit; font-size: .85rem; background: var(--control-bg, var(--surface)); color: var(--text); border: 1px solid var(--control-border, var(--border)); box-shadow: var(--control-shadow, none); border-radius: var(--radius-md, 8px); padding: 6px 10px; min-height: 0; height: 34px; max-width: 100%; }
+.sync-run-select-wrap select { font: inherit; font-size: .85rem; background: var(--control-bg, var(--surface)); color: var(--text); border: 1px solid var(--control-border, var(--border)); box-shadow: var(--control-shadow, none); border-radius: var(--radius-md, 8px); padding: 0 10px; min-height: 0; height: 36px; max-width: 100%; }
 .sync-run-timing { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 0; }
 .sync-run-timing > div { display: grid; gap: 2px; }
-.sync-run-timing dt { font-size: .76rem; color: var(--text-2); }
+.sync-run-timing dt { font-size: .74rem; color: var(--text-2); }
 .sync-run-timing dd { margin: 0; font-family: var(--font-mono); font-size: .82rem; font-variant-numeric: tabular-nums; color: var(--text); }
-.sync-success-wrap { width: 100%; border-top: 1px solid var(--border); padding-top: 10px; }
+.sync-success-wrap { width: 100%; border-top: 1px solid var(--border-soft, var(--border)); padding-top: 10px; }
 .sync-success-toggle { display: none; }
 .sync-success-collapse { display: block; }
-.sync-success-times { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); width: 100%; margin: 0; gap: 10px 16px; }
-.sync-success-times dt { font-size: .8125rem; color: var(--text-2); }
-.sync-success-times dd { margin: 2px 0 0; font-size: .875rem; font-variant-numeric: tabular-nums; }
-.sync-failures { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 14px; margin-top: 14px; padding: 8px 12px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--border)); border-left: 3px solid var(--danger); background: var(--sync-err-bg); }
+.sync-health-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); width: 100%; gap: 10px 16px; }
+.sync-health-cell { display: grid; gap: 3px; min-width: 0; }
+.sync-health-cell + .sync-health-cell { border-inline-start: 1px solid var(--border-soft, var(--border)); padding-inline-start: 14px; }
+.sync-health-top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.sync-health-name { font-size: .8rem; font-weight: 700; color: var(--text); }
+.sync-health-pct { font-family: var(--font-mono); font-size: .82rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.sync-health-pct small { font-family: var(--font-sans); font-weight: 500; color: var(--text-3); }
+.sync-health-pct[data-tone='success'] { color: var(--sync-ok-fg); }
+.sync-health-pct[data-tone='warn'] { color: var(--sync-warn-fg); }
+.sync-health-pct[data-tone='danger'] { color: var(--sync-err-fg); }
+.sync-health-time { font-family: var(--font-mono); font-size: .76rem; color: var(--text-2); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.sync-drawer-accordion { display: grid; grid-template-rows: 0fr; opacity: 0; pointer-events: none; transition: grid-template-rows 190ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)), opacity 160ms ease; }
+.sync-drawer-accordion.is-open { grid-template-rows: 1fr; opacity: 1; pointer-events: auto; }
+.sync-drawer-accordion-inner { overflow: hidden; min-height: 0; }
+.sync-drawer-section { border-top: 1px solid var(--border-soft, var(--border)); padding-top: 12px; display: grid; gap: 10px; }
+.sync-empty-block { padding: 32px 16px; text-align: center; color: var(--text-2); font-size: .9rem; }
+.sync-empty-block p { margin: 0; }
+.sync-failures { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 14px; margin-top: 14px; padding: 8px 12px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--danger) 42%, var(--border)); background: var(--sync-err-bg); }
 .sync-failures-label { font-size: .84rem; font-weight: 700; color: var(--sync-err-fg); }
 .sync-failure-btn { min-height: 0; height: 30px; padding: 0 10px; font-size: .8rem; color: var(--sync-err-fg); border-color: color-mix(in srgb, var(--danger) 35%, var(--border)); }
 .sync-meta-label { font-size: .8125rem; color: var(--text-2); }
 .sync-last-time { font-variant-numeric: tabular-nums; font-size: .95rem; }
 
-.sync-stages { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 14px 0 16px; }
-.sync-stages button { position: relative; text-align: left; font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg, 12px); padding: 13px 15px; cursor: pointer; box-shadow: var(--card-shadow, none); display: grid; gap: 6px; animation: ns-p3-card-in 210ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both; transition: border-color 160ms var(--p3-ease, ease), background 160ms var(--p3-ease, ease), box-shadow 160ms var(--p3-ease, ease); }
+.sync-workbench {
+    margin: 14px 0 16px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg, 12px);
+    background: var(--surface);
+    box-shadow: var(--card-shadow, none);
+    overflow: hidden;
+}
+.sync-conduit-wrap {
+    position: relative;
+    height: 18px;
+    padding: 4px 0 0;
+    background: var(--surface-2);
+    border-bottom: 1px solid var(--border-soft, var(--border));
+}
+.sync-conduit-svg { width: 100%; height: 14px; display: block; }
+.sync-conduit-track { stroke: color-mix(in srgb, var(--border) 95%, transparent); stroke-width: 1.5; }
+.sync-conduit-flow { stroke: var(--p3-cyan, var(--accent)); stroke-width: 2; stroke-dasharray: 10 8; opacity: 0.45; }
+.sync-conduit-flow.is-active { opacity: 0.92; animation: sync-conduit-dash 1.2s linear infinite; }
+@keyframes sync-conduit-dash {
+    from { stroke-dashoffset: 36; }
+    to { stroke-dashoffset: 0; }
+}
+.sync-conduit-node { fill: var(--surface); stroke: var(--border); stroke-width: 2; transition: fill 180ms ease, stroke 180ms ease; }
+.sync-conduit-node[data-tone='success'] { stroke: var(--sync-ok-fg); }
+.sync-conduit-node[data-tone='warn'] { stroke: var(--sync-warn-fg); }
+.sync-conduit-node[data-tone='danger'] { stroke: var(--sync-err-fg); }
+.sync-conduit-node[data-tone='accent'] { stroke: var(--p3-cyan, var(--accent)); }
+.sync-conduit-node[data-selected='true'] { fill: var(--p3-cyan, var(--accent)); stroke: var(--p3-cyan, var(--accent)); }
+.sync-conduit-pulse {
+    position: absolute;
+    top: 8px;
+    left: 12.5%;
+    width: 12px;
+    height: 3px;
+    border-radius: 999px;
+    background: var(--p3-cyan, var(--accent));
+    box-shadow: 0 0 8px var(--p3-cyan, var(--accent));
+    animation: sync-packet-glide 2.2s linear infinite;
+}
+@keyframes sync-packet-glide {
+    0% { transform: translateX(0); opacity: 0.25; }
+    15% { opacity: 1; }
+    85% { opacity: 1; }
+    100% { transform: translateX(520px); opacity: 0.25; }
+}
+
+.sync-stages { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); background: var(--surface-2); border-bottom: 1px solid var(--border); }
+.sync-stages button { position: relative; overflow: hidden; text-align: left; font: inherit; color: var(--text); background: transparent; border: 0; padding: 12px 15px; cursor: pointer; display: grid; gap: 5px; animation: ns-p3-card-in 210ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both; transition: background 160ms var(--p3-ease, ease), box-shadow 160ms var(--p3-ease, ease); }
+.sync-stages button + button { border-inline-start: 1px solid var(--border-soft, var(--border)); }
 .sync-stages button:nth-child(2) { animation-delay: 25ms; }
 .sync-stages button:nth-child(3) { animation-delay: 50ms; }
 .sync-stages button:nth-child(4) { animation-delay: 75ms; }
-.sync-stages button:hover, .sync-stages button[aria-pressed='true'] { background: var(--p3-cobalt-soft, var(--accent-soft)); border-color: var(--p3-cyan, var(--accent)); box-shadow: inset 3px 0 0 var(--p3-cyan, var(--accent)), var(--card-shadow, none); }
+.sync-stages button:hover { background: color-mix(in srgb, var(--p3-cobalt-soft, var(--accent-soft)) 65%, transparent); }
+.sync-stages button[aria-pressed='true'] { background: var(--surface); box-shadow: inset 0 -3px 0 var(--p3-cyan, var(--accent)); }
+.sync-stages button[data-running='true'] { border-color: color-mix(in srgb, var(--p3-cyan, var(--accent)) 60%, var(--border)); }
+.sync-stages button[data-running='true']::after {
+    content: '';
+    position: absolute;
+    inset: 0 auto 0 -45%;
+    width: 44%;
+    background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--p3-cyan, #38bdf8) 22%, transparent), transparent);
+    clip-path: polygon(30% 0, 62% 0, 38% 100%, 6% 100%);
+    animation: sync-stage-scan 2.1s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+    pointer-events: none;
+}
+@keyframes sync-stage-scan {
+    from { transform: translateX(-110%); }
+    to { transform: translateX(360%); }
+}
+.sync-detail-wipe-enter-active,
+.sync-detail-wipe-back-enter-active {
+    transition: opacity 180ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)), transform 180ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)), clip-path 180ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1));
+}
+.sync-detail-wipe-leave-active,
+.sync-detail-wipe-back-leave-active {
+    transition: opacity 90ms ease-in, transform 90ms ease-in;
+}
+.sync-detail-wipe-enter-from { opacity: 0; transform: translateX(10px); clip-path: polygon(2.5% 0, 100% 0, 100% 100%, 0 100%); }
+.sync-detail-wipe-back-enter-from { opacity: 0; transform: translateX(-10px); clip-path: polygon(0 0, 97.5% 0, 100% 100%, 0 100%); }
+.sync-detail-wipe-enter-to,
+.sync-detail-wipe-back-enter-to { opacity: 1; transform: translateX(0); clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%); }
+.sync-detail-wipe-leave-to { opacity: 0; transform: translateX(-6px); }
+.sync-detail-wipe-back-leave-to { opacity: 0; transform: translateX(6px); }
 .sync-stage-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .sync-stage-meta { display: flex; flex-wrap: wrap; gap: 6px 10px; font-size: .84rem; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.sync-stage-health { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 10px; margin-top: 2px; padding-top: 6px; border-top: 1px solid var(--border-soft, var(--border)); font-size: .74rem; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.sync-stage-health .sync-health-pct { font-size: .75rem; }
+.sync-stage-last-ok { font-family: var(--font-mono); font-size: .72rem; color: var(--text-2); overflow-wrap: anywhere; }
 .sync-stage-issue { color: var(--sync-err-fg); font-weight: 600; }
 .sync-stage-change { color: var(--sync-warn-fg); font-weight: 600; }
 
@@ -816,7 +1731,7 @@ onBeforeUnmount(() => {
 :is(.sync-badge, .sync-step-chip, .sync-row-badge)[data-tone='muted'] { background: var(--surface-2); color: var(--text-2); }
 
 .sync-monitor :is(button, select, input, [tabindex]):focus-visible { outline: 2px solid var(--p3-cyan, var(--accent)); outline-offset: 2px; }
-.sync-detail { padding: 18px; background: var(--surface); border: 1px solid var(--border); border-top: 2px solid color-mix(in srgb, var(--p3-cyan, var(--accent)) 45%, var(--border)); border-radius: 12px; box-shadow: var(--card-shadow, none); min-width: 0; }
+.sync-detail { padding: 16px 18px 18px; background: var(--surface); min-width: 0; }
 .sync-detail h2 { font-family: var(--font-display); font-size: 1.4rem; margin: 0; }
 .sync-duration-pill { font-size: .85rem; font-variant-numeric: tabular-nums; color: var(--text-2); }
 .sync-steps { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); gap: 8px 14px; margin: 12px 0 0; }
@@ -825,19 +1740,23 @@ onBeforeUnmount(() => {
 .sync-console-heading { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 18px; }
 .sync-console-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 8px; }
 .sync-search { position: relative; display: flex; align-items: center; min-width: 220px; flex: 0 1 260px; }
-.sync-search input { width: 100%; min-width: 0; max-width: 100%; min-height: 0; height: 34px; border: 1px solid var(--control-border, var(--border)); border-radius: 8px; padding: 0 28px 0 10px; background: var(--control-bg, var(--bg-2)); box-shadow: var(--control-shadow, none); color: var(--text); font: inherit; font-size: .86rem; }
+.sync-search input { width: 100%; min-width: 0; max-width: 100%; min-height: 0; height: 36px; border: 1px solid var(--control-border, var(--border)); border-radius: 8px; padding: 0 28px 0 10px; background: var(--control-bg, var(--bg-2)); box-shadow: var(--control-shadow, none); color: var(--text); font: inherit; font-size: .86rem; transition: border-color 150ms ease, box-shadow 150ms ease; }
+.sync-search input:focus { border-color: var(--p3-cyan, var(--accent)); box-shadow: 0 0 0 3px var(--accent-soft); outline: none; }
 .sync-search-clear { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); width: 22px; height: 22px; min-height: 0; display: grid; place-items: center; padding: 0; border: 0; border-radius: 5px; background: transparent; color: var(--text-3); font-size: 1rem; line-height: 1; cursor: pointer; transition: color 140ms ease, background-color 140ms ease; }
 .sync-search-clear:hover { color: var(--text); background: var(--surface-2); }
 .sync-jump { max-width: 100%; }
 .sync-console-heading h3 { margin: 0; font-size: .95rem; }
-.sync-filter-group { display: flex; flex-wrap: wrap; gap: 6px; }
-.sync-filter-btn { font: inherit; font-size: .8rem; font-weight: 550; color: var(--text-2); background: var(--control-bg, var(--bg-2)); border: 1px solid var(--control-border, var(--border)); box-shadow: var(--control-shadow, none); border-radius: 8px; padding: 4px 10px; cursor: pointer; font-variant-numeric: tabular-nums; }
-.sync-filter-btn[aria-pressed='true'] { background: var(--accent-soft); border-color: var(--accent); color: var(--text); }
-.sync-filter-btn.has-issues:not([aria-pressed='true']) { border-color: var(--sync-err-fg); color: var(--sync-err-fg); }
+.sync-filter-group { position: relative; display: flex; flex-wrap: nowrap; overflow-x: auto; gap: 2px; padding: 3px; min-height: 36px; align-items: center; background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; }
+.sync-filter-glider { position: absolute; top: 3px; bottom: 3px; left: 0; border-radius: 6px; background: var(--bg-2, var(--surface)); border: 1px solid var(--border); box-shadow: 0 1px 2px rgba(12, 27, 51, 0.08); pointer-events: none; z-index: 0; transition: transform 180ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)), width 180ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)), opacity 140ms ease; }
+.sync-filter-btn { position: relative; z-index: 1; font: inherit; font-size: .8rem; font-weight: 550; color: var(--text-2); background: transparent; border: 1px solid transparent; border-radius: 6px; padding: 4px 10px; min-height: 0; height: 28px; white-space: nowrap; cursor: pointer; font-variant-numeric: tabular-nums; transition: color 140ms ease; }
+.sync-filter-btn[aria-pressed='true'] { color: var(--text); font-weight: 700; }
+.sync-filter-btn.has-issues:not([aria-pressed='true']) { color: var(--sync-err-fg); }
 
 .sync-console {
     box-sizing: border-box;
-    height: clamp(13rem, 42vh, 24rem);
+    height: auto;
+    min-height: 4rem;
+    max-height: clamp(14rem, 44vh, 25rem);
     overflow: auto;
     overscroll-behavior: contain;
     margin-top: 10px;
@@ -846,7 +1765,8 @@ onBeforeUnmount(() => {
     border-radius: 12px;
     font-variant-numeric: tabular-nums;
 }
-.sync-console-empty { margin: 0; padding: 16px; font-size: .875rem; color: var(--text-2); }
+.sync-console-empty { display: grid; justify-items: center; gap: 10px; margin: 0; padding: 28px 16px; text-align: center; font-size: .875rem; color: var(--text-2); }
+.sync-console-empty p { margin: 0; }
 
 .sync-skeleton-wrap {
     display: grid;
@@ -869,6 +1789,7 @@ onBeforeUnmount(() => {
 }
 
 .sync-row {
+    position: relative;
     display: grid;
     grid-template-columns: 7.5rem minmax(12rem, 1.15fr) minmax(18rem, 1.5fr);
     align-items: center;
@@ -877,15 +1798,36 @@ onBeforeUnmount(() => {
     border-bottom: 1px solid var(--border-soft, var(--border));
     font-size: .88rem;
     line-height: 1.48;
-    animation: ns-p3-row-in 180ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both;
+    animation: sync-row-stream-in 360ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both;
     animation-delay: calc(var(--row-idx, 0) * 16ms);
-    transition: background-color 140ms ease, box-shadow 140ms ease;
+    transition: background-color 140ms ease;
 }
-.sync-row:hover { background: var(--row-hover, var(--p3-cobalt-soft)); box-shadow: inset 4px 0 0 var(--p3-cyan, var(--accent)); }
+.sync-row::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: 3px;
+    bottom: 3px;
+    width: 3px;
+    border-radius: 0 2px 2px 0;
+    background: var(--p3-cyan, var(--accent));
+    transform: scaleY(0.22);
+    opacity: 0;
+    transform-origin: center;
+    transition: transform 140ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)), opacity 120ms ease;
+    pointer-events: none;
+}
+@keyframes sync-row-stream-in {
+    0% { opacity: 0; transform: translateX(8px); background-color: color-mix(in srgb, var(--p3-cyan, #38bdf8) 14%, transparent); }
+    45% { opacity: 1; transform: translateX(0); background-color: color-mix(in srgb, var(--p3-cyan, #38bdf8) 10%, transparent); }
+    100% { opacity: 1; transform: translateX(0); background-color: transparent; }
+}
+.sync-row:hover { background-color: var(--row-hover, var(--p3-cobalt-soft)); background-image: linear-gradient(90deg, color-mix(in srgb, var(--p3-cyan, #38bdf8) 10%, transparent) 0%, transparent 60%); }
+.sync-row:hover::before { transform: scaleY(1); opacity: 1; }
 .sync-row:last-child { border-bottom: 0; }
-.sync-row[data-tone='danger'] { background: var(--sync-err-bg); color: var(--text); box-shadow: inset 3px 0 0 var(--danger); }
-.sync-row[data-tone='warn'] { background: var(--sync-warn-bg); color: var(--text); box-shadow: inset 3px 0 0 var(--warn); }
-.sync-row[data-tone='accent'] { background: var(--sync-info-bg); color: var(--text); box-shadow: inset 3px 0 0 var(--p3-cyan, var(--accent)); }
+.sync-row[data-tone='danger'] { background: var(--sync-err-bg); color: var(--text); }
+.sync-row[data-tone='warn'] { background: var(--sync-warn-bg); color: var(--text); }
+.sync-row[data-tone='accent'] { background: var(--sync-info-bg); color: var(--text); }
 .sync-row-badge {
     display: inline-flex; justify-content: center; align-items: center;
     padding: 2px 8px; border-radius: 5px;
@@ -896,7 +1838,7 @@ onBeforeUnmount(() => {
 .sync-row-msg { color: var(--sync-err-fg); font-weight: 600; }
 .sync-row-metrics { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px 16px; }
 .sync-metric { color: var(--text-2); white-space: nowrap; }
-.sync-metric b { color: var(--text); font-weight: 600; }
+.sync-metric b { color: var(--text); font-family: var(--font-mono); font-weight: 600; font-variant-numeric: tabular-nums; }
 .sync-metric[data-alert='true'] b { color: var(--sync-err-fg); }
 .sync-deltas { display: inline-flex; gap: 10px; font-family: var(--font-mono); font-weight: 600; color: var(--text-3); }
 .sync-deltas [data-active='true'][data-delta='add'] { color: var(--sync-ok-fg); }
@@ -909,6 +1851,9 @@ onBeforeUnmount(() => {
 .sync-table { max-height: 20rem; overflow: auto; margin-top: 14px; border-radius: 12px; border: 1px solid var(--border-soft, var(--border)); }
 .sync-table table { width: 100%; border-collapse: collapse; text-align: left; font-size: .9rem; font-variant-numeric: tabular-nums; }
 .sync-table :is(th, td) { border-bottom: 1px solid var(--border-soft, var(--border)); padding: 9px 12px; text-align: right; white-space: nowrap; }
+.sync-table tbody td { font-family: var(--font-mono); font-variant-numeric: tabular-nums; transition: background-color 140ms ease; }
+.sync-table tbody tr:hover { background-color: var(--row-hover, var(--p3-cobalt-soft)); background-image: linear-gradient(90deg, color-mix(in srgb, var(--p3-cyan, #38bdf8) 10%, transparent) 0%, transparent 60%); box-shadow: inset 3px 0 0 var(--p3-cyan, var(--accent)); }
+.sync-table .sync-text { font-family: var(--font-sans); }
 .sync-table thead { position: sticky; top: 0; background: var(--surface-2); }
 .sync-table thead th { font-size: .74rem; letter-spacing: .05em; text-transform: uppercase; font-weight: 700; color: var(--text-2); border-bottom: 1.5px solid var(--border); }
 .sync-table th:first-child, .sync-table .sync-text { text-align: left; }
@@ -919,6 +1864,60 @@ onBeforeUnmount(() => {
 .sync-table span.sync-table-err { color: var(--sync-err-fg); }
 .sync-table-muted { color: var(--text-2); }
 
+.sync-mis-live { margin: 14px 0; padding: 14px 16px; border: 1px solid var(--border); border-radius: var(--radius-lg, 12px); background: var(--surface); display: grid; gap: 10px; }
+.sync-mis-live-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+.sync-mis-live-title { margin: 0; font-size: 1rem; font-family: var(--font-display); }
+.sync-mis-kpi-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.sync-mis-diff-list { display: flex; flex-wrap: wrap; gap: 8px; }
+.sync-mis-diff-chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-2); font-size: .8rem; font-variant-numeric: tabular-nums; cursor: pointer; }
+.sync-mis-diff-chip[data-state='excess'] { border-color: color-mix(in srgb, var(--danger) 40%, var(--border)); background: var(--sync-err-bg); }
+.sync-mis-diff-chip[data-state='behind'] { border-color: color-mix(in srgb, var(--warn) 40%, var(--border)); background: var(--sync-warn-bg); cursor: default; }
+.sync-reset-box { display: grid; gap: 10px; margin-bottom: 10px; }
+.sync-reset-fields { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: end; }
+.sync-field { display: grid; gap: 4px; font-size: .82rem; font-weight: 600; min-width: 180px; }
+.sync-field input { height: 34px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--control-border, var(--border)); background: var(--control-bg, var(--bg-2)); color: var(--text); font: inherit; }
+.sync-check-force { display: inline-flex; align-items: center; gap: 6px; font-size: .82rem; color: var(--sync-warn-fg); font-weight: 600; }
+.sync-runner-chip { font-size: .76rem; }
+.sync-cancel-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; width: 100%; padding-top: 8px; border-top: 1px solid color-mix(in srgb, var(--accent) 25%, transparent); }
+.sync-cancel-bar input { height: 32px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--control-border, var(--border)); background: var(--control-bg, var(--surface)); color: var(--text); font: inherit; font-size: .84rem; }
+.sync-trend-strip { width: 100%; border-top: 1px solid var(--border); padding-top: 10px; display: grid; gap: 6px; }
+.sync-trend-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+.sync-trend-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px 14px; }
+.sync-trend-item { display: flex; align-items: baseline; gap: 8px; font-size: .82rem; font-variant-numeric: tabular-nums; }
+.sync-trend-item strong[data-tone='success'] { color: var(--sync-ok-fg); }
+.sync-trend-item strong[data-tone='warn'] { color: var(--sync-warn-fg); }
+.sync-trend-item strong[data-tone='danger'] { color: var(--sync-err-fg); }
+.sync-trend-item small { color: var(--text-3); }
+.sync-ping-strip { display: grid; gap: 8px; }
+.sync-ping-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+.sync-ping-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: 8px; }
+.sync-ping-item { display: grid; gap: 3px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-2); }
+.sync-ping-item small { color: var(--text-2); font-size: .78rem; }
+.sync-confirm-body { display: grid; gap: 10px; margin-bottom: 10px; }
+.sync-substep-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.sync-live-progress { width: 100%; height: 6px; margin-top: 8px; border-radius: 999px; background: color-mix(in srgb, var(--accent) 18%, var(--surface)); overflow: hidden; }
+.sync-live-progress-fill { height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--p3-cobalt, var(--accent)), var(--p3-cyan, #38bdf8)); transition: width 260ms ease; }
+.sync-pkg-panel { margin: 12px 0; padding: 10px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
+.sync-pkg-panel summary { cursor: pointer; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: .86rem; font-weight: 600; }
+.sync-pkg-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 10px 18px; }
+.sync-pkg-card { padding: 4px 0; display: grid; gap: 4px; }
+.sync-pkg-card + .sync-pkg-card { border-inline-start: 1px solid var(--border-soft, var(--border)); padding-inline-start: 16px; }
+.sync-pkg-notes { margin: 4px 0 0; padding-left: 16px; font-size: .78rem; display: grid; gap: 3px; }
+.sync-pkg-warn { color: var(--sync-warn-fg); }
+.sync-pkg-update { color: var(--p3-text-accent, var(--accent)); }
+.sync-badge-mini { padding: 1px 6px; font-size: .68rem; margin-inline-start: 4px; }
+.sync-failure-retry-btn { min-height: 0; height: 30px; padding: 0 11px; font-size: .8rem; color: #fff; }
+.sync-stage-delta { font-family: var(--font-mono); font-size: .78rem; color: var(--p3-text-accent, var(--accent)); font-weight: 600; }
+.sync-diff-bar { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.sync-diag-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); gap: 8px; margin-top: 12px; }
+.sync-diag-card { text-align: left; font: inherit; cursor: pointer; padding: 9px 12px; border-radius: 9px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); display: grid; gap: 4px; transition: border-color 140ms ease, background 140ms ease; }
+.sync-diag-card[data-tone='warn'] { border-color: color-mix(in srgb, var(--warn) 42%, var(--border)); background: var(--sync-warn-bg); }
+.sync-diag-card[data-tone='danger'] { border-color: color-mix(in srgb, var(--danger) 42%, var(--border)); background: var(--sync-err-bg); }
+.sync-diag-card[aria-pressed='true'] { outline: 2px solid var(--p3-cyan, var(--accent)); }
+.sync-diag-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: .84rem; }
+.sync-diag-card small { color: var(--text-2); font-size: .76rem; line-height: 1.38; }
+@media (max-width: 580px) { .sync-trend-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
 @media (max-width: 820px) {
     .sync-row { grid-template-columns: auto minmax(0, 1fr); gap: 6px 10px; padding: 9px 12px; }
     .sync-row-metrics, .sync-row-msg { grid-column: 1 / -1; justify-content: flex-start; gap: 6px 12px; }
@@ -926,10 +1925,12 @@ onBeforeUnmount(() => {
     .sync-filter-btn { min-height: 0; height: 32px; }
 }
 @media (max-width: 580px) {
-    .sync-stages { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-    .sync-stages button { padding: 10px 11px; }
+    .sync-heading-art, .sync-conduit-wrap { display: none; }
+    .sync-stages { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .sync-stages button { padding: 10px 11px; border-bottom: 1px solid var(--border-soft, var(--border)); }
+    .sync-stages button:nth-child(odd) { border-inline-start: 0; }
     .sync-stage-top { flex-wrap: wrap; }
-    .sync-last-bar { padding: 11px 12px; gap: 8px; }
+    .sync-overview-card { padding: 11px 12px; gap: 8px; }
     .sync-last-top { gap: 8px; }
     .sync-success-wrap { padding-top: 8px; }
     .sync-success-toggle {
@@ -957,13 +1958,15 @@ onBeforeUnmount(() => {
         grid-template-rows: 0fr;
         opacity: 0;
     }
-    .sync-success-times {
+    .sync-health-grid {
         grid-template-columns: repeat(2, minmax(0, 1fr));
         gap: 8px 12px;
         overflow: hidden;
         padding-top: 6px;
     }
-    .sync-success-wrap.is-collapsed-mobile .sync-success-times {
+    .sync-health-cell + .sync-health-cell { border-inline-start: 0; padding-inline-start: 0; }
+    .sync-pkg-card + .sync-pkg-card { border-inline-start: 0; padding-inline-start: 0; border-top: 1px solid var(--border-soft, var(--border)); padding-top: 10px; }
+    .sync-success-wrap.is-collapsed-mobile .sync-health-grid {
         padding-top: 0;
     }
     .sync-search { width: 100%; flex: 1 1 100%; }
@@ -975,7 +1978,34 @@ onBeforeUnmount(() => {
     .sync-stages button { padding: 8px 10px; }
     .sync-success-toggle { display: none; }
     .sync-success-collapse { display: block !important; opacity: 1 !important; }
-    .sync-success-times { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px 12px; }
+    .sync-health-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px 12px; }
     .sync-console { height: auto; max-height: none; }
+}
+:global(html.ns-reduced-motion) .sync-heading::after,
+:global(html.ns-reduced-motion) .sync-heading::before,
+:global(html.ns-reduced-motion) .sync-overview-card,
+:global(html.ns-reduced-motion) .sync-stages button,
+:global(html.ns-reduced-motion) .sync-stages button[data-running='true']::after,
+:global(html.ns-reduced-motion) .sync-conduit-flow.is-active,
+:global(html.ns-reduced-motion) .sync-conduit-pulse,
+:global(html.ns-reduced-motion) .sync-row {
+    animation: none !important;
+}
+:global(html.ns-reduced-motion) .sync-filter-glider,
+:global(html.ns-reduced-motion) .sync-drawer-accordion,
+:global(html.ns-reduced-motion) .sync-success-collapse {
+    transition-duration: 1ms !important;
+}
+@media (prefers-reduced-motion: reduce) {
+    .sync-heading::after,
+    .sync-heading::before,
+    .sync-overview-card,
+    .sync-stages button,
+    .sync-stages button[data-running='true']::after,
+    .sync-conduit-flow.is-active,
+    .sync-conduit-pulse,
+    .sync-row {
+        animation: none !important;
+    }
 }
 </style>

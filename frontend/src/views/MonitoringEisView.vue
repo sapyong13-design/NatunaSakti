@@ -1,12 +1,17 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { getEisFindings, getEisScore, getEisTrend, getMisStatus, getOfficialEis } from '../lib/eisApi'
-import { buildLostOpportunities, extractSippVersionAlert, simulateEisScore } from '../lib/eisAnalysis'
+import { getEisExportUrl, getEisFindings, getEisReconcile, getEisScore, getEisTrend, getMisStatus, getOfficialEis } from '../lib/eisApi'
+import { buildLostOpportunities, buildMonevSummaryText, extractSippVersionAlert, simulateEisScore } from '../lib/eisAnalysis'
+import { API_BASE } from '../lib/api'
+import { getStoredAdminPin, setStoredAdminPin } from '../lib/sicepuApi'
 import EisScheduleList from '../components/dashboard/EisScheduleList.vue'
 import EisComplianceList from '../components/dashboard/EisComplianceList.vue'
 import EisTrendSection from '../components/dashboard/EisTrendSection.vue'
 import AnimatedNumber from '../components/sicepu/AnimatedNumber.vue'
+import VictoryClearBanner from '../components/art/VictoryClearBanner.vue'
+
+const heroArtUrl = `${import.meta.env.BASE_URL}art/hero-judicial-cutout.png`
 
 const tabs = [
     { id: 'kinerja', label: 'Kinerja' },
@@ -76,9 +81,24 @@ const localStatus = {
 }
 const initialTab = typeof route.query.tab === 'string' && tabs.some(t => t.id === route.query.tab) ? route.query.tab : tabs[0].id
 const active = ref(initialTab)
+const eisTabDir = ref('forward')
 const eisTabsRef = ref(null)
 const eisTabSlider = ref({ left: 0, width: 0, visible: false })
+const eisSliderGliding = ref(false)
+let eisGlideTimer = null
 let eisTabsResizeObserver = null
+
+function triggerEisGlide() {
+    if (typeof window === 'undefined') return
+    eisSliderGliding.value = false
+    window.clearTimeout(eisGlideTimer)
+    window.requestAnimationFrame?.(() => {
+        eisSliderGliding.value = true
+        eisGlideTimer = window.setTimeout(() => {
+            eisSliderGliding.value = false
+        }, 230)
+    })
+}
 
 async function syncEisTabSlider() {
     await nextTick()
@@ -90,12 +110,27 @@ async function syncEisTabSlider() {
         return
     }
     const slantOffset = 9
+    const nextLeft = activeBtn.offsetLeft
+    const nextWidth = Math.max(0, activeBtn.offsetWidth - slantOffset)
+    const moved = Math.abs(eisTabSlider.value.left - nextLeft) > 2
     eisTabSlider.value = {
-        left: activeBtn.offsetLeft,
-        width: Math.max(0, activeBtn.offsetWidth - slantOffset),
+        left: nextLeft,
+        width: nextWidth,
         visible: true
     }
+    if (moved) triggerEisGlide()
 }
+
+const SCORE_ARC_RADIUS = 28
+const SCORE_ARC_CIRC = 2 * Math.PI * SCORE_ARC_RADIUS
+const SCORE_ARC_SPAN = SCORE_ARC_CIRC * 0.78
+const scoreGaugeRatio = computed(() => {
+    const raw = Number(animatedScore.value ?? totalScoreNum.value ?? 0)
+    if (!Number.isFinite(raw)) return 0
+    return Math.max(0, Math.min(1, raw / 100))
+})
+const scoreArcDasharray = computed(() => `${SCORE_ARC_SPAN.toFixed(1)} ${SCORE_ARC_CIRC.toFixed(1)}`)
+const scoreArcFillDashoffset = computed(() => (SCORE_ARC_SPAN * (1 - scoreGaugeRatio.value)).toFixed(1))
 
 const eisTabSliderStyle = computed(() => ({
     transform: `translateX(${eisTabSlider.value.left}px)`,
@@ -103,16 +138,46 @@ const eisTabSliderStyle = computed(() => ({
     opacity: eisTabSlider.value.visible ? 1 : 0
 }))
 
-watch(active, () => { void syncEisTabSlider() })
+watch(active, (nextId, prevId) => {
+    const nextIdx = tabs.findIndex(t => t.id === nextId)
+    const prevIdx = tabs.findIndex(t => t.id === prevId)
+    if (nextIdx !== -1 && prevIdx !== -1 && nextIdx !== prevIdx) {
+        eisTabDir.value = nextIdx < prevIdx ? 'back' : 'forward'
+    }
+    void syncEisTabSlider()
+})
 const filterMode = ref('all')
 const indicatorQuery = ref('')
 const sortByLoss = ref(false)
-const insightPanel = ref('') // '' | 'mis' | 'trend' | 'whatif'
+const insightPanel = ref('') // '' | 'cases' | 'mis' | 'trend' | 'whatif'
 const trendItems = shallowRef([])
 const misStatus = shallowRef(null)
 const misBusy = ref(false)
 const misShowAll = ref(false)
+const misSyncBusyTable = ref('')
+const misSyncMessage = ref('')
 const selectedSimKeys = ref([])
+const reconcile = shallowRef(null)
+const reconcileBusy = ref(false)
+const reconcileError = ref('')
+const reconcileSearch = ref('')
+const reconcileScope = ref('all')
+const reconcilePpFilter = ref('')
+const copiedMonevSummary = ref(false)
+let monevCopyTimer = null
+const exportMenuOpen = ref(false)
+const exportMenuRef = ref(null)
+const showAllDiffChips = ref(false)
+const eisSwitchRef = ref(null)
+const eisSwitchSlider = ref({ left: 0, width: 0, visible: false })
+const reconcileSwitchRef = ref(null)
+const reconcileSwitchSlider = ref({ left: 0, width: 0, visible: false })
+const drawerAsOfSnapshot = ref(false)
+const waReminderBusy = ref(false)
+const waReminderPin = ref(getStoredAdminPin() || '')
+const waReminderPending = shallowRef(null)
+const waReminderStatus = ref('')
+const exportFindingsUrl = computed(() => validPeriod.value ? getEisExportUrl(period.value) : '#')
 const cache = new Map()
 const official = shallowRef(null)
 const prevOfficial = shallowRef(null)
@@ -223,6 +288,44 @@ const selectionMisTables = computed(() => {
     const byName = new Map((misStatus.value.tables ?? []).map(t => [t.tabel, t]))
     return names.map(name => byName.get(name)).filter(Boolean)
 })
+const reconcileByKey = computed(() => {
+    const map = new Map()
+    for (const ind of reconcile.value?.indicators ?? []) {
+        map.set(`${ind.tabId}|${ind.label}|${ind.detailIndex}`, ind)
+    }
+    return map
+})
+function reconcileForRow(tabId, row) {
+    if (!row?.details?.length) return null
+    const entries = row.details.map((_, idx) => reconcileByKey.value.get(`${tabId}|${row.label}|${idx}`)).filter(Boolean)
+    if (!entries.length) return null
+    const priority = entries.find(e => ['mis_excess', 'mis_behind', 'fixed_waiting_eis', 'diff', 'external_source'].includes(e.diagnosis?.code))
+    return priority || entries[0]
+}
+function reconcileForPart(tabId, row, index) {
+    return reconcileByKey.value.get(`${tabId}|${row.label}|${index}`) ?? null
+}
+const reconcilePpOptions = computed(() => {
+    const names = new Set()
+    for (const f of reconcile.value?.allFindings ?? []) {
+        if (f.pp) names.add(f.pp)
+    }
+    return Array.from(names).sort((a, b) => a.localeCompare(b))
+})
+const visibleReconcileFindings = computed(() => {
+    const q = reconcileSearch.value.trim().toLowerCase()
+    return (reconcile.value?.allFindings ?? []).filter(f => {
+        if (reconcileScope.value === 'fixable' && !(f.state === 'review' && f.fixable)) return false
+        if (reconcileScope.value === 'historical' && !(f.state === 'review' && !f.fixable)) return false
+        if (reconcileScope.value === 'fixed_post' && !(f.state === 'matched' && f.updatedAfterSnapshot)) return false
+        if (reconcilePpFilter.value && f.pp !== reconcilePpFilter.value) return false
+        if (q) {
+            const hay = `${f.nomorPerkara || ''} ${f.label || ''} ${f.pp || ''} ${f.hakim || ''} ${f.note || ''}`.toLowerCase()
+            if (!hay.includes(q)) return false
+        }
+        return true
+    })
+})
 function toggleSimKey(key) {
     if (selectedSimKeys.value.includes(key)) {
         selectedSimKeys.value = selectedSimKeys.value.filter(k => k !== key)
@@ -232,6 +335,9 @@ function toggleSimKey(key) {
 }
 function selectSimTop3() {
     selectedSimKeys.value = lostOpportunities.value.slice(0, 3).map(item => item.key)
+}
+function selectSimFixable() {
+    selectedSimKeys.value = lostOpportunities.value.filter(item => item.fixable).map(item => item.key)
 }
 function toggleInsight(name) {
     insightPanel.value = insightPanel.value === name ? '' : name
@@ -374,8 +480,8 @@ const evidence = shallowRef(null)
 const localContext = computed(() => result.value?.context)
 const localCompare = computed(() => {
     const context = localContext.value
-    if (!selection.value || (context?.kind !== 'compliance' && context?.kind !== 'bas')) return null
-    // Jumlah EIS = perkara/BAS yang dinilai; yang belum bisa dinilai dilaporkan terpisah.
+    if (!selection.value || !['compliance', 'bas', 'witness'].includes(context?.kind)) return null
+    // Jumlah EIS = perkara/BAS/saksi yang dinilai; yang belum bisa dinilai dilaporkan terpisah.
     const local = context.kind === 'bas'
         ? (() => {
             const invalid = context.summary.invalidCounted ?? context.summary.futureSessions ?? 0
@@ -386,15 +492,25 @@ const localCompare = computed(() => {
                 belum: context.summary.uploadUnknown ?? 0
             }
         })()
-        : (() => {
-            const counts = context.counts ?? {}
-            return {
-                jumlah: (counts.matched ?? 0) + (counts.review ?? 0),
-                sesuai: counts.matched ?? 0,
-                tidak: counts.review ?? 0,
-                belum: counts.unknown ?? 0
-            }
-        })()
+        : context.kind === 'witness'
+            ? (() => {
+                const cohort = context.cohort ?? {}
+                return {
+                    jumlah: cohort.total ?? 0,
+                    sesuai: cohort.sesuai ?? cohort.recorded ?? 0,
+                    tidak: cohort.tidak ?? Math.max(0, (cohort.total ?? 0) - (cohort.recorded ?? 0)),
+                    belum: 0
+                }
+            })()
+            : (() => {
+                const counts = context.counts ?? {}
+                return {
+                    jumlah: (counts.matched ?? 0) + (counts.review ?? 0),
+                    sesuai: counts.matched ?? 0,
+                    tidak: counts.review ?? 0,
+                    belum: counts.unknown ?? 0
+                }
+            })()
     const official = new Map(selection.value.metrics.map(metric => [metric.label.trim().toLowerCase(), metric.value]))
     const read = key => {
         const value = official.get(key)
@@ -410,23 +526,37 @@ const localCompare = computed(() => {
     const behindMis = selectionMisTables.value.filter(t => t.state === 'behind').map(t => t.tabel)
     const excessMis = selectionMisTables.value.filter(t => t.state === 'excess')
     const allMisOk = selectionMisTables.value.length > 0 && selectionMisTables.value.every(t => t.state === 'ok' || t.state === 'known_bug')
-    const localBetter = (eis.tidak !== null && local.tidak < eis.tidak) || (eis.sesuai !== null && local.sesuai > eis.sesuai)
+    const populationComplete = eis.jumlah === null || local.jumlah >= eis.jumlah
+    const localBetter = populationComplete && ((eis.tidak !== null && local.tidak < eis.tidak) || (eis.sesuai !== null && local.sesuai > eis.sesuai))
+    const fixedAfterSnap = context.kind === 'bas'
+        ? (context.summary?.uploadedAfterSnapshot ?? 0)
+        : (context.fixedAfterSnapshotCount ?? 0)
     let misVerdict = null
-    if (behindMis.length) {
+    if (behindMis.length && differing.length) {
         misVerdict = {
             tone: 'warn',
-            text: `Tabel MIS (${behindMis.join(', ')}) masih tertinggal (Lokal > Badilum) — jalankan Sinkron Parsial di MIS.`
+            text: `Penyebab selisih: Tabel MIS (${behindMis.join(', ')}) masih tertinggal (Lokal > Badilum) — kirim ke MIS sekarang agar EIS terbarui.`
         }
     } else if (excessMis.length && differing.length) {
         const detail = excessMis.map(t => `${t.tabel}: Lokal ${t.lokal.toLocaleString('id-ID')} vs Badilum ${t.badilum.toLocaleString('id-ID')}`).join('; ')
         misVerdict = {
             tone: 'warn',
-            text: `Tabel MIS (${detail}) memiliki baris lebih banyak di Badilum daripada SIPP lokal (excess) — kemungkinan ada baris lama yang dihapus/diubah di SIPP lokal tetapi masih tersisa di server Badilum.`
+            text: `Penyebab selisih: Tabel MIS (${detail}) memiliki baris berlebih di Badilum — jalankan Reset MIS di menu Monitoring Sinkron.`
+        }
+    } else if (fixedAfterSnap > 0 && differing.length) {
+        misVerdict = {
+            tone: 'info',
+            text: `Di SIPP lokal ${fixedAfterSnap} perkara baru diperbaiki/diinput setelah snapshot EIS (${formatShortClock(snapshot.value?.fetchedAt)}); tinggal menunggu sinkronisasi MIS & kalkulasi ulang Badilum.`
         }
     } else if (allMisOk && localBetter && differing.length) {
         misVerdict = {
             tone: 'info',
             text: 'Data SIPP lokal & MIS sudah hijau; angka resmi Badilum menunggu pembaruan periodik.'
+        }
+    } else if (eis.jumlah !== null && local.jumlah < eis.jumlah) {
+        misVerdict = {
+            tone: 'warn',
+            text: `Populasi lokal (${local.jumlah}) lebih sedikit dari Jumlah EIS (${eis.jumlah}) — periksa perkara periode ini yang belum memiliki baris entri di SIPP.`
         }
     }
     return {
@@ -500,6 +630,116 @@ function closeFindings() {
     trigger = undefined
     selection.value = null
     evidence.value = null
+    waReminderPending.value = null
+    waReminderStatus.value = ''
+}
+
+let reconcileRequest
+async function loadReconcile(refresh = false) {
+    if (!snapshot.value || !validPeriod.value) return
+    reconcileRequest?.abort()
+    const controller = new AbortController()
+    reconcileRequest = controller
+    reconcileBusy.value = true
+    reconcileError.value = ''
+    const requestedPeriod = period.value
+    try {
+        const data = await getEisReconcile(requestedPeriod, refresh, controller.signal)
+        if (reconcileRequest === controller && period.value === requestedPeriod) {
+            reconcile.value = data
+        }
+    } catch (err) {
+        if (reconcileRequest === controller && err?.name !== 'AbortError') {
+            reconcileError.value = err?.message || 'Gagal memindai perkara SIPP.'
+        }
+    } finally {
+        if (reconcileRequest === controller) reconcileBusy.value = false
+    }
+}
+
+async function copyMonevSummary() {
+    try {
+        const text = buildMonevSummaryText({
+            periodLabel: periodLabel.value,
+            totalScoreText: totalScoreText.value,
+            aspectSummaries: aspectSummaries.value,
+            lostOpportunities: lostOpportunities.value,
+            reconcile: reconcile.value
+        })
+        await navigator.clipboard.writeText(text)
+        copiedMonevSummary.value = true
+        window.clearTimeout(monevCopyTimer)
+        monevCopyTimer = window.setTimeout(() => { copiedMonevSummary.value = false }, 2500)
+    } catch {
+        reconcileError.value = 'Clipboard browser tidak dapat diakses.'
+    }
+}
+
+async function syncMisTableNow(tableName) {
+    if (!tableName || misSyncBusyTable.value) return
+    misSyncBusyTable.value = tableName
+    misSyncMessage.value = ''
+    try {
+        const res = await fetch(`${API_BASE}/sync-monitor/manual?stage=mis`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ stage: 'mis', tables: [tableName] }),
+            signal: AbortSignal.timeout(10000)
+        })
+        const data = await res.json().catch(() => null)
+        if (!res.ok) {
+            misSyncMessage.value = data?.error || `Gagal memulai sinkron ${tableName}.`
+            return
+        }
+        misSyncMessage.value = `Sinkron parsial tabel ${tableName} dimulai (${data?.id || 'aktif'}). Cek progres di Monitoring Sinkron.`
+        window.setTimeout(() => { void loadMisStatus() }, 4000)
+    } catch (err) {
+        misSyncMessage.value = err?.message || `Gagal memulai sinkron tabel ${tableName}.`
+    } finally {
+        misSyncBusyTable.value = ''
+    }
+}
+
+async function sendWaReminder(item, indicatorOverride = null) {
+    const nomorPerkara = item?.nomorPerkara
+    const indicator = indicatorOverride || item?.label || selection.value?.label || ''
+    if (!nomorPerkara || !indicator || waReminderBusy.value) return
+    waReminderBusy.value = true
+    waReminderStatus.value = ''
+    const pin = (waReminderPin.value || getStoredAdminPin() || '').trim()
+    try {
+        const res = await fetch(`${API_BASE}/sicepu/notify-eis-case`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                ...(pin ? { 'X-SiCepu-Pin': pin } : {})
+            },
+            body: JSON.stringify({
+                nomorPerkara,
+                indicator,
+                note: item?.note || '',
+                ppName: item?.pp || ''
+            }),
+            signal: AbortSignal.timeout(10000)
+        })
+        const data = await res.json().catch(() => null)
+        if (res.status === 401) {
+            waReminderPending.value = { ...item, label: indicator }
+            waReminderStatus.value = data?.error || 'Masukkan PIN Admin untuk mengirim pengingat WA.'
+            return
+        }
+        if (!res.ok) {
+            waReminderStatus.value = data?.error || `Gagal mengirim pengingat (${res.status}).`
+            return
+        }
+        if (pin) setStoredAdminPin(pin)
+        waReminderPending.value = null
+        waReminderStatus.value = `Terkirim ke ${data.targetType === 'personal' ? `WA PP (${data.recipientLabel})` : data.recipientLabel} untuk ${nomorPerkara}.`
+    } catch (err) {
+        waReminderStatus.value = err?.message || 'Gagal menghubungi bot WhatsApp Si Cepu.'
+    } finally {
+        waReminderBusy.value = false
+    }
 }
 
 async function loadScore(requestedPeriod, signal) {
@@ -558,6 +798,8 @@ async function loadOfficial(refresh = false, background = false) {
     if (!background) {
         closeFindings()
         official.value = previous ?? null
+        reconcile.value = null
+        reconcileError.value = ''
         busy.value = validPeriod.value
     }
     if (!validPeriod.value) return
@@ -572,6 +814,9 @@ async function loadOfficial(refresh = false, background = false) {
         official.value = { ...data, snapshot: received ?? previous?.snapshot ?? null }
         void loadScore(requestedPeriod, controller.signal)
         void loadPrevMonthComparison(requestedPeriod, controller.signal)
+        if (official.value.snapshot && (!reconcile.value || reconcile.value.period !== requestedPeriod || refresh)) {
+            void loadReconcile(Boolean(refresh))
+        }
     } catch (error) {
         if (officialRequest !== controller) return
         official.value = {
@@ -609,17 +854,45 @@ function officialCount(header, value) {
 // Hanya angka Tidak yang bisa dibuka: satu tujuan per baris, bukan tiga tombol ke panel yang sama.
 const isIssueCell = (header, value) => (officialCount(header, value) ?? 0) > 0
 
+async function fetchCurrentFindings() {
+    if (!selection.value) return
+    localRequest?.abort()
+    const controller = new AbortController()
+    localRequest = controller
+    const requestedPeriod = period.value
+    const asOf = drawerAsOfSnapshot.value && snapshot.value?.fetchedAt
+        ? snapshot.value.fetchedAt.slice(0, 10)
+        : undefined
+    checking.value = true
+    result.value = null
+    try {
+        const audit = await getEisFindings(requestedPeriod, selection.value.label, selection.value.detailIndex ?? 0, controller.signal, { asOf })
+        if (localRequest === controller) result.value = audit
+    } catch {
+        if (localRequest === controller) {
+            result.value = { status: 'unavailable', sshUnavailable: true, findings: [], reason: 'Hasil pemeriksaan lokal tidak dapat dimuat.' }
+        }
+    } finally {
+        if (localRequest === controller) checking.value = false
+    }
+}
+
+function toggleDrawerAsOf() {
+    drawerAsOfSnapshot.value = !drawerAsOfSnapshot.value
+    void fetchCurrentFindings()
+}
+
 async function openFindings(event, row, detail, index, count) {
     // Keep the snapshot that supplied this detail index fixed while auditing it.
     officialRequest?.abort()
     officialRequest = undefined
     localRequest?.abort()
-    const controller = new AbortController()
-    localRequest = controller
-    const requestedPeriod = period.value
     trigger = event.currentTarget
+    drawerAsOfSnapshot.value = false
+    waReminderPending.value = null
+    waReminderStatus.value = ''
     selection.value = {
-        label: row.label, detail: detail.label, count, points: row.points,
+        label: row.label, detail: detail.label, detailIndex: index, count, points: row.points,
         description: row.details.length === 1 && row.description !== detail.label ? row.description : '',
         calc: calcText(row.label),
         metrics: row.headers.map((header, i) => ({ label: header, value: detail.values[i] || '—' }))
@@ -628,16 +901,7 @@ async function openFindings(event, row, detail, index, count) {
     result.value = null
     checking.value = true
     drawer.value.showModal()
-    try {
-        const audit = await getEisFindings(requestedPeriod, row.label, index, controller.signal)
-        if (localRequest === controller) result.value = audit
-    } catch {
-        if (localRequest === controller) {
-            result.value = { status: 'unavailable', findings: [], reason: 'Hasil pemeriksaan lokal tidak dapat dimuat.' }
-        }
-    } finally {
-        if (localRequest === controller) checking.value = false
-    }
+    await fetchCurrentFindings()
 }
 
 watch([period, active], () => {
@@ -662,13 +926,72 @@ function onExternalSippSynced() {
     }
 }
 
+function onDocClickExport(event) {
+    if (exportMenuOpen.value && exportMenuRef.value && !exportMenuRef.value.contains(event.target)) {
+        exportMenuOpen.value = false
+    }
+}
+function onKeydownExport(event) {
+    if (event.key === 'Escape') exportMenuOpen.value = false
+}
+function onCmdAction(event) {
+    if (event?.detail === 'eis-reconcile') {
+        insightPanel.value = 'cases'
+        if (snapshot.value) void loadReconcile(true)
+    }
+}
+async function syncSwitchSlider(containerRef, targetRef) {
+    await nextTick()
+    const el = containerRef.value
+    if (!el) {
+        targetRef.value = { left: 0, width: 0, visible: false }
+        return
+    }
+    const activeBtn = el.querySelector('button[aria-pressed="true"]')
+    if (!activeBtn) {
+        targetRef.value = { left: 0, width: 0, visible: false }
+        return
+    }
+    targetRef.value = {
+        left: activeBtn.offsetLeft,
+        width: activeBtn.offsetWidth,
+        visible: true
+    }
+}
+watch(eisSwitchRef, el => {
+    if (el) {
+        eisTabsResizeObserver?.observe(el)
+        void syncSwitchSlider(eisSwitchRef, eisSwitchSlider)
+    }
+})
+watch(reconcileSwitchRef, el => {
+    if (el) {
+        eisTabsResizeObserver?.observe(el)
+        void syncSwitchSlider(reconcileSwitchRef, reconcileSwitchSlider)
+    }
+})
+watch([filterMode, active, () => snapshot.value?.period], () => {
+    void syncSwitchSlider(eisSwitchRef, eisSwitchSlider)
+})
+watch([reconcileScope, insightPanel, () => reconcile.value?.allFindings?.length], () => {
+    void syncSwitchSlider(reconcileSwitchRef, reconcileSwitchSlider)
+})
 onMounted(() => {
     void syncEisTabSlider()
+    void syncSwitchSlider(eisSwitchRef, eisSwitchSlider)
+    void syncSwitchSlider(reconcileSwitchRef, reconcileSwitchSlider)
     if (typeof document !== 'undefined' && document.fonts?.ready) {
-        document.fonts.ready.then(() => { void syncEisTabSlider() }).catch(() => {})
+        document.fonts.ready.then(() => {
+            void syncEisTabSlider()
+            void syncSwitchSlider(eisSwitchRef, eisSwitchSlider)
+        }).catch(() => {})
     }
     if (typeof ResizeObserver !== 'undefined' && eisTabsRef.value) {
-        eisTabsResizeObserver = new ResizeObserver(() => { void syncEisTabSlider() })
+        eisTabsResizeObserver = new ResizeObserver(() => {
+            void syncEisTabSlider()
+            void syncSwitchSlider(eisSwitchRef, eisSwitchSlider)
+            void syncSwitchSlider(reconcileSwitchRef, reconcileSwitchSlider)
+        })
         eisTabsResizeObserver.observe(eisTabsRef.value)
     }
     void loadTrend()
@@ -676,17 +999,29 @@ onMounted(() => {
     snapshotPoll = window.setInterval(pollSnapshot, snapshotPollInterval)
     ageTimer = window.setInterval(() => { nowTick.value = Date.now() }, 60_000)
     document.addEventListener('visibilitychange', pollSnapshot)
+    document.addEventListener('click', onDocClickExport)
+    document.addEventListener('keydown', onKeydownExport)
     window.addEventListener('sipp-synced', onExternalSippSynced)
+    window.addEventListener('ns-cmd-action', onCmdAction)
 })
 onBeforeUnmount(() => {
     eisTabsResizeObserver?.disconnect()
+    if (typeof window !== 'undefined') {
+        window.clearTimeout(eisGlideTimer)
+        window.clearTimeout(monevCopyTimer)
+    }
     if (scoreAnimFrame) cancelAnimationFrame(scoreAnimFrame)
     window.clearInterval(snapshotPoll)
     window.clearInterval(ageTimer)
     document.removeEventListener('visibilitychange', pollSnapshot)
+    document.removeEventListener('click', onDocClickExport)
+    document.removeEventListener('keydown', onKeydownExport)
     window.removeEventListener('sipp-synced', onExternalSippSynced)
+    window.removeEventListener('ns-cmd-action', onCmdAction)
     officialRequest?.abort()
     officialRequest = undefined
+    reconcileRequest?.abort()
+    reconcileRequest = undefined
     localRequest?.abort()
     localRequest = undefined
 })
@@ -694,30 +1029,71 @@ onBeforeUnmount(() => {
 
 <template>
     <section class="eis-page" aria-labelledby="eis-heading">
-        <header class="eis-hero">
+        <header class="eis-hero" :class="{ 'ns-radar-scan-active': busy || reconcileBusy }">
             <div class="eis-hero-top">
+                <img :src="heroArtUrl" alt="" class="eis-hero-art" aria-hidden="true" decoding="async" />
                 <div class="eis-hero-copy">
-                    <h1 id="eis-heading">Monitoring EIS</h1>
+                    <h1 id="eis-heading" class="ns-title-kinetic">Monitoring EIS</h1>
                     <p class="eis-hero-sub">Pengadilan Negeri Natuna <span aria-hidden="true">·</span> PT Kepulauan Riau</p>
                 </div>
                 <div v-if="totalScoreText" class="eis-score">
+                    <div class="eis-score-gauge" aria-hidden="true">
+                        <svg viewBox="0 0 72 72" width="68" height="68" class="eis-gauge-svg">
+                            <circle
+                                cx="36"
+                                cy="36"
+                                r="28"
+                                fill="none"
+                                class="eis-gauge-track"
+                                stroke-width="5"
+                                stroke-linecap="butt"
+                                :stroke-dasharray="scoreArcDasharray"
+                            />
+                            <circle
+                                cx="36"
+                                cy="36"
+                                r="28"
+                                fill="none"
+                                class="eis-gauge-fill"
+                                stroke-width="5"
+                                stroke-linecap="butt"
+                                :stroke-dasharray="scoreArcDasharray"
+                                :stroke-dashoffset="scoreArcFillDashoffset"
+                            />
+                            <circle cx="36" cy="36" r="22" fill="none" class="eis-gauge-tick-ring" stroke-width="1.2" stroke-dasharray="2 5.5" />
+                        </svg>
+                        <span :key="`shock-${totalScoreText}`" class="eis-gauge-shock" />
+                    </div>
                     <div class="eis-score-meta">
                         <span class="eis-score-label">Implementasi SIPP <span aria-hidden="true">·</span> {{ periodLabel }}</span>
-                        <strong class="eis-score-value">{{ totalScoreText }}</strong>
+                        <strong class="eis-score-value">
+                            <AnimatedNumber v-if="totalScoreNum !== null && Number.isFinite(totalScoreNum)" :value="totalScoreNum" :decimals="2" decimal-comma suffix="%" />
+                            <template v-else>{{ totalScoreText }}</template>
+                        </strong>
                         <div class="eis-score-subline">
-                            <span v-if="prevMonthDelta" class="eis-score-mom" :data-trend="prevMonthDelta.value > 0 ? 'up' : prevMonthDelta.value < 0 ? 'down' : 'flat'">
+                            <span v-if="prevMonthDelta" class="eis-score-mom ns-angled-stamp" :data-trend="prevMonthDelta.value > 0 ? 'up' : prevMonthDelta.value < 0 ? 'down' : 'flat'">
                                 {{ prevMonthDelta.text }}
                             </span>
                         </div>
                         <div class="eis-score-bar" aria-hidden="true">
-                            <span :style="{ transform: `scaleX(${Math.max(0, Math.min(1, Number(animatedScore ?? totalScoreNum ?? 0) / 100))})` }"></span>
+                            <span class="ns-telemetry-fill" :style="{ transform: `scaleX(${Math.max(0, Math.min(1, Number(animatedScore ?? totalScoreNum ?? 0) / 100))})` }"></span>
                         </div>
                     </div>
                 </div>
             </div>
             <div v-if="snapshot" class="eis-pillars" aria-label="Ringkasan nilai per aspek">
-                <div v-for="(item, idx) in aspectSummaries" :key="item.id" class="eis-pillar"
-                    :class="{ 'is-active': active === item.id }">
+                <div
+                    v-for="(item, idx) in aspectSummaries"
+                    :key="item.id"
+                    class="eis-pillar is-clickable"
+                    :class="{ 'is-active': active === item.id }"
+                    role="button"
+                    tabindex="0"
+                    :title="`Lihat rincian ${item.label}`"
+                    @click="active = item.id"
+                    @keydown.enter.prevent="active = item.id"
+                    @keydown.space.prevent="active = item.id"
+                >
                     <div class="eis-pillar-inner">
                         <div class="eis-pillar-head">
                             <span class="eis-pillar-name">{{ item.label }}</span>
@@ -730,7 +1106,7 @@ onBeforeUnmount(() => {
                         <span v-if="item.prevDelta" class="eis-pillar-pts">
                             <span class="eis-pillar-mom" :data-trend="item.prevDelta.value > 0 ? 'up' : item.prevDelta.value < 0 ? 'down' : 'flat'">{{ item.prevDelta.text }}</span>
                         </span>
-                        <span class="eis-pillar-bar" aria-hidden="true"><span :style="{ transform: `scaleX(${Math.max(0, Math.min(1, parseFloat(item.pctWidth) / 100 || 0))})`, transitionDelay: `${idx * 45}ms` }"></span></span>
+                        <span class="eis-pillar-bar" aria-hidden="true"><span class="ns-telemetry-fill" :style="{ transform: `scaleX(${Math.max(0, Math.min(1, parseFloat(item.pctWidth) / 100 || 0))})`, transitionDelay: `${idx * 45}ms` }"></span></span>
                     </div>
                 </div>
             </div>
@@ -787,6 +1163,33 @@ onBeforeUnmount(() => {
                     <span v-if="busy" class="eis-spinner" aria-hidden="true" />
                     {{ busy ? 'Memuat EIS…' : 'Muat ulang EIS' }}
                 </button>
+                <button v-if="snapshot" type="button" class="eis-secondary" :disabled="reconcileBusy" @click="loadReconcile(true)">
+                    <span v-if="reconcileBusy" class="eis-micro-spinner" aria-hidden="true" />
+                    {{ reconcileBusy ? 'Memindai SIPP…' : 'Pindai Perkara SIPP' }}
+                </button>
+                <div v-if="snapshot" ref="exportMenuRef" class="eis-export-wrap">
+                    <button
+                        type="button"
+                        class="eis-secondary eis-export-trigger"
+                        :class="{ 'is-open': exportMenuOpen }"
+                        aria-haspopup="menu"
+                        :aria-expanded="exportMenuOpen"
+                        @click.stop="exportMenuOpen = !exportMenuOpen"
+                    >
+                        <span>{{ copiedMonevSummary ? 'Tersalin!' : 'Ekspor' }}</span>
+                        <span class="eis-period-caret" aria-hidden="true">▾</span>
+                    </button>
+                    <Transition name="ns-pop">
+                        <div v-if="exportMenuOpen" class="eis-export-popover" role="menu">
+                            <button type="button" class="eis-export-item" role="menuitem" @click="copyMonevSummary(); exportMenuOpen = false">
+                                Salin Ringkasan Monev
+                            </button>
+                            <a :href="exportFindingsUrl" class="eis-export-item" role="menuitem" download @click="exportMenuOpen = false">
+                                Unduh Temuan CSV
+                            </a>
+                        </div>
+                    </Transition>
+                </div>
             </div>
             <div
                 class="eis-source"
@@ -801,7 +1204,7 @@ onBeforeUnmount(() => {
                     <strong v-else>{{ officialStatus[official?.status] }}</strong>
                 </span>
                 <span v-if="snapshotAge" class="eis-age" :data-stale="snapshotAge.stale">
-                    {{ snapshotAge.text }}
+                    · {{ snapshotAge.text }}
                 </span>
             </div>
         </div>
@@ -815,7 +1218,60 @@ onBeforeUnmount(() => {
             </div>
         </Transition>
 
+        <Transition name="eis-reveal">
+            <div v-if="computedScore?.snapshotDiff?.changes?.length" class="eis-diff-banner" role="status">
+                <div class="eis-diff-head">
+                    <span class="eis-alert-pill" :data-tone="computedScore.snapshotDiff.totalDeltaPp >= 0 ? 'up' : 'down'">Perubahan Harian</span>
+                    <strong>
+                        Sejak snapshot {{ formatShortClock(computedScore.snapshotDiff.previousFetchedAt) }}:
+                        <template v-if="computedScore.snapshotDiff.totalDeltaPp !== null && computedScore.snapshotDiff.totalDeltaPp !== 0">
+                            Implementasi SIPP {{ computedScore.snapshotDiff.totalDeltaPp > 0 ? '+' : '' }}{{ formatLoss(computedScore.snapshotDiff.totalDeltaPp) }} pp ·
+                        </template>
+                        {{ computedScore.snapshotDiff.changes.length }} indikator berubah
+                    </strong>
+                </div>
+                <div class="eis-diff-chips">
+                    <span v-for="ch in (showAllDiffChips ? computedScore.snapshotDiff.changes : computedScore.snapshotDiff.changes.slice(0, 4))" :key="`${ch.tabId}-${ch.label}`" class="eis-diff-chip" :data-dir="ch.direction">
+                        {{ ch.label }}
+                        <template v-if="ch.tidakBefore !== null && ch.tidakAfter !== null && ch.tidakBefore !== ch.tidakAfter">
+                            (Tidak {{ ch.tidakBefore }} → {{ ch.tidakAfter }})
+                        </template>
+                        <template v-else-if="ch.pointsBefore !== null && ch.pointsAfter !== null">
+                            ({{ formatScoreNum(ch.pointsBefore) }} → {{ formatScoreNum(ch.pointsAfter) }} poin)
+                        </template>
+                    </span>
+                    <button
+                        v-if="computedScore.snapshotDiff.changes.length > 4"
+                        type="button"
+                        class="eis-diff-more-btn"
+                        @click="showAllDiffChips = !showAllDiffChips"
+                    >
+                        {{ showAllDiffChips ? 'Ringkas' : `+${computedScore.snapshotDiff.changes.length - 4} lainnya` }}
+                    </button>
+                </div>
+            </div>
+        </Transition>
+
+        <div v-if="waReminderStatus || waReminderPending" class="eis-wa-bar" role="status">
+            <span>{{ waReminderStatus }}</span>
+            <div v-if="waReminderPending" class="eis-wa-pin-form">
+                <input v-model="waReminderPin" type="password" autocomplete="off" placeholder="PIN Admin" aria-label="PIN Admin Si Cepu">
+                <button type="button" class="eis-secondary" :disabled="waReminderBusy || !waReminderPin.trim()" @click="sendWaReminder(waReminderPending)">Kirim WA</button>
+                <button type="button" class="eis-secondary" @click="waReminderPending = null; waReminderStatus = ''">Batal</button>
+            </div>
+        </div>
+
+        <div v-if="misSyncMessage" class="eis-wa-bar" role="status">{{ misSyncMessage }}</div>
+
         <div class="eis-insight-strip" aria-label="Panel analisis EIS dan MIS">
+            <button type="button" class="eis-insight-btn" :class="{ 'is-active': insightPanel === 'cases', 'is-alert': (reconcile?.summary?.fixableCount || 0) > 0 }" :aria-expanded="insightPanel === 'cases'" @click="toggleInsight('cases')">
+                <span>Lacak Temuan</span>
+                <span v-if="reconcileBusy" class="eis-micro-spinner" aria-hidden="true" />
+                <strong v-else-if="reconcile?.summary">
+                    {{ reconcile.summary.totalFindings }} ({{ reconcile.summary.fixableCount }} aktif)
+                </strong>
+                <strong v-else>Pindai</strong>
+            </button>
             <button type="button" class="eis-insight-btn" :class="{ 'is-active': insightPanel === 'mis', 'is-alert': misIssueCount > 0 }" :aria-expanded="insightPanel === 'mis'" @click="toggleInsight('mis')">
                 <span>Status MIS</span>
                 <span v-if="misBusy" class="eis-micro-spinner" aria-hidden="true" />
@@ -823,20 +1279,117 @@ onBeforeUnmount(() => {
                 <strong v-else-if="misStatus?.status === 'ready'">
                     {{ misIssueCount > 0 ? `${misIssueCount} selisih` : `${misStatus.summary.ok}/${misStatus.summary.total} Hijau` }}
                 </strong>
-                <strong v-else>Tidak terjangkau</strong>
+                <strong v-else>Offline</strong>
             </button>
             <button type="button" class="eis-insight-btn" :class="{ 'is-active': insightPanel === 'whatif' }" :aria-expanded="insightPanel === 'whatif'" @click="toggleInsight('whatif')">
-                <span>Simulasi Dampak Skor</span>
-                <strong>{{ lostOpportunities.length }} peluang poin</strong>
+                <span>Simulasi Skor</span>
+                <strong>{{ lostOpportunities.length }} peluang</strong>
             </button>
             <button type="button" class="eis-insight-btn" :class="{ 'is-active': insightPanel === 'trend' }" :aria-expanded="insightPanel === 'trend'" @click="toggleInsight('trend')">
                 <span>Tren Bulanan</span>
-                <strong>{{ trendItems.length }} bulan</strong>
+                <strong>{{ trendItems.length }} bln</strong>
             </button>
         </div>
 
         <Transition name="eis-reveal" mode="out-in">
-            <section v-if="insightPanel === 'mis'" key="mis" class="eis-insight-card" aria-label="Status sinkronisasi MIS">
+            <div v-if="insightPanel" :key="insightPanel" class="eis-insight-shell">
+                <div class="eis-insight-shell-inner">
+                    <section v-if="insightPanel === 'cases'" class="eis-insight-card" aria-label="Daftar perkara bermasalah lintas semua aspek EIS">
+                <header class="eis-insight-head">
+                    <div>
+                        <h3>Lacak Perkara Penggerus Poin ({{ periodLabel }})</h3>
+                        <p v-if="reconcile?.summary">
+                            <strong>{{ reconcile.summary.totalFindings }} temuan</strong> pada <strong>{{ reconcile.summary.uniqueCases }} perkara</strong> ·
+                            <span class="eis-sim-gain">{{ reconcile.summary.fixableCount }} bisa diperbaiki</span> ·
+                            {{ reconcile.summary.historicalCount }} terlambat historis ·
+                            {{ reconcile.summary.fixedWaitingEisCount }} sudah diperbaiki lokal pasca-snapshot ·
+                            Kecocokan lokal vs EIS: <strong>{{ reconcile.summary.exactIndicators }}/{{ reconcile.summary.totalEvaluatedIndicators }}</strong> indikator
+                        </p>
+                        <p v-else-if="reconcileError" class="eis-stage-err">{{ reconcileError }}</p>
+                        <p v-else>Klik “Pindai Perkara SIPP” untuk melacak seluruh perkara penyebab nilai Tidak di semua aspek.</p>
+                    </div>
+                    <div class="eis-insight-actions">
+                        <button type="button" class="eis-secondary" :disabled="reconcileBusy || !snapshot" @click="loadReconcile(true)">
+                            {{ reconcileBusy ? 'Memindai…' : 'Pindai Ulang SIPP' }}
+                        </button>
+                    </div>
+                </header>
+                <div v-if="reconcile?.allFindings?.length" class="eis-reconcile-tools">
+                    <input v-model="reconcileSearch" type="search" class="eis-search-input" placeholder="Cari nomor perkara / indikator / PP…" aria-label="Cari di semua temuan">
+                    <div ref="reconcileSwitchRef" class="eis-switch" role="group" aria-label="Filter kategori temuan">
+                        <span
+                            class="eis-switch-glider"
+                            :style="{
+                                transform: `translateX(${reconcileSwitchSlider.left}px)`,
+                                width: `${reconcileSwitchSlider.width}px`,
+                                opacity: reconcileSwitchSlider.visible ? 1 : 0
+                            }"
+                            aria-hidden="true"
+                        />
+                        <button type="button" :aria-pressed="reconcileScope === 'all'" @click="reconcileScope = 'all'">Semua ({{ reconcile.allFindings.length }})</button>
+                        <button type="button" :aria-pressed="reconcileScope === 'fixable'" @click="reconcileScope = 'fixable'">Bisa Diperbaiki ({{ reconcile.summary.fixableCount }})</button>
+                        <button type="button" :aria-pressed="reconcileScope === 'historical'" @click="reconcileScope = 'historical'">Terlambat Historis ({{ reconcile.summary.historicalCount }})</button>
+                        <button type="button" :aria-pressed="reconcileScope === 'fixed_post'" @click="reconcileScope = 'fixed_post'">Sudah Diperbaiki ({{ reconcile.summary.fixedWaitingEisCount }})</button>
+                    </div>
+                    <select v-if="reconcilePpOptions.length" v-model="reconcilePpFilter" class="eis-pp-select" aria-label="Filter PP">
+                        <option value="">Semua PP ({{ reconcilePpOptions.length }})</option>
+                        <option v-for="pp in reconcilePpOptions" :key="pp" :value="pp">{{ pp }}</option>
+                    </select>
+                </div>
+                <div v-if="visibleReconcileFindings.length" class="eis-table-scroll">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th scope="col">Perkara</th>
+                                <th scope="col">Aspek &amp; Indikator</th>
+                                <th scope="col">Petugas</th>
+                                <th scope="col">Status / Selisih</th>
+                                <th scope="col">Aksi</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr v-for="(f, idx) in visibleReconcileFindings.slice(0, 150)" :key="`${f.tabId}-${f.label}-${f.nomorPerkara}-${idx}`">
+                                <th scope="row">
+                                    <RouterLink v-if="f.id" :to="{ name: 'Data', query: { perkara: f.id, from: 'eis', period, tab: f.tabId } }">{{ f.nomorPerkara }}</RouterLink>
+                                    <span v-else>{{ f.nomorPerkara || 'Satker' }}</span>
+                                    <small v-if="f.track && f.track !== 'lainnya'" class="eis-track-tag">{{ f.track }}</small>
+                                </th>
+                                <td>
+                                    <strong style="text-transform: capitalize">{{ f.tabId }}</strong>: {{ f.label }}
+                                    <small>{{ f.note }}</small>
+                                </td>
+                                <td>
+                                    <span v-if="f.pp">PP: {{ f.pp }}</span>
+                                    <small v-if="f.hakim">Hakim: {{ f.hakim }}</small>
+                                    <template v-if="!f.pp && !f.hakim">—</template>
+                                </td>
+                                <td>
+                                    <span class="eis-rec-badge" :data-kind="f.state === 'matched' ? 'post' : f.fixable ? 'fixable' : 'hist'">
+                                        {{ f.state === 'matched' ? 'Menunggu Update EIS' : f.fixable ? 'Bisa Diperbaiki' : 'Terlambat Historis' }}
+                                    </span>
+                                    <small v-if="f.deltaBadge">{{ f.deltaBadge }}</small>
+                                </td>
+                                <td>
+                                    <button v-if="f.state === 'review' && f.fixable" type="button" class="eis-wa-mini-btn" :disabled="waReminderBusy" @click="sendWaReminder(f)">
+                                        Ingatkan WA
+                                    </button>
+                                    <span v-else class="eis-muted-dash">—</span>
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+                <VictoryClearBanner
+                    v-else-if="reconcile?.status && (reconcile?.summary?.totalFindings ?? 0) === 0"
+                    compact
+                    title="TIDAK ADA TEMUAN PENGURANG SKOR EIS"
+                    subtitle="Seluruh perkara aktif pada indikator teraudit telah lengkap di SIPP."
+                    stamp="100% TERTIB"
+                />
+                <p v-else-if="reconcile?.status" class="eis-provenance">Tidak ada perkara yang cocok dengan filter ini.</p>
+            </section>
+
+                    <section v-if="insightPanel === 'mis'" class="eis-insight-card" aria-label="Status sinkronisasi MIS">
                 <header class="eis-insight-head">
                     <div>
                         <h3>Status Sinkronisasi MIS (<code>192.168.1.2/mis</code>)</h3>
@@ -859,7 +1412,7 @@ onBeforeUnmount(() => {
                         </button>
                     </div>
                 </header>
-                <div v-if="visibleMisTables.length" class="eis-table-scroll">
+                <div v-if="visibleMisTables.length" class="eis-table-scroll eis-num-table">
                     <table>
                         <thead>
                             <tr><th scope="col">Tabel MIS</th><th scope="col">Lokal</th><th scope="col">Badilum</th><th scope="col">Selisih</th><th scope="col">Status</th><th scope="col">Selesai</th></tr>
@@ -874,6 +1427,15 @@ onBeforeUnmount(() => {
                                     <span class="eis-mis-badge" :data-state="t.state">
                                         {{ t.state === 'ok' ? 'Hijau' : t.state === 'behind' ? 'Perlu Sinkron Parsial' : t.state === 'excess' ? 'Badilum > Lokal' : 'Bug MIS (dilewati)' }}
                                     </span>
+                                    <button
+                                        v-if="t.state === 'behind'"
+                                        type="button"
+                                        class="eis-mis-sync-btn"
+                                        :disabled="misSyncBusyTable === t.tabel"
+                                        @click="syncMisTableNow(t.tabel)"
+                                    >
+                                        {{ misSyncBusyTable === t.tabel ? 'Mengirim…' : 'Kirim Sekarang' }}
+                                    </button>
                                 </td>
                                 <td>{{ t.selesai || '—' }}</td>
                             </tr>
@@ -883,7 +1445,7 @@ onBeforeUnmount(() => {
                 <p v-else-if="misStatus?.status === 'ready'" class="eis-provenance">Semua tabel aktif sudah sinkron (hijau).</p>
             </section>
 
-            <section v-else-if="insightPanel === 'whatif'" key="whatif" class="eis-insight-card" aria-label="Simulasi dampak perbaikan indikator">
+                    <section v-if="insightPanel === 'whatif'" class="eis-insight-card" aria-label="Simulasi dampak perbaikan indikator">
                 <header class="eis-insight-head">
                     <div>
                         <h3>Simulasi Dampak Skor ("What-If")</h3>
@@ -895,13 +1457,14 @@ onBeforeUnmount(() => {
                     </div>
                     <div class="eis-insight-actions">
                         <button type="button" class="eis-secondary" @click="selectSimTop3">Pilih Top 3</button>
+                        <button type="button" class="eis-secondary" @click="selectSimFixable">Pilih Bisa Diperbaiki</button>
                         <button type="button" class="eis-secondary" :disabled="!selectedSimKeys.length" @click="selectedSimKeys = []">Reset</button>
                     </div>
                 </header>
-                <div v-if="lostOpportunities.length" class="eis-table-scroll">
+                <div v-if="lostOpportunities.length" class="eis-table-scroll eis-num-table">
                     <table>
                         <thead>
-                            <tr><th scope="col">Simulasi</th><th scope="col">Indikator</th><th scope="col">Aspek</th><th scope="col">Poin hilang</th><th scope="col">Dampak total</th></tr>
+                            <tr><th scope="col">Simulasi</th><th scope="col">Indikator</th><th scope="col">Aspek</th><th scope="col">Status</th><th scope="col">Poin hilang</th><th scope="col">Dampak total</th></tr>
                         </thead>
                         <tbody>
                             <tr v-for="item in lostOpportunities" :key="item.key">
@@ -910,6 +1473,7 @@ onBeforeUnmount(() => {
                                     <button type="button" class="eis-trend-jump" @click="active = item.tabId; insightPanel = ''">{{ item.label }}</button>
                                 </th>
                                 <td style="text-transform: capitalize">{{ item.tabId }}</td>
+                                <td><span class="eis-rec-badge" :data-kind="item.fixable ? 'fixable' : 'hist'">{{ item.fixLabel }}</span></td>
                                 <td>−{{ formatLoss(item.lostPoints) }} ({{ formatLoss(item.points) }}/{{ formatLoss(item.denominator) }})</td>
                                 <td><strong class="eis-sim-gain">+{{ formatLoss(item.totalImpactPp) }} pp</strong> <small>({{ formatScoreNum(item.aspectBefore) }}% → {{ formatScoreNum(item.aspectAfter) }}%)</small></td>
                             </tr>
@@ -919,7 +1483,7 @@ onBeforeUnmount(() => {
                 <p v-else class="eis-provenance">Tidak ada kehilangan poin pada periode ini.</p>
             </section>
 
-            <section v-else-if="insightPanel === 'trend'" key="trend" class="eis-insight-card" aria-label="Tren skor EIS bulanan">
+                    <section v-if="insightPanel === 'trend'" class="eis-insight-card" aria-label="Tren skor EIS bulanan">
                 <header class="eis-insight-head">
                     <div>
                         <h3>Tren Skor EIS ({{ trendItems.length }} Bulan Tersimpan)</h3>
@@ -928,11 +1492,13 @@ onBeforeUnmount(() => {
                 </header>
                 <EisTrendSection :items="trendItems" :active-period="period" @select-period="period = $event" />
             </section>
+                </div>
+            </div>
         </Transition>
 
-        <div class="eis-tabs-row">
+        <div class="eis-tabs-rail">
             <div ref="eisTabsRef" role="tablist" aria-label="Aspek penilaian EIS" class="eis-tabs">
-                <span class="eis-tab-slider" :style="eisTabSliderStyle" aria-hidden="true" />
+                <span class="eis-tab-slider" :class="{ 'is-gliding': eisSliderGliding }" :style="eisTabSliderStyle" aria-hidden="true" />
                 <button v-for="(tab, index) in tabs" :id="`eis-tab-${tab.id}`" :key="tab.id" type="button" role="tab"
                     :aria-selected="active === tab.id" :aria-controls="`eis-panel-${tab.id}`" :tabindex="active === tab.id ? 0 : -1"
                     @click="active = tab.id" @keydown="handleTabKeys($event, index)">
@@ -940,7 +1506,7 @@ onBeforeUnmount(() => {
                 </button>
             </div>
             <div v-if="snapshot && active !== 'konversi'" class="eis-toolbar-switches">
-                <div class="eis-count-inline">{{ visibleRows.length }}{{ visibleRows.length !== rows.length ? `/${rows.length}` : '' }} indikator</div>
+                <div class="eis-count-inline">{{ visibleRows.length }}{{ visibleRows.length !== rows.length ? `/${rows.length}` : '' }} ind.</div>
                 <div class="eis-search-wrap">
                     <input v-model="indicatorQuery" type="search" class="eis-search-input" aria-label="Cari indikator" placeholder="Cari indikator…" @keydown.escape="indicatorQuery = ''">
                     <button
@@ -952,25 +1518,34 @@ onBeforeUnmount(() => {
                         @click="indicatorQuery = ''"
                     >×</button>
                 </div>
-                <div class="eis-switch" role="group" aria-label="Filter indikator resmi">
+                <div ref="eisSwitchRef" class="eis-switch" role="group" aria-label="Filter indikator resmi">
+                    <span
+                        class="eis-switch-glider"
+                        :style="{
+                            transform: `translateX(${eisSwitchSlider.left}px)`,
+                            width: `${eisSwitchSlider.width}px`,
+                            opacity: eisSwitchSlider.visible ? 1 : 0
+                        }"
+                        aria-hidden="true"
+                    />
                     <button type="button" :aria-pressed="filterMode === 'all'" @click="filterMode = 'all'">Semua</button>
                     <button type="button" :aria-pressed="filterMode === 'lost'" :disabled="!lostCount" @click="filterMode = 'lost'">Poin hilang <span>{{ lostCount }}</span></button>
                     <button type="button" :aria-pressed="filterMode === 'issues'" :disabled="!issueCount" @click="filterMode = 'issues'">Tidak Sesuai <span>{{ issueCount }}</span></button>
                     <button type="button" class="eis-switch-unaligned" :aria-pressed="filterMode === 'unaligned'" :disabled="!unalignedCount" @click="filterMode = 'unaligned'">Belum sama <span>{{ unalignedCount }}</span></button>
                 </div>
                 <button type="button" class="eis-sort-loss-btn" :aria-pressed="sortByLoss" @click="sortByLoss = !sortByLoss">
-                    {{ sortByLoss ? 'Urutan: Poin hilang ↓' : 'Urutkan poin hilang' }}
+                    {{ sortByLoss ? 'Poin hilang ↓' : 'Urutkan hilang' }}
                 </button>
             </div>
         </div>
 
         <section v-for="tab in tabs" v-show="active === tab.id" :id="`eis-panel-${tab.id}`" :key="tab.id"
-            :aria-labelledby="`eis-tab-${tab.id}`" :aria-busy="busy" role="tabpanel" tabindex="0" class="eis-panel">
+            :aria-labelledby="`eis-tab-${tab.id}`" :aria-busy="busy" :data-dir="eisTabDir" role="tabpanel" tabindex="0" class="eis-panel">
             <template v-if="active === tab.id && snapshot">
                 <div v-if="tab.id === 'konversi'" class="eis-register-bar">
                     <p class="eis-register-count">{{ visibleRows.length }} kategori<template v-if="tabPercent(tab.id)"> · nilai resmi {{ tabPercent(tab.id) }}</template></p>
                 </div>
-                <div v-if="tab.id === 'konversi' && rows.length" class="eis-register eis-conversion">
+                <div v-if="tab.id === 'konversi' && rows.length" class="eis-register eis-conversion eis-num-table">
                     <table>
                         <thead><tr><th scope="col">Kategori</th><th scope="col">Nilai maksimal</th><th scope="col">Nilai satker</th><th scope="col">Konversi</th><th scope="col">Hitung ulang</th></tr></thead>
                         <tbody><tr v-for="row in rows.slice(0, -1)" :key="row.label">
@@ -991,18 +1566,27 @@ onBeforeUnmount(() => {
                             <div class="eis-indicator-name">
                                 <h3>{{ row.label }}</h3>
                                 <span class="eis-points" :data-loss="lostPointsFor(row.label) > 0">{{ formatPointsPill(row) }}</span>
-                                <span v-if="isSiteLevel(row)" class="eis-satker-badge" title="Dihitung di tingkat satker — tidak ada perkara lokal untuk diperiksa">Tingkat Satker</span>
-                                <span v-if="isUnaligned(tab.id, row)" class="eis-unaligned-badge" :data-parity="elementParity(tab.id, row.label)?.tier">
+                                <span
+                                    v-if="reconcileForRow(tab.id, row)?.diagnosis"
+                                    class="eis-rec-pill"
+                                    :data-tone="reconcileForRow(tab.id, row).diagnosis.tone"
+                                >
+                                    {{ reconcileForRow(tab.id, row).diagnosis.label }}
+                                </span>
+                                <span v-else-if="isUnaligned(tab.id, row)" class="eis-unaligned-badge" :data-parity="elementParity(tab.id, row.label)?.tier">
                                     {{ elementParity(tab.id, row.label)?.tier === 'warn' ? 'Mendekati' : 'Belum sama' }}<template v-if="(elementParity(tab.id, row.label)?.totalParts ?? 1) > 1"> · {{ elementParity(tab.id, row.label).unalignedCount }}/{{ elementParity(tab.id, row.label).totalParts }}</template>
                                 </span>
+                                <span v-if="isSiteLevel(row)" class="eis-meta-dot" title="Dihitung di tingkat satker — tidak ada perkara lokal untuk diperiksa">· Tingkat Satker</span>
                                 <button
-                                    v-if="!isSiteLevel(row) && firstAuditDetail(row) && !hasIssue(row)"
+                                    v-if="firstAuditDetail(row)"
                                     type="button"
                                     class="eis-audit-btn"
                                     :disabled="busy"
                                     @click="openFindings($event, row, firstAuditDetail(row).detail, firstAuditDetail(row).index, firstAuditDetail(row).count)"
                                 >
-                                    Lihat bukti →
+                                    <template v-if="isSiteLevel(row)">Cek Riwayat Sinkron →</template>
+                                    <template v-else-if="firstAuditDetail(row).count > 0">Lacak {{ firstAuditDetail(row).count }} Tidak →</template>
+                                    <template v-else>Lihat bukti →</template>
                                 </button>
                             </div>
                             <p v-if="isUnaligned(tab.id, row) && (elementParity(tab.id, row.label)?.totalParts ?? 1) === 1" class="eis-unaligned-note">
@@ -1017,9 +1601,15 @@ onBeforeUnmount(() => {
                                 :class="{ 'eis-measure-unaligned': partParity(tab.id, row.label, index) && !partParity(tab.id, row.label, index).aligned }" :data-parity="partParity(tab.id, row.label, index)?.tier">
                                 <p v-if="detail.label" class="eis-submeasure">
                                     {{ detail.label }}
-                                    <span v-if="partParity(tab.id, row.label, index) && !partParity(tab.id, row.label, index).aligned" class="eis-unaligned-badge" :data-parity="partParity(tab.id, row.label, index)?.tier">
+                                    <span v-if="reconcileForPart(tab.id, row, index)?.diagnosis" class="eis-rec-pill" :data-tone="reconcileForPart(tab.id, row, index).diagnosis.tone">
+                                        {{ reconcileForPart(tab.id, row, index).diagnosis.label }}
+                                    </span>
+                                    <span v-else-if="partParity(tab.id, row.label, index) && !partParity(tab.id, row.label, index).aligned" class="eis-unaligned-badge" :data-parity="partParity(tab.id, row.label, index)?.tier">
                                         {{ partParity(tab.id, row.label, index)?.tier === 'warn' ? 'Mendekati' : 'Belum sama' }} · {{ partParity(tab.id, row.label, index).note }}
                                     </span>
+                                    <button v-if="row.details.length > 1" type="button" class="eis-subaudit-btn" :disabled="busy" @click="openFindings($event, row, detail, index, 0)">
+                                        Periksa →
+                                    </button>
                                 </p>
                                 <dl><div v-for="(header, cell) in row.headers" :key="cell" :data-status="header.toLowerCase()">
                                     <dt>{{ formatMeasureHeader(header) }}</dt>
@@ -1034,7 +1624,12 @@ onBeforeUnmount(() => {
                         </div>
                     </article>
                 </TransitionGroup>
-                <p v-else class="eis-empty">{{ indicatorQuery.trim() ? `Tidak ada indikator yang cocok dengan “${indicatorQuery.trim()}”.` : filterMode === 'lost' && rows.length ? 'Tidak ada indikator yang kehilangan poin di tab ini.' : filterMode === 'issues' && rows.length ? 'Tidak ada indikator dengan angka “Tidak” di tab ini.' : filterMode === 'unaligned' && rows.length ? 'Semua indikator di tab ini sudah sama persis dengan EIS.' : 'Belum ada indikator untuk tab ini.' }}</p>
+                <div v-else class="eis-empty">
+                    <p>{{ indicatorQuery.trim() ? `Tidak ada indikator yang cocok dengan “${indicatorQuery.trim()}”.` : filterMode === 'lost' && rows.length ? 'Tidak ada indikator yang kehilangan poin di tab ini.' : filterMode === 'issues' && rows.length ? 'Tidak ada indikator dengan angka “Tidak” di tab ini.' : filterMode === 'unaligned' && rows.length ? 'Semua indikator di tab ini sudah sama persis dengan EIS.' : 'Belum ada indikator untuk tab ini.' }}</p>
+                    <button v-if="indicatorQuery.trim() || filterMode !== 'all'" type="button" class="eis-secondary" @click="indicatorQuery = ''; filterMode = 'all'">
+                        Tampilkan semua indikator
+                    </button>
+                </div>
             </template>
         </section>
 
@@ -1060,13 +1655,25 @@ onBeforeUnmount(() => {
                     </dl>
                 </section>
                 <section v-if="selectionMisTables.length" class="eis-mis-drawer-box" aria-label="Status tabel MIS terkait">
-                    <strong>Status Tabel MIS Terkait</strong>
+                    <div class="eis-mis-drawer-head">
+                        <strong>Status Tabel MIS Terkait</strong>
+                        <RouterLink :to="{ name: 'SyncMonitor' }" class="eis-sync-jump-link">Buka Monitoring Sinkron →</RouterLink>
+                    </div>
                     <ul>
                         <li v-for="t in selectionMisTables" :key="t.tabel">
                             <code>{{ t.tabel }}</code>: Lokal {{ t.lokal.toLocaleString('id-ID') }} vs Badilum {{ t.badilum.toLocaleString('id-ID') }}
                             <span class="eis-mis-badge" :data-state="t.state">
                                 {{ t.state === 'ok' ? 'Hijau' : t.state === 'behind' ? 'Perlu Sinkron Parsial' : t.state === 'excess' ? 'Badilum > Lokal' : 'Bug MIS' }}
                             </span>
+                            <button
+                                v-if="t.state === 'behind'"
+                                type="button"
+                                class="eis-mis-sync-btn"
+                                :disabled="misSyncBusyTable === t.tabel"
+                                @click="syncMisTableNow(t.tabel)"
+                            >
+                                {{ misSyncBusyTable === t.tabel ? 'Mengirim…' : 'Kirim ke MIS' }}
+                            </button>
                         </li>
                     </ul>
                 </section>
@@ -1084,15 +1691,34 @@ onBeforeUnmount(() => {
                 </section>
                 <div class="eis-local-bar">
                     <h3>Pemeriksaan SIPP lokal</h3>
-                    <span v-if="localContext?.checkedAt">Diperiksa {{ formatTime(localContext.checkedAt) }}</span>
+                    <div class="eis-local-bar-tools">
+                        <div v-if="localContext?.kind === 'compliance' && snapshot?.fetchedAt" class="eis-cutoff-pills" role="group" aria-label="Batas waktu pembacaan SIPP">
+                            <button type="button" :aria-pressed="!drawerAsOfSnapshot" :disabled="checking" @click="drawerAsOfSnapshot && toggleDrawerAsOf()">SIPP Live</button>
+                            <button type="button" :aria-pressed="drawerAsOfSnapshot" :disabled="checking" @click="!drawerAsOfSnapshot && toggleDrawerAsOf()">Per Tanggal Snapshot ({{ snapshot.fetchedAt.slice(0, 10) }})</button>
+                        </div>
+                        <span v-if="localContext?.checkedAt">Diperiksa {{ formatTime(localContext.checkedAt) }}</span>
+                    </div>
                 </div>
+                <div v-if="result?.sshUnavailable" class="eis-ssh-retry" role="alert">
+                    <span>Koneksi pembacaan langsung SIPP (SSH/DB) sedang sibuk atau gagal sementara.</span>
+                    <button type="button" class="eis-secondary" :disabled="checking" @click="fetchCurrentFindings">Coba Baca Ulang SIPP</button>
+                </div>
+                <section v-if="localContext?.kind === 'satker_sync'" class="eis-satker-sync-box" aria-label="Riwayat sinkronisasi satker">
+                    <dl class="eis-times">
+                        <div><dt>Terakhir dijalankan</dt><dd>{{ formatTime(localContext.syncInfo?.lastRunAt) }}</dd></div>
+                        <div><dt>Terakhir sukses kirim data</dt><dd>{{ formatTime(localContext.syncInfo?.lastDataSuccessAt) }}</dd></div>
+                        <div><dt>Status terakhir</dt><dd>{{ localContext.syncInfo?.lastStatus || 'Belum tercatat' }}</dd></div>
+                        <div><dt>Sinkron berhasil di bulan ini</dt><dd>{{ localContext.syncInfo?.dataOkInPeriod ?? 0 }} / {{ localContext.syncInfo?.runsInPeriod ?? 0 }} kali</dd></div>
+                    </dl>
+                    <RouterLink :to="{ name: 'SyncMonitor' }" class="eis-sync-jump-link">Lihat Detail &amp; Jalankan Sinkron di Monitoring Sinkron →</RouterLink>
+                </section>
                 <div v-if="checking" class="eis-audit-skeleton" role="status" aria-label="Memeriksa data SIPP lokal">
                     <span class="eis-skeleton-bar" style="width: 46%"></span>
                     <span class="eis-skeleton-bar" style="width: 88%"></span>
                     <span class="eis-skeleton-bar" style="width: 72%"></span>
                     <span class="eis-skeleton-bar" style="width: 60%"></span>
                 </div>
-                <EisComplianceList v-else-if="localContext?.kind === 'compliance'" :audit="localContext" :return-context="{ from: 'eis', period, tab: active }" />
+                <EisComplianceList v-else-if="localContext?.kind === 'compliance'" :audit="localContext" :return-context="{ from: 'eis', period, tab: active }" @remind-wa="sendWaReminder" />
                 <template v-else-if="result && !localContext?.summary">
                     <p class="eis-provenance" role="status"><strong>{{ localStatus[result.status] }}.</strong> {{ result.reason }}</p>
                     <p v-if="localCount !== null" class="eis-mismatch">{{ localCount }} temuan lokal{{ localCount !== selection.count ? `; angka resmi: ${selection.count}.` : '.' }}</p>
@@ -1111,7 +1737,8 @@ onBeforeUnmount(() => {
                     <EisScheduleList :kind="localContext.kind" :checked-at="localContext.checkedAt"
                         :snapshot-at="localContext.snapshotAt ?? null"
                         :return-context="{ from: 'eis', period, tab: active }"
-                        :rows="localContext.kind === 'witness' ? localContext.cohort?.rows ?? [] : localContext.rows" />
+                        :rows="localContext.kind === 'witness' ? localContext.cohort?.rows ?? [] : localContext.rows"
+                        @remind-wa="sendWaReminder" />
                     <details class="eis-method">
                         <summary>Cara membaca daftar ini</summary>
                         <p>{{ result.reason }} Jadwal hari ini dan mendatang tidak masuk kelompok “Perlu dicek” kecuali BAS yang sudah diunggah untuk sidang yang belum terlaksana. Tanggal yang sudah lewat juga bukan bukti sidang terlaksana.</p>
@@ -1163,15 +1790,17 @@ onBeforeUnmount(() => {
                             :aria-controls="`eis-evidence-${index}`" @click="evidence = evidence === finding ? null : finding">
                             {{ finding.nomorPerkara || 'Bukti perkara' }} <span>{{ evidence === finding ? '−' : '+' }}</span>
                         </button>
-                        <div v-show="evidence === finding" :id="`eis-evidence-${index}`" class="eis-evidence">
-                            <p>{{ finding.reason }}</p>
-                            <dl class="eis-times">
-                                <div v-for="(field, fieldIndex) in finding.fields" :key="fieldIndex"><dt>{{ field.label }}</dt><dd>{{ field.value }}</dd></div>
-                            </dl>
-                            <RouterLink v-if="Number.isSafeInteger(finding.id) && finding.id > 0" :to="{ name: 'Data', query: { perkara: finding.id, from: 'eis', period, tab: active } }">
-                                Buka detail di Dashboard
-                            </RouterLink>
-                        </div>
+                        <Transition name="ns-pop">
+                            <div v-if="evidence === finding" :id="`eis-evidence-${index}`" class="eis-evidence">
+                                <p>{{ finding.reason }}</p>
+                                <dl class="eis-times">
+                                    <div v-for="(field, fieldIndex) in finding.fields" :key="fieldIndex"><dt>{{ field.label }}</dt><dd>{{ field.value }}</dd></div>
+                                </dl>
+                                <RouterLink v-if="Number.isSafeInteger(finding.id) && finding.id > 0" :to="{ name: 'Data', query: { perkara: finding.id, from: 'eis', period, tab: active } }">
+                                    Buka detail di Dashboard
+                                </RouterLink>
+                            </div>
+                        </Transition>
                     </li>
                 </ul>
                 <details class="eis-about">
@@ -1189,10 +1818,13 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.eis-score-mom { font-size: .78rem; font-weight: 700; color: var(--text); white-space: nowrap; }
-.eis-score-mom[data-trend='up'], .eis-pillar-mom[data-trend='up'] { color: var(--success); }
-.eis-score-mom[data-trend='down'], .eis-pillar-mom[data-trend='down'] { color: var(--danger); }
-.eis-score-mom[data-trend='flat'], .eis-pillar-mom[data-trend='flat'] { color: var(--text-2); font-weight: 600; }
+.eis-score-mom { font-size: .74rem; font-weight: 700; color: var(--text); white-space: nowrap; background: var(--surface-2); }
+.eis-score-mom[data-trend='up'] { background: var(--success-soft); color: var(--success); }
+.eis-score-mom[data-trend='down'] { background: var(--danger-soft); color: var(--danger); }
+.eis-score-mom[data-trend='flat'] { background: var(--surface-2); color: var(--text-2); font-weight: 600; }
+.eis-pillar-mom[data-trend='up'] { color: var(--success); }
+.eis-pillar-mom[data-trend='down'] { color: var(--danger); }
+.eis-pillar-mom[data-trend='flat'] { color: var(--text-2); font-weight: 600; }
 /* Version banner (full border + pill, no side stripe) */
 .eis-version-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem 1rem; padding: .75rem 1.05rem; border: 1px solid color-mix(in srgb, var(--warn) 42%, transparent); border-radius: 12px; background: color-mix(in srgb, var(--warn-soft) 75%, var(--bg2)); color: var(--text); font-size: .86rem; }
 .eis-version-title { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; }
@@ -1200,16 +1832,17 @@ onBeforeUnmount(() => {
 .eis-version-meta { color: var(--text-2); font-size: .82rem; }
 .eis-version-banner code { font-family: var(--font-mono); font-weight: 700; color: var(--warn); }
 
-/* Insight strip & collapsible cards */
-.eis-insight-strip { display: flex; flex-wrap: wrap; gap: .35rem; }
-.eis-insight-btn { display: flex; align-items: center; gap: .35rem; padding: .34rem .72rem; border: 1px solid var(--control-border, var(--border)); border-radius: var(--radius-md, 8px); background: var(--control-bg, var(--bg2)); box-shadow: var(--control-shadow, none); color: var(--text-2); font: inherit; font-size: .83rem; font-weight: 550; text-align: start; white-space: nowrap; transition: border-color 160ms ease, background-color 160ms ease, color 160ms ease, transform 120ms ease; }
-.eis-insight-btn:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); background: var(--control-hover, var(--surface-2)); color: var(--text); }
-.eis-insight-btn:active { transform: scale(0.99); }
-.eis-insight-btn strong { color: var(--text); font-variant-numeric: tabular-nums; font-weight: 750; font-size: .8rem; }
-.eis-insight-btn::after { content: '▾'; font-size: .68rem; opacity: .65; }
+/* Tactical Telemetry Strip & collapsible cards */
+.eis-insight-strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; border: 1px solid var(--border); border-radius: var(--radius-md, 9px); background: var(--bg2); box-shadow: var(--control-shadow, none); overflow: hidden; }
+.eis-insight-btn { position: relative; display: flex; align-items: center; justify-content: space-between; gap: .4rem; min-height: 36px; padding: .35rem .8rem; border: 0; background: transparent; color: var(--text-2); font: inherit; font-size: .81rem; font-weight: 600; text-align: start; white-space: nowrap; transition: background-color 150ms ease, color 150ms ease; }
+.eis-insight-btn + .eis-insight-btn { border-inline-start: 1px solid var(--border-soft, var(--border)); }
+.eis-insight-btn:hover { background: var(--p3-cobalt-soft, var(--surface-2)); color: var(--text); }
+.eis-insight-btn:active { background: var(--accent-soft); }
+.eis-insight-btn strong { color: var(--text); font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-weight: 700; font-size: .78rem; margin-inline-start: auto; }
+.eis-insight-btn::after { content: '▾'; font-size: .66rem; opacity: .65; margin-inline-start: .2rem; }
 .eis-insight-btn.is-active::after { content: '▴'; opacity: 1; }
-.eis-insight-btn.is-active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
-.eis-insight-btn.is-active strong { color: var(--accent); }
+.eis-insight-btn.is-active { background: var(--p3-cobalt-soft, var(--accent-soft)); color: var(--p3-text-accent, var(--accent)); box-shadow: inset 0 -2px 0 var(--p3-cyan, var(--accent)); }
+.eis-insight-btn.is-active strong { color: var(--p3-text-accent, var(--accent)); }
 .eis-insight-btn.is-alert strong { color: var(--danger); }
 .eis-insight-card { display: grid; gap: .8rem; padding: 1rem 1.15rem; border: 1px solid var(--border); border-radius: var(--radius-lg, 12px); background: var(--bg2); }
 .eis-insight-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem 1rem; }
@@ -1223,25 +1856,30 @@ onBeforeUnmount(() => {
 .eis-mis-badge[data-state='known_bug'] { background: var(--warn-soft); color: var(--warn); }
 .eis-sim-gain { color: var(--success); font-weight: 700; }
 .eis-trend-jump { border: 0; padding: 0; background: none; color: var(--accent); font: inherit; font-weight: 650; text-align: start; cursor: pointer; text-decoration: underline; text-underline-offset: .16em; }
-.eis-mis-drawer-box { display: grid; gap: .4rem; padding: .7rem .85rem; border: 1px solid var(--border); border-radius: 10px; background: var(--bg3); font-size: .82rem; }
+.eis-mis-drawer-box { display: grid; gap: .45rem; padding: .85rem 0 0; border-top: 1px solid var(--border-soft, var(--border)); font-size: .83rem; }
 .eis-mis-drawer-box ul { margin: 0; padding-left: 1.15rem; display: grid; gap: .3rem; }
 
-/* Toolbar & source status pill */
-.eis-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem 1.25rem; }
-.eis-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; }
+/* Toolbar & source status pill (unified 36px rhythm) */
+.eis-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .65rem 1rem; }
+.eis-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
 .eis-period-wrap { display: inline-flex; align-items: center; gap: .5rem; }
 .eis-period-caption { font-size: .8rem; font-weight: 650; color: var(--text-2); }
-.eis-period-picker { display: inline-flex; align-items: center; height: 2.55rem; border: 1px solid var(--control-border, var(--border)); border-radius: var(--radius-md, 8px); background: var(--control-bg, var(--bg2)); box-shadow: var(--control-shadow, none); overflow: hidden; }
-.eis-period-step { min-height: 0; height: 100%; width: 2.15rem; border: 0; background: transparent; color: var(--text-2); font: inherit; font-size: 1.05rem; font-weight: 700; display: grid; place-items: center; transition: background-color 140ms ease, color 140ms ease; }
+.eis-period-picker { display: inline-flex; align-items: center; height: 36px; border: 1px solid var(--control-border, var(--border)); border-radius: var(--radius-md, 8px); background: var(--control-bg, var(--bg2)); box-shadow: var(--control-shadow, none); overflow: hidden; }
+.eis-period-step { min-height: 0; height: 100%; width: 2rem; border: 0; background: transparent; color: var(--text-2); font: inherit; font-size: 1.05rem; font-weight: 700; display: grid; place-items: center; transition: background-color 140ms ease, color 140ms ease; }
 .eis-period-step:hover:not(:disabled) { background: var(--control-hover, var(--surface-2)); color: var(--accent); }
 .eis-period-step:disabled { opacity: .4; cursor: not-allowed; }
 .eis-period-center { position: relative; height: 100%; display: flex; align-items: center; border-inline: 1px solid var(--border-soft, var(--border)); }
-.eis-period-label-btn { min-height: 0; height: 100%; display: inline-flex; align-items: center; gap: .45rem; padding: 0 .8rem; border: 0; background: transparent; color: var(--text); font: inherit; font-size: .88rem; font-weight: 650; text-transform: capitalize; white-space: nowrap; transition: background-color 140ms ease, color 140ms ease; }
+.eis-period-label-btn { min-height: 0; height: 100%; display: inline-flex; align-items: center; gap: .45rem; padding: 0 .75rem; border: 0; background: transparent; color: var(--text); font: inherit; font-size: .86rem; font-weight: 650; text-transform: capitalize; white-space: nowrap; transition: background-color 140ms ease, color 140ms ease; }
 .eis-period-label-btn:hover { background: var(--control-hover, var(--surface-2)); color: var(--accent); }
 .eis-period-caret { font-size: .72rem; color: var(--text-2); }
 .eis-period-native { position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0; opacity: 0; pointer-events: none; }
-.eis-primary, .eis-secondary { min-height: 2.55rem; padding: .42rem .8rem; border: 1px solid var(--control-border, var(--border)); border-radius: var(--radius-md, 8px); background: var(--control-bg, var(--bg2)); box-shadow: var(--control-shadow, none); color: var(--text); font: inherit; transition: border-color 150ms ease, background-color 150ms ease, transform 120ms ease; }
-.eis-primary { position: relative; overflow: hidden; display: inline-flex; align-items: center; gap: .45rem; background: var(--p3-slash-grad, var(--accent)); color: #fff; border-color: transparent; box-shadow: 0 3px 10px -2px var(--accent-glow); font-size: .87rem; font-weight: 700; }
+.eis-primary, .eis-secondary { display: inline-flex; align-items: center; justify-content: center; gap: .45rem; min-height: 0; height: 36px; padding: 0 .85rem; border: 1px solid var(--control-border, var(--border)); border-radius: var(--radius-md, 8px); background: var(--control-bg, var(--bg2)); box-shadow: var(--control-shadow, none); color: var(--text); font: inherit; font-size: .85rem; font-weight: 600; white-space: nowrap; transition: border-color 150ms ease, background-color 150ms ease, transform 120ms ease; }
+.eis-secondary:hover:not(:disabled), .eis-secondary.is-open { border-color: var(--p3-cyan, var(--accent)); background: var(--control-hover, var(--surface-2)); }
+.eis-primary { position: relative; overflow: hidden; background: var(--p3-slash-grad, var(--accent)); color: #fff; border-color: transparent; box-shadow: 0 3px 10px -2px var(--accent-glow); font-weight: 700; }
+.eis-export-wrap { position: relative; }
+.eis-export-popover { position: absolute; top: calc(100% + 6px); right: 0; z-index: var(--z-dropdown, 1200); min-width: 196px; padding: 6px; border-radius: 10px; border: 1px solid var(--border); border-top: 2px solid var(--p3-cyan, var(--accent)); background: var(--bg2, var(--bg-2)); box-shadow: 0 14px 36px rgba(2, 12, 32, 0.28); display: grid; gap: 2px; }
+.eis-export-item { display: flex; align-items: center; width: 100%; min-height: 0; padding: 8px 10px; border: 0; border-radius: 6px; background: transparent; color: var(--text); font: inherit; font-size: .84rem; font-weight: 600; text-align: left; text-decoration: none; cursor: pointer; transition: background-color 140ms ease, color 140ms ease; }
+.eis-export-item:hover { background: var(--surface-2); color: var(--accent); }
 .eis-primary::after { content: ''; position: absolute; inset: 0 auto 0 -45%; width: 38%; background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.28), transparent); transform: translateX(-140%) skewX(-24deg); pointer-events: none; }
 .eis-primary:hover:not(:disabled)::after { animation: ns-p3-sheen 440ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both; }
 .eis-primary:hover:not(:disabled) { filter: brightness(1.06); }
@@ -1249,25 +1887,25 @@ onBeforeUnmount(() => {
 .eis-spinner { width: 14px; height: 14px; border: 2px solid color-mix(in srgb, var(--text-tooltip) 30%, transparent); border-top-color: var(--text-tooltip); border-radius: 50%; animation: eis-spin 700ms linear infinite; }
 .eis-micro-spinner { width: 10px; height: 10px; border: 1.5px solid color-mix(in srgb, var(--accent) 28%, transparent); border-top-color: var(--accent); border-radius: 50%; animation: eis-spin 700ms linear infinite; flex-shrink: 0; }
 @keyframes eis-spin { to { transform: rotate(360deg); } }
-.eis-source { display: inline-flex; align-items: center; gap: .5rem; height: 2.55rem; padding: 0 .85rem; border: 1px solid var(--border); border-radius: var(--radius-md, 8px); background: var(--bg2); font-size: .82rem; white-space: nowrap; }
+.eis-source { display: inline-flex; align-items: center; gap: .4rem; height: 36px; padding: 0 .85rem; border: 1px solid var(--border); border-radius: var(--radius-md, 8px); background: var(--bg2); font-size: .82rem; white-space: nowrap; }
 .eis-source-dot { width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--success); box-shadow: 0 0 8px color-mix(in srgb, var(--success) 55%, transparent); }
 .eis-source[data-state='unavailable'] .eis-source-dot { background: var(--danger); box-shadow: 0 0 8px color-mix(in srgb, var(--danger) 55%, transparent); }
 .eis-source-inline { color: var(--text); font-variant-numeric: tabular-nums; }
 .eis-count-inline { font-size: .8rem; font-weight: 600; color: var(--text-2); white-space: nowrap; font-variant-numeric: tabular-nums; }
-.eis-age { margin-inline-start: .55rem; padding: .12rem .45rem; border: 1px solid var(--border); border-radius: 999px; color: var(--text-2); font-size: .72rem; font-weight: 650; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.eis-age[data-stale='true'] { border-color: color-mix(in srgb, var(--warn) 45%, transparent); background: var(--warn-soft); color: var(--warn); }
+.eis-age { margin-inline-start: .1rem; padding: 0; border: 0; background: transparent; color: var(--text-2); font-size: .78rem; font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.eis-age[data-stale='true'] { color: var(--warn); font-weight: 700; }
 
 /* Indicators list & readability */
-.eis-toolbar-switches { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.eis-toolbar-switches { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; margin-left: auto; padding-bottom: 6px; }
 .eis-search-wrap { position: relative; display: inline-flex; align-items: center; }
-.eis-search-input { min-height: 2.05rem; width: 11.5rem; padding: .28rem 1.75rem .28rem .65rem; border: 1px solid var(--control-border, var(--border)); border-radius: var(--radius-md, 8px); background: var(--control-bg, var(--bg2)); box-shadow: var(--control-shadow, none); color: var(--text); font: inherit; font-size: .8rem; transition: border-color 150ms ease, width 180ms ease; }
+.eis-search-input { min-height: 0; height: 32px; width: 10.25rem; padding: .24rem 1.75rem .24rem .62rem; border: 1px solid var(--control-border, var(--border)); border-radius: var(--radius-md, 8px); background: var(--control-bg, var(--bg2)); box-shadow: var(--control-shadow, none); color: var(--text); font: inherit; font-size: .8rem; transition: border-color 150ms ease, box-shadow 150ms ease, width 180ms ease; }
 .eis-search-input::placeholder { color: var(--text-2); opacity: 1; }
-.eis-search-input:focus { border-color: var(--accent); outline: none; width: 13.5rem; }
+.eis-search-input:focus { border-color: var(--p3-cyan, var(--accent)); box-shadow: 0 0 0 3px var(--accent-soft); outline: none; width: 12rem; }
 .eis-search-clear { position: absolute; right: 5px; top: 50%; transform: translateY(-50%); width: 20px; height: 20px; min-height: 0; display: grid; place-items: center; padding: 0; border: 0; border-radius: 5px; background: transparent; color: var(--text-3); font-size: .95rem; line-height: 1; cursor: pointer; transition: color 140ms ease, background-color 140ms ease; }
 .eis-search-clear:hover { color: var(--text); background: var(--surface-2); }
-.eis-sort-loss-btn { padding: .34rem .7rem; border: 1px solid var(--control-border, var(--border)); border-radius: var(--radius-md, 8px); background: var(--control-bg, var(--bg2)); box-shadow: var(--control-shadow, none); color: var(--text-2); font: inherit; font-size: .8rem; font-weight: 600; transition: all 150ms ease; }
+.eis-sort-loss-btn { min-height: 0; height: 32px; padding: 0 .65rem; border: 1px solid var(--control-border, var(--border)); border-radius: var(--radius-md, 8px); background: var(--control-bg, var(--bg2)); box-shadow: var(--control-shadow, none); color: var(--text-2); font: inherit; font-size: .78rem; font-weight: 600; transition: all 150ms ease; }
 .eis-sort-loss-btn[aria-pressed='true'] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 700; }
-.eis-satker-badge { display: inline-block; flex: none; padding: .14rem .45rem; border-radius: 6px; background: var(--bg3); border: 1px solid var(--border); color: var(--text-2); font-size: .72rem; font-weight: 600; white-space: nowrap; }
+.eis-meta-dot { font-size: .78rem; color: var(--text-2); font-weight: 500; white-space: nowrap; }
 .eis-audit-btn { display: inline-flex; align-items: center; padding: 0; border: 0; background: none; color: var(--accent); font: inherit; font-size: .78rem; font-weight: 700; white-space: nowrap; text-decoration: underline; text-underline-offset: .18em; }
 .eis-audit-btn:hover:not(:disabled) { color: color-mix(in srgb, var(--accent) 80%, var(--text)); }
 .eis-compare table { width: 100%; border-collapse: collapse; font-size: .84rem; }
@@ -1290,11 +1928,28 @@ onBeforeUnmount(() => {
 /* Hero & Score Summary */
 .eis-hero { display: grid; border: 1px solid var(--border); border-radius: var(--radius-lg, 12px); background: var(--bg2); box-shadow: var(--card-shadow, none); overflow: hidden; }
 .eis-hero-top { position: relative; overflow: hidden; display: flex; justify-content: space-between; align-items: center; gap: 1rem 1.5rem; flex-wrap: wrap; padding: 1.2rem 1.45rem; }
-.eis-hero-top::after { content: ''; position: absolute; top: -18px; right: 270px; width: 120px; height: 150%; background: linear-gradient(160deg, color-mix(in srgb, var(--p3-cyan, var(--accent)) 8%, transparent), transparent 72%); clip-path: polygon(36% 0, 100% 0, 64% 100%, 0% 100%); pointer-events: none; }
-.eis-hero-copy { position: relative; z-index: 1; display: grid; gap: .25rem; min-width: 0; padding-left: 12px; border-left: 4px solid var(--p3-cyan, var(--accent)); }
+.eis-hero-art { position: absolute; right: 185px; top: 50%; transform: translateY(-50%); height: 148%; width: auto; max-width: 310px; object-fit: cover; opacity: 0.14; pointer-events: none; z-index: 0; -webkit-mask-image: linear-gradient(95deg, transparent 0%, rgba(0, 0, 0, 0.85) 38%, rgba(0, 0, 0, 0.85) 70%, transparent 100%); mask-image: linear-gradient(95deg, transparent 0%, rgba(0, 0, 0, 0.85) 38%, rgba(0, 0, 0, 0.85) 70%, transparent 100%); }
+.eis-hero-top::after { content: ''; position: absolute; top: -18px; right: 270px; width: 120px; height: 150%; background: linear-gradient(160deg, color-mix(in srgb, var(--p3-cyan, var(--accent)) 8%, transparent), transparent 72%); clip-path: polygon(36% 0, 100% 0, 64% 100%, 0% 100%); pointer-events: none; animation: eis-caustic-drift 12s ease-in-out infinite alternate; }
+@keyframes eis-caustic-drift {
+    from { transform: translate3d(-6px, 0, 0); }
+    to { transform: translate3d(8px, 4px, 0); }
+}
+.eis-hero-copy { position: relative; z-index: 1; display: grid; gap: .25rem; min-width: 0; padding-left: 14px; }
+.eis-hero-copy::before { content: ''; position: absolute; left: 0; top: 2px; bottom: 2px; width: 4px; border-radius: 2px; background: var(--p3-cyan, var(--accent)); transform-origin: top center; animation: ns-p3-card-in 260ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both; }
 .eis-hero-copy h1 { font-family: var(--font-display); font-size: var(--text-page-title, 1.85rem); font-weight: 700; letter-spacing: var(--tracking-page-title, -0.025em); line-height: 1.15; }
 .eis-hero-sub, .eis-subtitle { color: var(--text-2); font-size: .9rem; }
-.eis-score { display: flex; align-items: center; flex: none; padding-inline-start: 1.35rem; border-inline-start: 1px solid var(--border); min-width: 210px; }
+.eis-score { position: relative; z-index: 1; overflow: hidden; display: flex; align-items: center; gap: .85rem; flex: none; padding-inline-start: 1.25rem; border-inline-start: 1px solid var(--border); min-width: 240px; }
+.eis-score-gauge { position: relative; flex: none; width: 68px; height: 68px; display: grid; place-items: center; }
+.eis-gauge-svg { display: block; transform: rotate(130deg); }
+.eis-gauge-track { stroke: color-mix(in srgb, var(--border) 90%, transparent); }
+.eis-gauge-fill { stroke: var(--p3-cyan, var(--accent)); transition: stroke-dashoffset 480ms cubic-bezier(0.16, 1, 0.3, 1); filter: drop-shadow(0 0 6px color-mix(in srgb, var(--p3-cyan, var(--accent)) 40%, transparent)); }
+.eis-gauge-tick-ring { stroke: color-mix(in srgb, var(--text-2) 45%, transparent); }
+.eis-gauge-shock { position: absolute; inset: 4px; border-radius: 999px; border: 1.5px solid var(--p3-cyan, var(--accent)); opacity: 0; pointer-events: none; animation: ns-gauge-shockwave 620ms 120ms cubic-bezier(0.16, 1, 0.3, 1) both; }
+@keyframes ns-gauge-shockwave {
+    0% { opacity: 0.72; transform: scale(0.75); }
+    100% { opacity: 0; transform: scale(1.28); }
+}
+.eis-score::after { content: ''; position: absolute; inset: 0 auto 0 -45%; width: 34%; background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--p3-cyan, var(--accent)) 18%, transparent), transparent); transform: translateX(-140%) skewX(-24deg); animation: ns-p3-sheen 600ms 160ms cubic-bezier(0.16, 1, 0.3, 1) both; pointer-events: none; }
 .eis-score-meta { display: grid; justify-items: end; text-align: end; gap: .16rem; width: 100%; }
 .eis-score-label { color: var(--text-2); font-size: .82rem; font-weight: 600; }
 .eis-score-value { font-family: var(--font-display); line-height: 1.05; font-size: 2.25rem; font-weight: 700; color: var(--accent); font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -1305,6 +1960,8 @@ onBeforeUnmount(() => {
 /* Pillars summary strip (passive; category switching is owned by tabs below) */
 .eis-pillars { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-top: 1px solid var(--border); background: var(--surface-2); }
 .eis-pillar { position: relative; padding: 0; color: var(--text); text-align: start; transition: background-color 180ms ease, box-shadow 180ms ease; }
+.eis-pillar.is-clickable { cursor: pointer; }
+.eis-pillar.is-clickable:hover { background: color-mix(in srgb, var(--p3-cyan, var(--accent)) 6%, var(--bg-2)); }
 .eis-pillar + .eis-pillar { border-inline-start: 1px solid var(--border); }
 .eis-pillar-inner { display: grid; gap: .24rem; padding: .9rem 1.15rem; }
 .eis-pillar.is-active { background: var(--bg-2); box-shadow: inset 0 3px 0 var(--accent); }
@@ -1319,31 +1976,46 @@ onBeforeUnmount(() => {
 .eis-pillar-bar { height: 3px; margin-top: .28rem; border-radius: 999px; background: color-mix(in srgb, var(--border) 85%, transparent); overflow: hidden; }
 .eis-pillar-bar > span { display: block; width: 100%; height: 100%; border-radius: inherit; background: var(--accent); transform-origin: left center; transition: transform 480ms cubic-bezier(0.16, 1, 0.3, 1); }
 
-/* Tabs */
-.eis-tabs-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .4rem .9rem; border-bottom: 2px solid var(--border); padding-bottom: 0; }
+/* Tabs & unified rail */
+.eis-tabs-rail { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: .6rem 1rem; border-bottom: 2px solid var(--border); padding-bottom: 0; }
 .eis-tabs { position: relative; display: flex; gap: .3rem; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; }
-.eis-tab-slider { position: absolute; left: 0; bottom: 0; height: 3px; clip-path: polygon(1px 0, 100% 0, calc(100% - 1px) 100%, 0 100%); background: var(--p3-cyan, #38bdf8); box-shadow: 0 -1px 8px color-mix(in srgb, var(--p3-cyan, #38bdf8) 45%, transparent); pointer-events: none; z-index: 2; transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), width 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease; }
-.eis-tabs button { position: relative; z-index: 1; flex: 0 0 auto; padding: 10px 18px; border: 0; background: transparent; color: var(--text-2); font-family: var(--font-display); font-size: .96rem; font-weight: 700; letter-spacing: -.01em; clip-path: polygon(9px 0, 100% 0, calc(100% - 9px) 100%, 0 100%); transition: color 150ms ease, background-color 180ms ease; }
+.eis-tab-slider { position: absolute; left: 0; bottom: 0; height: 3px; clip-path: polygon(1px 0, 100% 0, calc(100% - 1px) 100%, 0 100%); background: var(--p3-cyan, #38bdf8); box-shadow: 0 -1px 8px color-mix(in srgb, var(--p3-cyan, #38bdf8) 45%, transparent); pointer-events: none; z-index: 2; transition: transform 240ms cubic-bezier(0.16, 1, 0.3, 1), width 240ms cubic-bezier(0.16, 1, 0.3, 1), opacity 160ms ease; }
+.eis-tab-slider::before { content: ''; position: absolute; left: 3px; right: -4px; top: -35px; height: 34px; border: 1px solid color-mix(in srgb, var(--p3-cyan, #38bdf8) 55%, transparent); clip-path: polygon(9px 0, 100% 0, calc(100% - 9px) 100%, 0 100%); opacity: 0.72; pointer-events: none; }
+.eis-tab-slider::after { content: ''; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.92), var(--p3-cyan, #38bdf8)); clip-path: inherit; pointer-events: none; transform-origin: center center; opacity: 0; }
+.eis-tab-slider.is-gliding::after { opacity: 1; animation: ns-slider-smear-x 220ms cubic-bezier(0.16, 1, 0.3, 1) both; }
+.eis-tabs button { position: relative; z-index: 1; flex: 0 0 auto; overflow: hidden; padding: 10px 18px; border: 0; background: transparent; color: var(--text-2); font-family: var(--font-display); font-size: .96rem; font-weight: 700; letter-spacing: -.01em; clip-path: polygon(9px 0, 100% 0, calc(100% - 9px) 100%, 0 100%); transition: color 150ms ease, background-color 180ms ease; }
 .eis-tabs button:hover:not([aria-selected='true']) { color: var(--text); background: var(--p3-cobalt-soft, var(--accent-soft)); }
-.eis-tabs button[aria-selected='true'] { background: var(--p3-slash-grad, var(--accent)); color: #fff; font-weight: 700; }
-.eis-panel { min-width: 0; animation: ns-p3-tab-in 210ms cubic-bezier(0.16, 1, 0.3, 1) both; }
+.eis-tabs button[aria-selected='true'] { background: var(--p3-slash-grad, var(--accent)); color: #fff; font-weight: 700; animation: ns-cyan-edge-flash 260ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both; }
+.eis-tabs button[aria-selected='true']::before { content: ''; position: absolute; inset: 0 auto 0 -45%; width: 36%; background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.34), transparent); transform: translateX(-140%) skewX(-24deg); animation: ns-slash-lock 240ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both; pointer-events: none; }
+.eis-panel { min-width: 0; animation: ns-p3-tab-in 200ms cubic-bezier(0.16, 1, 0.3, 1) both; }
+.eis-panel[data-dir='back'] { animation: eis-tab-back 200ms cubic-bezier(0.16, 1, 0.3, 1) both; }
+@keyframes eis-tab-back {
+    from { opacity: 0; transform: translateX(-10px); clip-path: polygon(0 0, 97% 0, 100% 100%, 0 100%); }
+    to { opacity: 1; transform: translateX(0); clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%); }
+}
 
 .eis-register-bar, .eis-local-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .5rem .8rem; }
 .eis-register-bar { margin-bottom: .55rem; }
 .eis-register-count { color: var(--text-2); font-size: .82rem; }
 .eis-register-bar span, .eis-local-bar span { color: var(--text-2); font-size: .82rem; }
-.eis-switch { display: flex; padding: .2rem; gap: .15rem; background: var(--bg3); border: 1px solid var(--border); border-radius: var(--radius-md, 8px); }
-.eis-switch button { background: transparent; color: var(--text-2); padding: .28rem .62rem; border: 1px solid transparent; border-radius: var(--radius-sm, 6px); font: inherit; font-size: .8rem; transition: all 140ms ease; }
-.eis-switch button[aria-pressed='true'] { background: var(--bg2); color: var(--text); border-color: var(--border); font-weight: 700; }
+.eis-switch { position: relative; display: flex; flex-wrap: nowrap; overflow-x: auto; padding: .2rem; gap: .15rem; background: var(--bg3); border: 1px solid var(--border); border-radius: var(--radius-md, 8px); }
+.eis-switch-glider { position: absolute; top: .2rem; bottom: .2rem; left: 0; border-radius: var(--radius-sm, 6px); background: var(--bg2); border: 1px solid var(--border); box-shadow: 0 1px 2px rgba(12, 27, 51, 0.08); pointer-events: none; z-index: 0; transition: transform 180ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)), width 180ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)), opacity 140ms ease; }
+.eis-switch button { position: relative; z-index: 1; background: transparent; color: var(--text-2); padding: .28rem .62rem; border: 1px solid transparent; border-radius: var(--radius-sm, 6px); font: inherit; font-size: .8rem; white-space: nowrap; transition: color 140ms ease; }
+.eis-switch button[aria-pressed='true'] { color: var(--text); font-weight: 700; }
 .eis-switch button span { color: inherit; margin-left: .18rem; font-weight: 700; }
 
 /* Indicator cards list */
 .eis-register { position: relative; border: 1px solid var(--border); border-top: 2px solid color-mix(in srgb, var(--p3-cyan, var(--accent)) 42%, var(--border)); border-radius: var(--radius-lg, 12px); background: var(--bg2); box-shadow: var(--card-shadow, none); overflow: hidden; }
-.eis-indicator { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); align-items: center; gap: .65rem 1.4rem; padding: 1.05rem 1.25rem; animation: ns-p3-row-in 180ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both; animation-delay: calc(var(--row-idx, 0) * 18ms); transition: background-color 160ms ease, box-shadow 160ms ease; }
+.eis-indicator { position: relative; display: grid; grid-template-columns: minmax(0, 1.45fr) auto; align-items: center; gap: .65rem 1.4rem; padding: 1rem 1.25rem; animation: ns-p3-row-in 180ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both; animation-delay: calc(var(--row-idx, 0) * 18ms); transition: background-color 160ms ease; }
+.eis-indicator::before { content: ''; position: absolute; left: 0; top: 4px; bottom: 4px; width: 3px; border-radius: 0 2px 2px 0; background: var(--p3-cyan, var(--accent)); transform: scaleY(0.22); opacity: 0; transform-origin: center; transition: transform 140ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)), opacity 120ms ease; pointer-events: none; }
+.eis-indicator::after { content: ''; position: absolute; top: 7px; right: 7px; width: 10px; height: 10px; border-top: 2px solid var(--p3-cyan, var(--accent)); border-right: 2px solid var(--p3-cyan, var(--accent)); opacity: 0; transform: translate(3px, -3px); transition: opacity 150ms ease, transform 160ms cubic-bezier(0.16, 1, 0.3, 1); pointer-events: none; }
+.eis-indicator:hover::after { opacity: 0.9; transform: translate(0, 0); }
 .eis-indicator + .eis-indicator { border-top: 1px solid var(--border-soft, var(--border)); }
-.eis-indicator:hover { background: var(--row-hover, var(--p3-cobalt-soft, color-mix(in srgb, var(--surface-2) 60%, transparent))); box-shadow: inset 4px 0 0 var(--p3-cyan, var(--accent)); }
-.eis-indicator-lost { background: color-mix(in srgb, var(--danger-soft) 18%, transparent); box-shadow: inset 3px 0 0 var(--danger); }
-.eis-indicator-issue { background: color-mix(in srgb, var(--danger-soft) 28%, transparent); box-shadow: inset 3px 0 0 var(--danger); }
+.eis-indicator:hover { background-color: var(--row-hover, var(--p3-cobalt-soft, color-mix(in srgb, var(--surface-2) 60%, transparent))); background-image: linear-gradient(90deg, color-mix(in srgb, var(--p3-cyan, #38bdf8) 10%, transparent) 0%, transparent 60%); }
+.eis-indicator:hover::before { transform: scaleY(1); opacity: 1; }
+.eis-indicator-lost { background: color-mix(in srgb, var(--danger-soft) 18%, transparent); }
+.eis-indicator-issue { background: color-mix(in srgb, var(--danger-soft) 28%, transparent); }
+.eis-indicator-lost::before, .eis-indicator-issue::before { background: var(--danger); transform: scaleY(1); opacity: 1; }
 .eis-indicator-name { display: flex; align-items: center; gap: .4rem .55rem; flex-wrap: wrap; transition: transform 160ms var(--p3-ease, ease); }
 .eis-indicator:hover .eis-indicator-name { transform: translateX(2px); }
 .eis-indicator-name h3 { font-size: 1.04rem; font-weight: 700; line-height: 1.34; color: var(--text); }
@@ -1356,13 +2028,14 @@ onBeforeUnmount(() => {
 .eis-header-points { margin-inline-start: .55rem; vertical-align: middle; font-size: .82rem; }
 .eis-measures { display: grid; gap: .45rem; min-width: 0; }
 .eis-measure + .eis-measure { padding-top: .48rem; border-top: 1px solid var(--border-soft, var(--border)); }
-.eis-measure dl { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 0; margin: 0; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--border-soft, var(--border)); overflow: hidden; }
-.eis-measure dl > div { display: grid; gap: .18rem; padding: .5rem .78rem; border: 0; border-radius: 0; background: transparent; }
+.eis-measure dl { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 0; margin: 0; padding: 0; background: transparent; border: 0; border-radius: 0; }
+.eis-measure dl > div { display: grid; justify-items: end; text-align: end; gap: .12rem; padding: .15rem .78rem; min-width: 4.5rem; border: 0; border-radius: 0; background: transparent; }
+.eis-measure dl > div:last-child { padding-inline-end: 0; }
 .eis-measure dl > div + div { border-inline-start: 1px solid var(--border-soft, var(--border)); }
 .eis-measure dt { font-size: .72rem; font-weight: 600; color: var(--text-2); letter-spacing: .02em; overflow-wrap: anywhere; }
-.eis-measure dd { display: flex; align-items: center; min-height: 1.85rem; font-family: var(--font-mono); font-size: .98rem; font-weight: 700; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.eis-measure dd { display: flex; align-items: center; justify-content: flex-end; min-height: 1.75rem; font-family: var(--font-mono); font-size: .98rem; font-weight: 700; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .eis-measure [data-status='sesuai'] dd { color: var(--success); }
-.eis-submeasure { color: var(--text-2); font-size: .8rem; font-weight: 600; margin-bottom: .35rem !important; }
+.eis-submeasure { color: var(--text-2); font-size: .8rem; font-weight: 600; margin-bottom: .35rem !important; text-align: end; }
 .eis-conversion-value { font-weight: 750; color: var(--accent); }
 .eis-conversion-check { color: var(--text-2); }
 .eis-conversion-check small { display: block; margin-top: .1rem; font-size: .74rem; color: var(--text-2); font-variant-numeric: tabular-nums; }
@@ -1372,8 +2045,10 @@ onBeforeUnmount(() => {
 .eis-page th, .eis-page td { padding: .66rem .85rem; border-bottom: 1px solid var(--border-soft, var(--border)); text-align: start; }
 .eis-page thead th { background: var(--surface-2); color: var(--text-2); font-size: .78rem; letter-spacing: .045em; text-transform: uppercase; font-weight: 700; border-bottom: 1.5px solid var(--border); }
 .eis-page tbody tr { transition: background-color 140ms ease, box-shadow 140ms ease; }
-.eis-page tbody tr:hover { background: var(--row-hover, var(--p3-cobalt-soft)); box-shadow: inset 3px 0 0 var(--p3-cyan, var(--accent)); }
+.eis-page tbody tr:hover { background-color: var(--row-hover, var(--p3-cobalt-soft)); background-image: linear-gradient(90deg, color-mix(in srgb, var(--p3-cyan, #38bdf8) 10%, transparent) 0%, transparent 60%); box-shadow: inset 3px 0 0 var(--p3-cyan, var(--accent)); }
 .eis-page tbody tr:last-child > * { border-bottom: 0; }
+.eis-num-table :is(th, td):not(:first-child) { text-align: right; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.eis-num-table thead th:not(:first-child) { font-family: var(--font-sans); }
 
 /* Count button cells */
 .eis-count { display: inline-flex; align-items: center; justify-content: center; min-width: 2.35rem; min-height: 1.95rem; padding: .15rem .55rem; border: 1px solid var(--border); border-radius: 7px; background: var(--bg2); color: var(--text); font: inherit; font-size: .95rem; font-weight: 750; font-variant-numeric: tabular-nums; transition: border-color 140ms ease, background-color 140ms ease, transform 120ms ease, box-shadow 140ms ease; }
@@ -1381,18 +2056,28 @@ onBeforeUnmount(() => {
 .eis-count:active:not(:disabled) { transform: scale(0.96); }
 .eis-count-alert { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 42%, var(--border)); background: var(--danger-soft); }
 .eis-count-alert:hover:not(:disabled) { border-color: var(--danger); background: color-mix(in srgb, var(--danger) 24%, var(--bg2)); color: var(--danger); }
-.eis-empty { padding: 1rem; border: 1px solid var(--border); border-radius: 10px; background: var(--bg2); }
+.eis-empty { display: grid; justify-items: center; gap: .75rem; padding: 2.25rem 1rem; text-align: center; color: var(--text-2); }
 
 /* Drawer with smooth entrance & leave motion */
-.eis-drawer { position: fixed; inset: 0; margin: auto; width: min(58rem, calc(100% - 2rem)); max-width: none; max-height: calc(100dvh - 2rem); padding: 0; border: 1px solid var(--border); border-top: 3px solid var(--p3-cyan, var(--accent)); border-radius: 14px; background: var(--bg2); color: var(--text); box-shadow: 0 24px 80px rgb(0 0 0 / .45); overflow: auto; overscroll-behavior: contain; opacity: 0; transform: translateY(12px) scale(0.975); transition: opacity 220ms cubic-bezier(0.22, 1, 0.36, 1), transform 220ms cubic-bezier(0.22, 1, 0.36, 1), overlay 220ms allow-discrete, display 220ms allow-discrete; }
-.eis-drawer[open] { opacity: 1; transform: translateY(0) scale(1); }
-@starting-style { .eis-drawer[open] { opacity: 0; transform: translateY(12px) scale(0.975); } }
+.eis-drawer { position: fixed; inset: 0; margin: auto; width: min(58rem, calc(100% - 2rem)); max-width: none; max-height: calc(100dvh - 2rem); padding: 0; border: 1px solid color-mix(in srgb, var(--p3-cyan, var(--accent)) 42%, var(--border)); border-radius: 14px; background: var(--bg2); color: var(--text); box-shadow: 0 24px 80px rgb(0 0 0 / .45); overflow: auto; overscroll-behavior: contain; opacity: 0; transform: translateY(8px) translateX(6px); transition: opacity 190ms cubic-bezier(0.16, 1, 0.3, 1), transform 190ms cubic-bezier(0.16, 1, 0.3, 1), overlay 190ms allow-discrete, display 190ms allow-discrete; }
+.eis-drawer::before { content: ''; display: block; position: sticky; top: 0; left: 0; width: 100%; height: 2px; z-index: 4; background: linear-gradient(90deg, var(--p3-cyan, #38bdf8), var(--accent), transparent); transform-origin: left center; }
+.eis-drawer[open] { opacity: 1; transform: translateY(0) translateX(0); }
+.eis-drawer[open]::before { animation: ns-hud-laser-x 230ms cubic-bezier(0.16, 1, 0.3, 1) both; }
+@starting-style { .eis-drawer[open] { opacity: 0; transform: translateY(8px) translateX(6px); } }
 .eis-drawer::backdrop { background: rgb(4 10 22 / 0); backdrop-filter: blur(0px); transition: background-color 220ms ease, backdrop-filter 220ms ease, overlay 220ms allow-discrete, display 220ms allow-discrete; }
 .eis-drawer[open]::backdrop { background: rgb(4 10 22 / .64); backdrop-filter: blur(5px); }
 @starting-style { .eis-drawer[open]::backdrop { background: rgb(4 10 22 / 0); backdrop-filter: blur(0px); } }
 .eis-drawer-header { position: sticky; top: 0; z-index: 1; display: flex; align-items: flex-start; justify-content: space-between; gap: .7rem; padding: 1.05rem clamp(1rem, 3vw, 1.5rem); border-bottom: 1px solid var(--border); background: var(--bg2); }
 .eis-drawer-header h2 { margin-top: .2rem; font-size: clamp(1.15rem, 3vw, 1.6rem); line-height: 1.24; }
 .eis-drawer-body { display: grid; gap: .95rem; padding: 1.05rem clamp(1rem, 3vw, 1.5rem) 1.5rem; }
+.eis-drawer[open] .eis-drawer-body > * { animation: ns-drawer-cascade 220ms cubic-bezier(0.16, 1, 0.3, 1) both; }
+.eis-drawer[open] .eis-drawer-body > *:nth-child(2) { animation-delay: 35ms; }
+.eis-drawer[open] .eis-drawer-body > *:nth-child(3) { animation-delay: 70ms; }
+.eis-drawer[open] .eis-drawer-body > *:nth-child(4) { animation-delay: 105ms; }
+@keyframes ns-drawer-cascade {
+    from { opacity: 0; transform: translateY(8px); }
+    to { opacity: 1; transform: translateY(0); }
+}
 .eis-section-heading { display: flex; justify-content: space-between; align-items: center; gap: .5rem; margin-bottom: .55rem; }
 .eis-section-heading h3, .eis-local-bar h3 { font-size: 1rem; }
 .eis-verdict { padding: .62rem .8rem; border: 1px solid var(--border); border-radius: 10px; font-size: .92rem; font-weight: 700; line-height: 1.4; }
@@ -1407,23 +2092,24 @@ onBeforeUnmount(() => {
 @keyframes eis-shimmer { 0% { background-position: 100% 50%; } 100% { background-position: 0 50%; } }
 .eis-drawer .eis-provenance { margin-top: .4rem; color: var(--text-2); font-size: .82rem; line-height: 1.48; }
 .eis-method { margin-top: .55rem; }
-.eis-comparison { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(5rem, 100%), 1fr)); gap: .6rem; }
-.eis-comparison div { min-width: 0; padding: .68rem .85rem; border: 1px solid var(--border); border-radius: 10px; background: var(--bg3); }
-.eis-comparison dt { color: var(--text-2); font-size: .8rem; }
-.eis-comparison dd { font-size: 1.15rem; font-weight: 700; line-height: 1.2; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.eis-comparison { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(5rem, 100%), 1fr)); gap: 0; border-top: 1px solid var(--border-soft, var(--border)); border-bottom: 1px solid var(--border-soft, var(--border)); }
+.eis-comparison div { min-width: 0; padding: .6rem .75rem; }
+.eis-comparison div + div { border-inline-start: 1px solid var(--border-soft, var(--border)); }
+.eis-comparison dt { color: var(--text-2); font-size: .78rem; }
+.eis-comparison dd { font-family: var(--font-mono); font-size: 1.12rem; font-weight: 700; line-height: 1.2; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .eis-comparison [data-status='sesuai'] dd { color: var(--success); }
 .eis-comparison [data-status='tidak'] dd { color: var(--danger); }
 .eis-drawer-body [role='status'], .eis-hearing-context > p { color: var(--text-2); font-size: .86rem; line-height: 1.5; }
 .eis-times { display: flex; flex-wrap: wrap; gap: .45rem 1.1rem; font-size: .8rem; }
 .eis-drawer-body .eis-times { margin-top: .45rem; }
 .eis-times dt { color: var(--text-2); }
-.eis-times dd { font-weight: 650; }
+.eis-times dd { font-weight: 650; font-variant-numeric: tabular-nums; }
 .eis-mismatch { margin-top: .35rem !important; color: var(--text); font-weight: 650; }
 .eis-hearing-context h4 { font-size: .95rem; }
 .eis-hearing-context .eis-table-scroll { margin-top: .55rem; border: 1px solid var(--border); border-radius: 10px; }
 .eis-hearing-context small { display: block; margin-top: .12rem; color: var(--text-2); font-size: .77rem; }
 .eis-hearing-context a, .eis-evidence a { color: var(--accent); text-underline-offset: .16em; }
-.eis-raw-entries { padding: .7rem .85rem; border: 1px solid var(--border); border-radius: 10px; background: var(--bg3); }
+.eis-raw-entries { padding: .8rem 0 0; border-top: 1px solid var(--border-soft, var(--border)); }
 .eis-raw-entries summary { font-weight: 700; font-size: .88rem; }
 .eis-raw-entries summary span { display: block; color: var(--text-2); font-weight: 450; }
 .eis-raw-entries[open] summary { margin-bottom: .6rem; }
@@ -1434,31 +2120,53 @@ onBeforeUnmount(() => {
 .eis-evidence { padding: .75rem .8rem; }
 .eis-sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
-/* Vue Transitions: Insight reveal & FLIP row reorder */
-.eis-reveal-enter-active { transition: opacity 200ms cubic-bezier(0.16, 1, 0.3, 1), transform 200ms cubic-bezier(0.16, 1, 0.3, 1); }
-.eis-reveal-leave-active { transition: opacity 110ms ease, transform 110ms ease; }
-.eis-reveal-enter-from { opacity: 0.35; transform: translateY(-4px); }
-.eis-reveal-leave-to { opacity: 0; transform: translateY(-4px); }
+/* Vue Transitions: Insight grid-accordion & FLIP row reorder */
+.eis-insight-shell { display: grid; grid-template-rows: 1fr; }
+.eis-insight-shell-inner { overflow: hidden; min-height: 0; }
+.eis-reveal-enter-active { transition: grid-template-rows 240ms cubic-bezier(0.16, 1, 0.3, 1), opacity 200ms cubic-bezier(0.16, 1, 0.3, 1), transform 220ms cubic-bezier(0.16, 1, 0.3, 1); }
+.eis-reveal-leave-active { transition: grid-template-rows 170ms ease-out, opacity 140ms ease-out, transform 140ms ease-out; }
+.eis-reveal-enter-from,
+.eis-reveal-leave-to { grid-template-rows: 0fr; opacity: 0; transform: translateY(-4px); }
+.eis-reveal-enter-to,
+.eis-reveal-leave-from { grid-template-rows: 1fr; opacity: 1; transform: translateY(0); }
+
+@media (max-width: 1180px) {
+    .eis-tabs-rail { flex-direction: column; align-items: stretch; gap: .55rem; border-bottom: 0; }
+    .eis-tabs { border-bottom: 2px solid var(--border); }
+    .eis-toolbar-switches { margin-left: 0; padding-bottom: 0; }
+}
 .eis-row-move { transition: transform 320ms cubic-bezier(0.16, 1, 0.3, 1); }
 .eis-row-enter-active { transition: opacity 200ms cubic-bezier(0.16, 1, 0.3, 1), transform 200ms cubic-bezier(0.16, 1, 0.3, 1); }
 .eis-row-leave-active { transition: opacity 120ms ease; }
 .eis-row-enter-from, .eis-row-leave-to { opacity: 0; transform: translateY(4px); }
 
 @media (max-width: 830px) {
+    .eis-insight-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .eis-insight-btn:nth-child(odd) { border-inline-start: 0; }
+    .eis-insight-btn:nth-child(n+3) { border-top: 1px solid var(--border-soft, var(--border)); }
     .eis-pillars { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .eis-pillar + .eis-pillar { border-inline-start: 0; }
     .eis-pillar:nth-child(even) { border-inline-start: 1px solid var(--border); }
     .eis-pillar:nth-child(n+3) { border-top: 1px solid var(--border); }
     .eis-indicator { grid-template-columns: minmax(0, 1fr); gap: .7rem; }
+    .eis-measure dl { justify-content: flex-start; }
+    .eis-measure dl > div { justify-items: start; text-align: start; padding-inline-start: 0; padding-inline-end: .75rem; }
+    .eis-measure dl > div + div { padding-inline-start: .75rem; }
+    .eis-measure dd { justify-content: flex-start; }
+    .eis-submeasure { text-align: start; }
 }
 @media (max-width: 560px) {
     .eis-hero-top { padding: 1rem; }
+    .eis-hero-art { right: -10px; opacity: 0.1; }
     .eis-score { width: 100%; border-inline-start: 0; border-top: 1px solid var(--border); padding-inline-start: 0; padding-top: .8rem; justify-content: space-between; }
     .eis-score-meta { justify-items: start; text-align: start; }
     .eis-score-subline { justify-content: flex-start; }
     .eis-score-value { font-size: 1.72rem; }
-    .eis-toolbar-switches, .eis-tabs-row { min-width: 0; }
+    .eis-toolbar-switches, .eis-tabs-rail { min-width: 0; }
     .eis-controls { width: 100%; justify-content: space-between; }
+    .eis-insight-strip { grid-template-columns: 1fr; }
+    .eis-insight-btn { white-space: normal; width: 100%; border-inline-start: 0 !important; }
+    .eis-insight-btn + .eis-insight-btn { border-top: 1px solid var(--border-soft, var(--border)); }
     .eis-period-wrap { flex-wrap: wrap; gap: .3rem .5rem; }
     .eis-primary, .eis-secondary { min-height: 0; min-height: 2.3rem; padding: .35rem .72rem; font-size: .82rem; }
     .eis-source { height: 2.25rem; padding: 0 .68rem; font-size: .78rem; }
@@ -1477,6 +2185,12 @@ onBeforeUnmount(() => {
     .eis-conversion th, .eis-conversion td { padding: .48rem .38rem; }
     .eis-hearing-context table { min-width: 22rem; }
 }
+@media (max-width: 640px) {
+    .eis-drawer { margin: auto 0 0 0; width: 100%; max-height: 88dvh; border-radius: 16px 16px 0 0; border-bottom: 0; transform: translateY(24px); }
+    .eis-drawer[open] { transform: translateY(0); }
+    @starting-style { .eis-drawer[open] { opacity: 0; transform: translateY(24px); } }
+    .eis-drawer-body { padding-bottom: calc(1.5rem + env(safe-area-inset-bottom, 0px)); }
+}
 @media (orientation: landscape) and (max-height: 500px) {
     .eis-hero-top { padding: .7rem 1rem; gap: .5rem 1rem; }
     .eis-hero-copy h1 { font-size: 1.25rem; }
@@ -1492,10 +2206,70 @@ onBeforeUnmount(() => {
 }
 @media (prefers-reduced-motion: reduce) {
     .eis-pillar-bar > span, .eis-score-bar > span, .eis-count, .eis-drawer, .eis-audit-btn, .eis-search-input,
-    .eis-reveal-enter-active, .eis-reveal-leave-active, .eis-row-move, .eis-row-enter-active, .eis-row-leave-active {
+    .eis-switch-glider, .eis-reveal-enter-active, .eis-reveal-leave-active, .eis-row-move, .eis-row-enter-active, .eis-row-leave-active {
         transition-duration: 1ms !important;
         transform: none !important;
     }
-    .eis-panel, .eis-spinner { animation: none; }
+    .eis-panel, .eis-spinner, .eis-hero-top::after, .eis-score::after, .eis-hero-copy::before, .eis-skeleton-bar, .eis-indicator,
+    .eis-tabs button[aria-selected='true'], .eis-tabs button[aria-selected='true']::before, .eis-drawer[open]::before,
+    .eis-gauge-shock, .eis-drawer[open] .eis-drawer-body > * {
+        animation: none !important;
+    }
 }
+:global(html.ns-reduced-motion) .eis-hero-top::after,
+:global(html.ns-reduced-motion) .eis-score::after,
+:global(html.ns-reduced-motion) .eis-hero-copy::before,
+:global(html.ns-reduced-motion) .eis-panel,
+:global(html.ns-reduced-motion) .eis-indicator,
+:global(html.ns-reduced-motion) .eis-skeleton-bar,
+:global(html.ns-reduced-motion) .eis-tabs button[aria-selected='true'],
+:global(html.ns-reduced-motion) .eis-tabs button[aria-selected='true']::before,
+:global(html.ns-reduced-motion) .eis-drawer[open]::before,
+:global(html.ns-reduced-motion) .eis-gauge-shock,
+:global(html.ns-reduced-motion) .eis-drawer[open] .eis-drawer-body > * {
+    animation: none !important;
+}
+:global(html.ns-reduced-motion) .eis-drawer,
+:global(html.ns-reduced-motion) .eis-switch-glider,
+:global(html.ns-reduced-motion) .eis-pillar-bar > span,
+:global(html.ns-reduced-motion) .eis-score-bar > span,
+:global(html.ns-reduced-motion) .eis-gauge-fill {
+    transition-duration: 1ms !important;
+}
+.eis-diff-more-btn { border: 1px solid var(--border); border-radius: 6px; background: var(--bg2); color: var(--accent); padding: .15rem .5rem; min-height: 0; font: inherit; font-size: .74rem; font-weight: 700; cursor: pointer; }
+.eis-diff-banner { display: grid; gap: .45rem; padding: .6rem .95rem; border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--border)); border-radius: 12px; background: color-mix(in srgb, var(--accent-soft) 65%, var(--bg2)); font-size: .83rem; }
+.eis-diff-head { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.eis-diff-banner .eis-alert-pill[data-tone='up'] { background: var(--success); color: #fff; }
+.eis-diff-banner .eis-alert-pill[data-tone='down'] { background: var(--danger); color: #fff; }
+.eis-diff-chips { display: flex; flex-wrap: wrap; gap: .35rem; }
+.eis-diff-chip { padding: .15rem .5rem; border-radius: 6px; font-size: .75rem; font-weight: 650; border: 1px solid var(--border); background: var(--bg2); }
+.eis-diff-chip[data-dir='improved'] { border-color: color-mix(in srgb, var(--success) 45%, transparent); background: var(--success-soft); color: var(--success); }
+.eis-diff-chip[data-dir='regressed'] { border-color: color-mix(in srgb, var(--danger) 45%, transparent); background: var(--danger-soft); color: var(--danger); }
+.eis-wa-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; padding: .6rem .9rem; border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--border)); border-radius: 10px; background: var(--accent-soft); font-size: .83rem; font-weight: 600; }
+.eis-wa-pin-form { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+.eis-wa-pin-form input { height: 34px; padding: 0 .55rem; border: 1px solid var(--border); border-radius: 7px; background: var(--bg2); color: var(--text); font: inherit; }
+.eis-reconcile-tools { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; }
+.eis-pp-select { height: 34px; max-width: 14rem; border: 1px solid var(--border); border-radius: 8px; background: var(--bg2); color: var(--text); font: inherit; font-size: .78rem; padding: 0 .5rem; }
+.eis-track-tag { display: inline-block; margin-inline-start: .35rem; padding: 1px 5px; border-radius: 4px; background: var(--bg3); color: var(--text-2); font-size: .68rem; text-transform: uppercase; }
+.eis-rec-badge { display: inline-flex; padding: .12rem .45rem; border-radius: 5px; font-size: .72rem; font-weight: 700; background: var(--bg3); color: var(--text-2); white-space: nowrap; }
+.eis-rec-badge[data-kind='fixable'] { background: var(--success-soft); color: var(--success); }
+.eis-rec-badge[data-kind='hist'] { background: var(--warn-soft); color: var(--warn); }
+.eis-rec-badge[data-kind='post'] { background: var(--info-soft); color: var(--info); }
+.eis-rec-pill { display: inline-flex; align-items: center; padding: .12rem .45rem; border-radius: 6px; font-size: .72rem; font-weight: 700; background: var(--bg3); color: var(--text-2); }
+.eis-rec-pill[data-tone='success'] { background: var(--success-soft); color: var(--success); }
+.eis-rec-pill[data-tone='warn'] { background: var(--warn-soft); color: var(--warn); }
+.eis-rec-pill[data-tone='danger'] { background: var(--danger-soft); color: var(--danger); }
+.eis-rec-pill[data-tone='info'] { background: var(--info-soft); color: var(--info); }
+.eis-subaudit-btn { margin-inline-start: .4rem; border: 0; padding: 0; background: none; color: var(--accent); font: inherit; font-size: .74rem; font-weight: 700; text-decoration: underline; cursor: pointer; }
+.eis-wa-mini-btn, .eis-mis-sync-btn { border: 1px solid color-mix(in srgb, var(--success) 45%, var(--border)); border-radius: 6px; background: var(--success-soft); color: var(--success); padding: .16rem .48rem; font: inherit; font-size: .73rem; font-weight: 700; cursor: pointer; margin-inline-start: .35rem; }
+.eis-mis-drawer-head { display: flex; justify-content: space-between; align-items: center; gap: .5rem; flex-wrap: wrap; }
+.eis-sync-jump-link { font-size: .78rem; font-weight: 700; color: var(--accent); text-decoration: underline; }
+.eis-local-bar-tools { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.eis-cutoff-pills { display: inline-flex; gap: .25rem; }
+.eis-cutoff-pills button { border: 1px solid var(--border); border-radius: 6px; background: var(--bg2); color: var(--text-2); padding: .2rem .48rem; font: inherit; font-size: .73rem; cursor: pointer; }
+.eis-cutoff-pills button[aria-pressed='true'] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 700; }
+.eis-ssh-retry { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; padding: .6rem .8rem; border: 1px solid color-mix(in srgb, var(--danger) 45%, transparent); border-radius: 8px; background: var(--danger-soft); color: var(--danger); font-size: .82rem; font-weight: 600; }
+.eis-satker-sync-box { display: grid; gap: .55rem; padding: .8rem 0 0; border-top: 1px solid var(--border-soft, var(--border)); }
+.eis-stage-err { color: var(--danger); font-weight: 600; }
+.eis-muted-dash { color: var(--text-2); }
 </style>

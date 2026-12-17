@@ -8,7 +8,7 @@ const { execFileSync } = require('node:child_process');
 const { once } = require('node:events');
 const test = require('node:test');
 const express = require('../../backend/node_modules/express');
-const { misReport, sjaReport } = require('./report.cjs');
+const { misReport, sjaReport, extractMisErrors, isTransientSjaNetworkError } = require('./report.cjs');
 const startMisLoopback = require('./mis-loopback.cjs');
 const createSyncMonitor = require('../../backend/routes/syncMonitor');
 const sequence = require('./sequence.cjs');
@@ -435,4 +435,430 @@ test('a selected Windows job streams table rows and enriches split error lines b
         complete.resolve();
         while (manual.status().activeId) await new Promise(resolve => setTimeout(resolve, 10));
     }
+});
+
+test('extractMisErrors, transient SJA retry classifier, Windows stale-lock recovery, and PIN-gated MIS reset work end-to-end', async t => {
+    const misErrs = extractMisErrors(
+        '   [perkara_proses] 2026-01..2026-12: BELUM TERKONFIRMASI (300.0s) — timeout (300s)\n' +
+        '   [perkara_pihak1] ↷ Dilewati: guardrail reset (selisih 80 > batas 50, butuh --force-reset).\n' +
+        '   [perkara_pk] ✗ Error: HTTP 502',
+        { includeSkipped: true }
+    );
+    assert.equal(misErrs.length, 3);
+    assert.equal(misErrs[0].table, 'perkara_proses');
+    assert.match(misErrs[0].message, /timeout/);
+    assert.equal(misErrs[1].table, 'perkara_pihak1');
+    assert.match(misErrs[1].message, /guardrail reset/);
+
+    assert.equal(isTransientSjaNetworkError([{ message: "Can't connect to MySQL server" }, { message: 'HTTP Error 502' }]), true);
+    assert.equal(isTransientSjaNetworkError([{ message: "Definition mismatch for 'varchar(100)' column in 'perkara' table" }]), false);
+
+    // Windows stale lock recovery + reset forwarding + PIN enforcement
+    const root = await temp(t);
+    const directory = path.join(root, 'reports');
+    const misDir = path.join(root, 'mis');
+    await fs.mkdir(directory, { recursive: true });
+    await fs.mkdir(misDir, { recursive: true });
+    for (const file of ['auto-sinkron.mjs', 'config.json']) await fs.writeFile(path.join(misDir, file), '');
+    const privateDir = path.join(root, 'manual-sync-private');
+    await fs.mkdir(privateDir, { recursive: true });
+    // Dead PID lock should automatically clear
+    await fs.writeFile(path.join(privateDir, 'run.lock'), JSON.stringify({ pid: 999999, startedAt: '2026-12-01T00:00:00.000Z' }));
+
+    const captured = [];
+    const manual = createWindowsSync({
+        directory,
+        jobsDir: root,
+        misDir,
+        async runStep(command, args, cwd, env, output) {
+            captured.push({ args, user: env.SIPP_USER, pass: env.SIPP_PASS });
+            await fs.writeFile(output, 'Semua tabel target sudah sinkron.');
+            return 0;
+        }
+    });
+    assert.equal(manual.status().blocked, false);
+
+    let pinConfigured = false;
+    const app = express();
+    app.use(express.json());
+    app.use('/api/sync-monitor', createSyncMonitor(directory, manual, {
+        getAdminPinStatus: () => ({ configured: pinConfigured }),
+        verifyAdminPin: pin => pin === '1234'
+    }));
+    const baseUrl = `http://127.0.0.1:${await listen(t, http.createServer(app))}/api/sync-monitor`;
+    const headers = { Origin: 'http://127.0.0.1:5173', 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json' };
+
+    const info = await (await fetch(`${baseUrl}/mis-reset-info`)).json();
+    assert.equal(info.resetCapable, true);
+    assert.equal(info.needsMisCreds, true);
+    assert.equal(info.pinConfigured, false);
+
+    // 403 when PIN not configured
+    assert.equal((await fetch(`${baseUrl}/manual?stage=mis&reset=1`, { method: 'POST', headers, body: '{}' })).status, 403);
+    pinConfigured = true;
+
+    // 401 when PIN missing or wrong
+    assert.equal((await fetch(`${baseUrl}/manual?stage=mis&reset=1`, { method: 'POST', headers: { ...headers, 'X-SiCepu-Pin': '0000' }, body: '{}' })).status, 401);
+
+    // 400 when forbidden tilang table is passed
+    assert.equal((await fetch(`${baseUrl}/manual?stage=mis&reset=1`, {
+        method: 'POST',
+        headers: { ...headers, 'X-SiCepu-Pin': '1234' },
+        body: JSON.stringify({ tables: ['perkara_putusan_pemberitahuan_putusan'], username: 'admin', password: 'secret' })
+    })).status, 400);
+
+    // 202 when valid PIN + creds + tables
+    const okRes = await fetch(`${baseUrl}/manual?stage=mis&reset=1`, {
+        method: 'POST',
+        headers: { ...headers, 'X-SiCepu-Pin': '1234' },
+        body: JSON.stringify({ tables: ['perkara_pihak1', 'perkara_pihak2'], force: true, username: 'admin_sipp', password: 'pw' })
+    });
+    assert.equal(okRes.status, 202);
+    while (manual.status().activeId) await new Promise(resolve => setTimeout(resolve, 15));
+    assert.equal(captured.length, 1);
+    assert.ok(captured[0].args.includes('--allow-lan-http-reset'));
+    assert.ok(captured[0].args.includes('--only=perkara_pihak1,perkara_pihak2'));
+    assert.ok(captured[0].args.includes('--force-reset'));
+    assert.equal(captured[0].user, 'admin_sipp');
+    assert.equal(captured[0].pass, 'pw');
+});
+
+test('CentOS trigger server supports /reset-info and forwards reset options on POST /start?stage=mis&reset=1', async t => {
+    const dir = await temp(t);
+    const reportsDir = path.join(dir, 'reports');
+    const privateDir = path.join(dir, 'private');
+    const configDir = path.join(dir, 'config');
+    await fs.mkdir(reportsDir);
+    await fs.mkdir(configDir);
+    await fs.writeFile(path.join(configDir, 'mis-admin.json'), '{}');
+
+    const socketPath = process.platform === 'win32'
+        ? `\\\\.\\pipe\\natunasakti-reset-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`
+        : path.join(dir, 'trigger.sock');
+
+    const spawnCalls = [];
+    const trigger = createTriggerServer({
+        socketPath,
+        reportsDir,
+        privateDir,
+        configDir,
+        isLocked: async () => false,
+        spawnRunner(stage, opts) {
+            spawnCalls.push({ stage, opts });
+            const child = new EventEmitter();
+            const id = '2026-12-03T18-00-00-000Z';
+            void fs.writeFile(path.join(reportsDir, `${id}.json`), JSON.stringify({
+                trigger: 'manual',
+                startedAt: '2026-12-03T18:00:00.000Z',
+                finishedAt: '2026-12-03T18:01:00.000Z',
+                stages: [{ key: 'mis', status: 'ok', tables: [] }]
+            })).then(() => child.emit('close', 0));
+            return child;
+        }
+    });
+    await trigger.listen();
+    t.after(() => new Promise(resolve => trigger.server.close(resolve)));
+
+    const client = createCentosClient(socketPath);
+    const info = await client.resetInfo();
+    assert.equal(info.resetCapable, true);
+    assert.equal(info.needsMisCreds, false);
+    assert.equal(info.runnerKind, 'centos');
+    assert.equal(info.canCancel, true);
+
+    await client.start('mis', { reset: true, tables: ['perkara_jadwal_sidang'], force: true });
+    assert.deepEqual(spawnCalls, [{ stage: 'mis', opts: { reset: true, tables: ['perkara_jadwal_sidang'], force: true } }]);
+});
+
+test('preflight validates SJA files, Windows continues after before.xml error and marks partial, /stats aggregates 14-day runs, and /manual/cancel gates by PIN', async t => {
+    const { checkFreeDisk, validateSjaPackage, isBeforeFailureFatal, determineSjaStageStatus } = require('./preflight.cjs');
+    const root = await temp(t);
+    const jobDir = path.join(root, 'Sinkron Web');
+    await fs.mkdir(jobDir, { recursive: true });
+    await fs.writeFile(path.join(jobDir, 'SJA.exe'), '');
+    await fs.writeFile(path.join(jobDir, 'before.xml'), 'NOT_XML');
+    const pf = validateSjaPackage(jobDir, ['before', 'job']);
+    assert.equal(pf.ok, false);
+    assert.ok(pf.issues.some(i => i.file === 'SJA.exe'));
+    assert.ok(pf.issues.some(i => i.file === 'before.xml'));
+    assert.ok(pf.issues.some(i => i.file === 'job.xml'));
+    const disk = checkFreeDisk(root, 1);
+    assert.equal(disk.ok, true);
+    assert.equal(isBeforeFailureFatal('before', 'failed'), false);
+    assert.equal(determineSjaStageStatus([
+        { part: 'before', status: 'failed' },
+        { part: 'delegasi', status: 'ok' },
+        { part: 'job', status: 'ok' },
+        { part: 'after', status: 'ok' }
+    ]), 'partial');
+    assert.equal(determineSjaStageStatus([
+        { part: 'before', status: 'failed' },
+        { part: 'job', status: 'failed' }
+    ]), 'failed');
+    assert.equal(determineSjaStageStatus([
+        { part: 'before', status: 'ok' },
+        { part: 'job', status: 'ok' },
+        { part: 'after', status: 'ok' }
+    ]), 'ok');
+
+    // Continue job.xml after before.xml vendor SQL error + mark partial, then fail when job.xml fails + cancel() support
+    const repDir = path.join(root, 'reports');
+    const misDir = path.join(root, 'mis');
+    await fs.mkdir(repDir, { recursive: true });
+    await fs.mkdir(misDir, { recursive: true });
+    for (const f of ['auto-sinkron.mjs', 'config.json']) await fs.writeFile(path.join(misDir, f), '');
+    await fs.writeFile(path.join(jobDir, 'job.bat'), '@"SJA.exe" "before.xml" -l"job.log" -s"session.xml"\r\n@"SJA.exe" "job.xml" -l"job.log" -s"session.xml"\r\n');
+    const invoked = [];
+    const slowGate = Promise.withResolvers();
+    let mode = 'before_only_fail';
+    const manual = createWindowsSync({
+        directory: repDir,
+        jobsDir: root,
+        misDir,
+        async runStep(cmd, args) {
+            invoked.push(args[0]);
+            const logArg = args.find(a => a.startsWith('-l'));
+            const sesArg = args.find(a => a.startsWith('-s'));
+            const stepLog = logArg ? logArg.slice(2) : null;
+            const stepSes = sesArg ? sesArg.slice(2) : null;
+            if (mode === 'before_only_fail') {
+                if (args[0] === 'before.xml') {
+                    if (stepLog) await fs.writeFile(stepLog, "You have an error in your SQL syntax; check the manual that corresponds to your MariaDB server version for the right syntax to use near '672948.sinkronisasi SET `mulai_pn` = CURRENT_TIMESTAMP(), `status_pn` = 1 W...' at line 1\r\n");
+                    if (stepSes) await fs.writeFile(stepSes, '<sjasession><errors></errors></sjasession>');
+                    return 1;
+                }
+                if (stepLog) await fs.writeFile(stepLog, 'agama 7 7 0 0 0\r\n');
+                if (stepSes) await fs.writeFile(stepSes, '<sjasession><errors></errors></sjasession>');
+                return 0;
+            }
+            if (mode === 'job_fail') {
+                if (args[0] === 'before.xml') {
+                    if (stepLog) await fs.writeFile(stepLog, 'Job started\r\n');
+                    if (stepSes) await fs.writeFile(stepSes, '<sjasession><errors></errors></sjasession>');
+                    return 0;
+                }
+                if (stepLog) await fs.writeFile(stepLog, 'perkara Error No. 10\r\n');
+                if (stepSes) await fs.writeFile(stepSes, '<sjasession><errors></errors></sjasession>');
+                return 1;
+            }
+            await slowGate.promise;
+            return 0;
+        }
+    });
+
+    const app = express();
+    app.use(express.json());
+    app.use('/api/sync-monitor', createSyncMonitor(repDir, manual, {
+        getAdminPinStatus: () => ({ configured: true }),
+        verifyAdminPin: pin => pin === '1234'
+    }));
+    const baseUrl = `http://127.0.0.1:${await listen(t, http.createServer(app))}/api/sync-monitor`;
+    const headers = { Origin: 'http://127.0.0.1:5173', 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json' };
+
+    const r1 = await (await fetch(`${baseUrl}/manual?stage=web`, { method: 'POST', headers })).json();
+    while (manual.status().activeId) await new Promise(r => setTimeout(r, 15));
+    assert.deepEqual(invoked, ['before.xml', 'job.xml']);
+    const d1 = await (await fetch(`${baseUrl}/${r1.id}`)).json();
+    assert.equal(d1.stages[2].status, 'partial');
+    assert.equal(d1.stages[2].steps.find(s => s.part === 'before').status, 'failed');
+    assert.equal(d1.stages[2].steps.find(s => s.part === 'job').status, 'ok');
+    assert.equal(d1.stages[2].tables[0].table, 'agama');
+
+    // Run where job.xml fails should yield stage status 'failed'
+    mode = 'job_fail';
+    const rFail = await (await fetch(`${baseUrl}/manual?stage=web`, { method: 'POST', headers })).json();
+    while (manual.status().activeId) await new Promise(r => setTimeout(r, 15));
+    const dFail = await (await fetch(`${baseUrl}/${rFail.id}`)).json();
+    assert.equal(dFail.stages[2].status, 'failed');
+
+    // Stats endpoint should count both completed runs (1 partial, 1 failed)
+    const stats = await (await fetch(`${baseUrl}/stats`)).json();
+    assert.equal(stats.days, 14);
+    assert.equal(stats.totalRuns, 2);
+    assert.equal(stats.stages.web.partial, 1);
+    assert.equal(stats.stages.web.failed, 1);
+    assert.equal(stats.stages.web.successRate, 0);
+
+    // Cancel endpoint requires valid PIN and stops active run cleanly
+    mode = 'slow';
+    const r2 = await (await fetch(`${baseUrl}/manual?stage=web`, { method: 'POST', headers })).json();
+    assert.equal((await fetch(`${baseUrl}/manual/cancel`, { method: 'POST', headers: { ...headers, 'X-SiCepu-Pin': '9999' } })).status, 401);
+    const cRes = await fetch(`${baseUrl}/manual/cancel`, { method: 'POST', headers: { ...headers, 'X-SiCepu-Pin': '1234' } });
+    assert.equal(cRes.status, 200);
+    const cJson = await cRes.json();
+    assert.equal(cJson.cancelled, true);
+    assert.equal(cJson.id, r2.id);
+    slowGate.resolve();
+    while (manual.status().activeId) await new Promise(r => setTimeout(r, 15));
+});
+
+test('15 sync improvements: sub-step & stage filters, package scanner, ping sanitization, stall retry, run diff, data success stats, and CSV export', async t => {
+    const {
+        countXmlTablesReadOnly,
+        scanSjaPackagesReadOnly,
+        pingSyncTargetsReadOnly
+    } = require('./preflight.cjs');
+
+    const root = await temp(t);
+    const repDir = path.join(root, 'reports');
+    const misDir = path.join(root, 'mis');
+    const maDir = path.join(root, 'Sinkron to MA');
+    const ptDir = path.join(root, 'Sinkron to PT-Kepri');
+    const webDir = path.join(root, 'Sinkron Web');
+    const maSubDir = path.join(maDir, 'New folder', 'Update 7.0.5');
+    for (const d of [repDir, misDir, maDir, ptDir, webDir, maSubDir]) {
+        await fs.mkdir(d, { recursive: true });
+    }
+    for (const f of ['auto-sinkron.mjs', 'config.json']) {
+        await fs.writeFile(path.join(misDir, f), f === 'config.json' ? '{"baseUrl":"http://192.168.1.2/mis"}' : '');
+    }
+
+    const xmlDoc = tables => `<job><syncjob><source><host>secret.db</host></source><target><tunnelinfo type="http"><url>https://secret-tunnel.example/tunnel.php</url></tunnelinfo><host>10.99.99.1</host></target><tables>${tables.map(n => `<table name="${n}" />`).join('')}</tables></syncjob></job>`;
+    await fs.writeFile(path.join(maDir, 'SJA.exe'), 'exe');
+    await fs.writeFile(path.join(maDir, 'job.bat'), '@"SJA.exe" "before.xml" -l"job.log" -s"session.xml"\r\n@"SJA.exe" "delegasi.xml" -l"job.log" -s"session.xml"\r\n@"SJA.exe" "job.xml" -l"job.log" -s"session.xml"\r\n');
+    await fs.writeFile(path.join(maDir, 'before.xml'), '<job><query>UPDATE cts2_pn_672948.sinkronisasi SET status_pn = 1;</query></job>');
+    await fs.writeFile(path.join(maDir, 'delegasi.xml'), xmlDoc(['delegasi_masuk']));
+    await fs.writeFile(path.join(maDir, 'job.xml'), xmlDoc(['perkara', 'perkara_pihak1', 'perkara_pk']));
+    await fs.writeFile(path.join(maSubDir, 'job.xml'), xmlDoc(['perkara', 'perkara_pihak1', 'perkara_pk', 'perkara_baru']));
+
+    await fs.writeFile(path.join(ptDir, 'SJA.exe'), 'exe');
+    await fs.writeFile(path.join(ptDir, 'job.bat'), '@"SJA.exe" "before.xml" -l"job.log" -s"session.xml"\r\n@"SJA.exe" "job.xml" -l"job.log" -s"session.xml"\r\n');
+    await fs.writeFile(path.join(ptDir, 'before.xml'), '<job><query>UPDATE 672948.sinkronisasi SET status_pn = 1;</query></job>');
+    await fs.writeFile(path.join(ptDir, 'job.xml'), xmlDoc(['perkara']));
+
+    await fs.writeFile(path.join(webDir, 'SJA.exe'), 'exe');
+    await fs.writeFile(path.join(webDir, 'job.bat'), '@"SJA.exe" "job.xml" -l"job.log" -s"session.xml"\r\n');
+    await fs.writeFile(path.join(webDir, 'job.xml'), xmlDoc(['perkara_web']));
+
+    // Read-only table counter + package scanner + update folder + vendor query detection
+    assert.equal(countXmlTablesReadOnly(maDir, ['delegasi', 'job']), 4);
+    assert.equal(countXmlTablesReadOnly(maDir, ['job']), 3);
+    const pkgScan = scanSjaPackagesReadOnly(root);
+    assert.equal(pkgScan.available, true);
+    const maPkg = pkgScan.packages.find(p => p.key === 'ma');
+    const ptPkg = pkgScan.packages.find(p => p.key === 'pt');
+    assert.equal(maPkg.tableCounts.total, 4);
+    assert.equal(maPkg.updateCandidates.length, 1);
+    assert.equal(maPkg.updateCandidates[0].relPath, 'New folder/Update 7.0.5');
+    assert.equal(maPkg.updateCandidates[0].jobTables, 4);
+    assert.equal(ptPkg.vendorWarnings.length, 1);
+    assert.ok(!JSON.stringify(pkgScan).includes('secret-tunnel.example'));
+
+    // Ping probe must never leak XML target URLs or hosts
+    const pingRes = await pingSyncTargetsReadOnly({
+        jobsDir: root,
+        misDir,
+        probeFn: async () => ({ reachable: true, latencyMs: 12, detail: 'HTTP 200 merespons' })
+    });
+    assert.equal(pingRes.targets.length, 4);
+    assert.ok(pingRes.targets.every(x => x.reachable && x.latencyMs === 12));
+    assert.ok(!JSON.stringify(pingRes).includes('secret-tunnel.example'));
+    assert.ok(!JSON.stringify(pingRes).includes('10.99.99.1'));
+
+    // Stall watchdog retry + sub-step filter + selective stages + non-reset MIS tables
+    const calls = [];
+    let ptAttempt = 0;
+    const capturedMisArgs = [];
+    const manual2 = createWindowsSync({
+        directory: repDir,
+        jobsDir: root,
+        misDir,
+        stallTimeoutMs: 90,
+        retryDelayMs: 10,
+        async runStep(cmd, args, cwd, env, output) {
+            const folder = path.basename(cwd);
+            calls.push({ folder, args: [...args] });
+            if (cwd === misDir) {
+                capturedMisArgs.push(args);
+                await fs.writeFile(output, '[1/1] perkara_pihak1  (Lokal: 10 | Badilum: 9 | Selisih: +1)\nRINGKASAN HASIL AKHIR\n perkara_pihak1 10 9 10 JUMLAH SAMA / DITERIMA MIS');
+                return 0;
+            }
+            const stepLog = args.find(a => a.startsWith('-l')).slice(2);
+            const stepSes = args.find(a => a.startsWith('-s')).slice(2);
+            if (folder === 'Sinkron to PT-Kepri' && args[0] === 'job.xml') {
+                ptAttempt++;
+                if (ptAttempt === 1) {
+                    await new Promise(resolve => setTimeout(resolve, 220));
+                    return 1;
+                }
+            }
+            if (folder === 'Sinkron to PT-Kepri' && args[0] === 'before.xml') {
+                await fs.writeFile(stepLog, "You have an error in your SQL syntax near '672948.sinkronisasi'\r\n");
+                await fs.writeFile(stepSes, '<sjasession><errors></errors></sjasession>');
+                return 1;
+            }
+            await fs.writeFile(stepLog, 'perkara 10 10 1 0 0\r\nperkara_pihak1 5 5 0 0 0\r\n');
+            await fs.writeFile(stepSes, '<sjasession><errors></errors></sjasession>');
+            return 0;
+        }
+    });
+
+    // Seed an older report with failed table perkara_pk in MA to test run diff
+    await fs.writeFile(path.join(repDir, '2026-12-01T01-00-00-000Z.json'), JSON.stringify({
+        trigger: 'cron',
+        startedAt: '2026-12-01T01:00:00.000Z',
+        finishedAt: '2026-12-01T01:02:00.000Z',
+        stages: [
+            { key: 'ma', status: 'failed', startedAt: '2026-12-01T01:00:00.000Z', finishedAt: '2026-12-01T01:02:00.000Z', tables: [{ table: 'perkara_pk', part: 'job', error: 'Error No. 10' }], errors: [] }
+        ]
+    }));
+
+    const app = express();
+    app.use(express.json());
+    app.use('/api/sync-monitor', createSyncMonitor(repDir, manual2, { jobsDir: root, misDir }));
+    const baseUrl = `http://127.0.0.1:${await listen(t, http.createServer(app))}/api/sync-monitor`;
+    const headers = { Origin: 'http://127.0.0.1:5173', 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json' };
+
+    // 1) Sub-step filter on MA (parts=job)
+    const rSub = await (await fetch(`${baseUrl}/manual?stage=ma&parts=job`, { method: 'POST', headers })).json();
+    while (manual2.status().activeId) await new Promise(r => setTimeout(r, 15));
+    const dSub = await (await fetch(`${baseUrl}/${rSub.id}`)).json();
+    assert.equal(dSub.stages[0].status, 'ok');
+    assert.equal(dSub.stages[0].expectedTables, 3);
+    assert.equal(dSub.stages[0].steps.find(s => s.part === 'before').status, 'skipped');
+    assert.equal(dSub.stages[0].steps.find(s => s.part === 'job').status, 'ok');
+    assert.deepEqual(dSub.stages[0].diff.resolvedFailures, ['perkara_pk']);
+
+    // 2) Stage array filter (stages=pt) + stall watchdog recovery + partial vendor before.xml
+    ptAttempt = 0;
+    const rPt = await (await fetch(`${baseUrl}/manual?stage=all`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ stage: 'all', stages: ['pt'] })
+    })).json();
+    while (manual2.status().activeId) await new Promise(r => setTimeout(r, 15));
+    const dPt = await (await fetch(`${baseUrl}/${rPt.id}`)).json();
+    assert.equal(ptAttempt, 2); // Stalled attempt 1 + recovered attempt 2!
+    assert.equal(dPt.stages[0].status, 'skipped');
+    assert.equal(dPt.stages[1].status, 'partial');
+    assert.equal(dPt.stages[1].steps.find(s => s.part === 'job').status, 'ok');
+
+    // 3) Non-reset MIS behind-tables filter
+    const rMis = await (await fetch(`${baseUrl}/manual?stage=mis`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ stage: 'mis', tables: ['perkara_pihak1'] })
+    })).json();
+    while (manual2.status().activeId) await new Promise(r => setTimeout(r, 15));
+    assert.ok(capturedMisArgs[0].includes('--no-reset'));
+    assert.ok(capturedMisArgs[0].includes('--only=perkara_pihak1'));
+    const dMis = await (await fetch(`${baseUrl}/${rMis.id}`)).json();
+    assert.equal(dMis.stages[3].expectedTables, 1);
+
+    // 4) Stats dataSuccessRate & lastDataSuccess + Package Info + Ping + CSV Export
+    const stats = await (await fetch(`${baseUrl}/stats`)).json();
+    assert.equal(stats.stages.pt.dataOk, 1);
+    assert.equal(stats.stages.pt.dataSuccessRate, 100);
+    assert.ok(stats.lastDataSuccess.pt);
+    assert.equal(stats.lastDataPartial.pt, true);
+
+    const apiPkg = await (await fetch(`${baseUrl}/package-info`)).json();
+    assert.equal(apiPkg.available, true);
+
+    const csvRes = await fetch(`${baseUrl}/export?days=30`);
+    assert.equal(csvRes.status, 200);
+    assert.match(csvRes.headers.get('content-type'), /text\/csv/);
+    const csvText = await csvRes.text();
+    assert.match(csvText, /RINGKASAN KESEHATAN SINKRONISASI/);
+    assert.match(csvText, /PT-Kepri/);
 });

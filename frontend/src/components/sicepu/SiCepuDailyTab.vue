@@ -1,16 +1,21 @@
 <script setup>
 import { computed, ref } from 'vue'
 import Icon from '../Icon.vue'
+import TacticalEmptyArt from '../art/TacticalEmptyArt.vue'
+import VictoryClearBanner from '../art/VictoryClearBanner.vue'
 import AnimatedNumber from './AnimatedNumber.vue'
 import { useCopyText } from '../../composables/useCopyText'
 import {
+    buildSingleCaseWaSummary,
     docTagClass,
     extOf,
     fileBaseName,
     formatIsoDay,
     formatPersonName,
     formatRoomName,
-    groupDailyFindings
+    groupDailyFindings,
+    humanizeOperationalError,
+    splitPersonNameAndTitles
 } from '../../lib/sicepuFormat'
 
 const props = defineProps({
@@ -32,6 +37,7 @@ const isShowingPrevWorkday = computed(() => Boolean(props.overview?.prevWorkday 
 
 const statusFilter = ref('all')
 const ruleFilter = ref('all')
+const staffFilter = ref('all')
 const searchQuery = ref('')
 const expandedRows = ref(new Set())
 const showErrorDetail = ref(false)
@@ -40,8 +46,38 @@ const mobileFiltersOpen = ref(false)
 const { copiedKey, copyText } = useCopyText()
 
 const secondaryFilterCount = computed(() =>
-    (statusFilter.value !== 'all' ? 1 : 0) + (ruleFilter.value !== 'all' ? 1 : 0)
+    (ruleFilter.value !== 'all' ? 1 : 0) + (staffFilter.value !== 'all' ? 1 : 0)
 )
+
+const staffOptions = computed(() => {
+    const counts = new Map()
+    for (const row of props.snapshot?.hearings || []) {
+        const rowNames = new Set()
+        for (const p of [...(row.staffSummary?.panitera || []), ...(row.staffSummary?.jurusita || [])]) {
+            const formatted = formatPersonName(p.name)
+            if (formatted) rowNames.add(formatted)
+        }
+        for (const name of rowNames) {
+            counts.set(name, (counts.get(name) || 0) + 1)
+        }
+    }
+    return Array.from(counts.entries())
+        .map(([name, count]) => ({ name, count }))
+        .sort((a, b) => a.name.localeCompare(b.name, 'id'))
+})
+
+const missingWaNames = computed(() => {
+    const names = new Set()
+    for (const row of filteredHearings.value) {
+        for (const p of row.staffSummary?.panitera || []) {
+            if (p.tagReady === false && p.name) names.add(p.name)
+        }
+        for (const j of row.staffSummary?.jurusita || []) {
+            if (j.tagReady === false && j.name) names.add(j.name)
+        }
+    }
+    return Array.from(names)
+})
 
 function onTableScroll(e) {
     tableScrolled.value = (e.target?.scrollTop || 0) > 4
@@ -62,6 +98,11 @@ const filteredHearings = computed(() => {
             if (statusFilter.value === 'clean' && row.status !== 'clean') return false
             if (statusFilter.value === 'upcoming' && row.status !== 'upcoming') return false
             if (ruleFilter.value !== 'all' && !row.findings?.some(f => f.ruleId === ruleFilter.value)) return false
+            if (staffFilter.value !== 'all') {
+                const rowStaff = [...(row.staffSummary?.panitera || []), ...(row.staffSummary?.jurusita || [])]
+                    .map(s => formatPersonName(s.name))
+                if (!rowStaff.includes(staffFilter.value)) return false
+            }
             if (!needle) return true
             const staffNames = [
                 ...(row.staffSummary?.panitera || []),
@@ -94,20 +135,35 @@ function isExpanded(sidangId) {
 }
 
 const hasActiveFilters = computed(() =>
-    statusFilter.value !== 'all' || ruleFilter.value !== 'all' || searchQuery.value.trim() !== ''
+    statusFilter.value !== 'all' || ruleFilter.value !== 'all' || staffFilter.value !== 'all' || searchQuery.value.trim() !== ''
 )
 
 function resetFilters() {
     statusFilter.value = 'all'
     ruleFilter.value = 'all'
+    staffFilter.value = 'all'
     searchQuery.value = ''
+}
+
+function toggleStaffFilter(rawName) {
+    const formatted = formatPersonName(rawName)
+    if (!formatted) return
+    staffFilter.value = staffFilter.value === formatted ? 'all' : formatted
 }
 
 function isReqCompleted(row, req) {
     return (row.completed || []).some(c => c.ruleId === req.ruleId || c.label === req.label)
 }
 
-const tableAnimKey = computed(() => `${props.selectedDate}-${statusFilter.value}-${ruleFilter.value}`)
+function applyKpiFilter(targetStatus) {
+    if (targetStatus === 'all') {
+        statusFilter.value = 'all'
+    } else {
+        statusFilter.value = statusFilter.value === targetStatus ? 'all' : targetStatus
+    }
+}
+
+const tableAnimKey = computed(() => `${props.selectedDate}-${statusFilter.value}-${ruleFilter.value}-${staffFilter.value}`)
 </script>
 
 <template>
@@ -175,16 +231,16 @@ const tableAnimKey = computed(() => `${props.selectedDate}-${statusFilter.value}
                 </div>
                 <div class="sc-filter-collapse">
                     <div class="sc-filter-collapse-inner">
-                        <select v-model="statusFilter" class="sc-input sc-filter-select" aria-label="Filter status">
-                            <option value="all">Semua Status</option>
-                            <option value="findings">Ada Temuan</option>
-                            <option value="clean">Sudah Lengkap</option>
-                            <option value="upcoming">Menunggu Jam Sidang</option>
-                        </select>
                         <select v-model="ruleFilter" class="sc-input sc-filter-select" aria-label="Filter jenis aturan">
                             <option value="all">Semua Aturan EIS</option>
                             <option v-for="rule in ruleMeta" :key="rule.id" :value="rule.id">
                                 {{ rule.shortLabel }}
+                            </option>
+                        </select>
+                        <select v-model="staffFilter" class="sc-input sc-filter-select" aria-label="Filter petugas">
+                            <option value="all">Semua Petugas ({{ staffOptions.length }})</option>
+                            <option v-for="st in staffOptions" :key="st.name" :value="st.name">
+                                {{ splitPersonNameAndTitles(st.name).main }} ({{ st.count }})
                             </option>
                         </select>
                     </div>
@@ -200,48 +256,76 @@ const tableAnimKey = computed(() => `${props.selectedDate}-${statusFilter.value}
             </div>
         </div>
 
-        <div class="sc-kpi-strip" aria-label="Ringkasan pemeriksaan sidang">
-            <div class="sc-kpi-cell is-tone-accent">
-                <span class="sc-kpi-label">Sidang {{ formatIsoDay(selectedDate) }}</span>
-                <strong class="sc-kpi-value"><AnimatedNumber :value="summary.hearingCount" /></strong>
-                <span class="sc-kpi-sub">
-                    {{ summary.upcomingCount > 0 ? `${summary.upcomingCount} menunggu jam sidang` : `${summary.activeHearingCount} sidang telah selesai` }}
-                </span>
-            </div>
-            <div class="sc-kpi-cell is-tone-success">
-                <span class="sc-kpi-label">Entri Lengkap</span>
-                <strong class="sc-kpi-value is-success"><AnimatedNumber :value="summary.cleanCount" /></strong>
-                <span class="sc-kpi-sub">Dari {{ summary.activeHearingCount }} sidang selesai</span>
-            </div>
-            <div class="sc-kpi-cell" :class="{ 'is-tone-danger': summary.caseWithFindings > 0 }">
-                <span class="sc-kpi-label">Perkara Ada Temuan</span>
-                <strong class="sc-kpi-value" :class="{ 'is-danger': summary.caseWithFindings > 0 }">
-                    <AnimatedNumber :value="summary.caseWithFindings" />
-                </strong>
-                <span class="sc-kpi-sub">Target pengingat WA</span>
-            </div>
-            <div class="sc-kpi-cell" :class="{ 'is-tone-warn': summary.findingCount > 0 }">
-                <span class="sc-kpi-label">Total Poin Temuan</span>
-                <strong class="sc-kpi-value" :class="{ 'is-warn': summary.findingCount > 0 }">
-                    <AnimatedNumber :value="summary.findingCount" />
-                </strong>
-                <span class="sc-kpi-sub">
-                    {{ summary.caseWithFindings > 0 ? `Dari ${summary.caseWithFindings} perkara bermasalah` : 'Semua sidang telah lengkap' }}
-                </span>
-            </div>
+        <div class="sc-telemetry-strip" role="group" aria-label="Ringkasan pemeriksaan sidang">
+            <button
+                type="button"
+                class="sc-telemetry-item"
+                :class="{ 'is-active': statusFilter === 'all' }"
+                :aria-pressed="statusFilter === 'all'"
+                title="Tampilkan semua jadwal sidang"
+                @click="applyKpiFilter('all')"
+            >
+                <span class="sc-telemetry-label">Semua Sidang</span>
+                <strong class="sc-telemetry-val"><AnimatedNumber :value="summary.hearingCount" /></strong>
+            </button>
+            <button
+                type="button"
+                class="sc-telemetry-item is-tone-danger"
+                :class="{ 'is-active': statusFilter === 'findings', 'has-findings': summary.caseWithFindings > 0 }"
+                :aria-pressed="statusFilter === 'findings'"
+                title="Filter hanya perkara yang ada temuan"
+                @click="applyKpiFilter('findings')"
+            >
+                <span class="sc-telemetry-label">Ada Temuan</span>
+                <strong class="sc-telemetry-val"><AnimatedNumber :value="summary.caseWithFindings" /></strong>
+                <span v-if="summary.findingCount > 0" class="sc-telemetry-sub">({{ summary.findingCount }} poin)</span>
+            </button>
+            <button
+                type="button"
+                class="sc-telemetry-item is-tone-success"
+                :class="{ 'is-active': statusFilter === 'clean' }"
+                :aria-pressed="statusFilter === 'clean'"
+                title="Filter hanya sidang yang sudah lengkap"
+                @click="applyKpiFilter('clean')"
+            >
+                <span class="sc-telemetry-label">Lengkap</span>
+                <strong class="sc-telemetry-val"><AnimatedNumber :value="summary.cleanCount" /></strong>
+            </button>
+            <button
+                v-if="summary.upcomingCount > 0 || statusFilter === 'upcoming'"
+                type="button"
+                class="sc-telemetry-item is-tone-muted"
+                :class="{ 'is-active': statusFilter === 'upcoming' }"
+                :aria-pressed="statusFilter === 'upcoming'"
+                title="Filter sidang yang menunggu jam mulai"
+                @click="applyKpiFilter('upcoming')"
+            >
+                <span class="sc-telemetry-label">Menunggu Jam</span>
+                <strong class="sc-telemetry-val"><AnimatedNumber :value="summary.upcomingCount" /></strong>
+            </button>
+            <span class="sc-telemetry-meta">
+                {{ formatIsoDay(selectedDate) }} · {{ summary.activeHearingCount }} selesai
+            </span>
         </div>
 
-        <div
-            v-if="snapshot?.hasSnapshot && summary.activeHearingCount > 0 && summary.findingCount === 0"
-            class="sc-p3-clear-banner"
-        >
-            <span>Seluruh <strong>{{ summary.activeHearingCount }}</strong> sidang selesai pada {{ formatIsoDay(selectedDate) }} telah lengkap di SIPP.</span>
-            <span class="sc-p3-stamp is-clear is-sm">TUNTAS · 0 TEMUAN</span>
+        <div v-if="missingWaNames.length > 0 && filteredHearings.length > 0" class="sc-wa-hint-bar">
+            <span>{{ missingWaNames.length }} petugas di daftar ini belum terhubung nomor WA</span>
+            <button type="button" class="sc-btn sc-btn-sm sc-btn-ghost" @click="emit('edit-contact', missingWaNames[0])">
+                Lengkapi Kontak →
+            </button>
         </div>
+
+        <VictoryClearBanner
+            v-if="snapshot?.hasSnapshot && summary.activeHearingCount > 0 && summary.findingCount === 0"
+            compact
+            :title="`NIHIL TEMUAN · ${summary.activeHearingCount} SIDANG TERTIB`"
+            :subtitle="`Seluruh sidang selesai pada ${formatIsoDay(selectedDate)} telah lengkap di SIPP.`"
+            stamp="TUNTAS · 0 TEMUAN"
+        />
 
         <div v-if="snapshot?.error" class="sc-alert is-danger sc-alert-split" role="alert">
             <div class="sc-alert-copy">
-                <span>Koneksi ke server SIPP sedang tidak terjangkau — menampilkan data terakhir.</span>
+                <span>{{ humanizeOperationalError(snapshot.error) }}</span>
                 <code v-if="showErrorDetail" class="sc-error-raw">{{ snapshot.error }}</code>
             </div>
             <div class="sc-alert-actions">
@@ -273,61 +357,68 @@ const tableAnimKey = computed(() => `${props.selectedDate}-${statusFilter.value}
         </div>
 
         <div v-else-if="!snapshot?.hasSnapshot" class="sc-empty">
-            <p class="sc-empty-title">Belum ada jadwal sidang untuk {{ formatIsoDay(selectedDate) }}.</p>
-            <p v-if="prevWorkdayFindings > 0 || auditCasesCount > 0" class="sc-empty-sub">
-                Temuan yang perlu ditindaklanjuti tersedia pada hari kerja sebelumnya atau Audit EIS &amp; BHT.
-            </p>
-            <div class="sc-empty-actions">
-                <button
-                    v-if="overview?.prevWorkday && !isShowingPrevWorkday && prevWorkdayFindings > 0"
-                    type="button"
-                    class="sc-btn sc-btn-primary"
-                    @click="emit('switch-date', overview.prevWorkday)"
-                >
-                    Lihat Temuan H-1 Kerja ({{ prevWorkdayFindings }})
-                </button>
-                <button
-                    v-if="auditCasesCount > 0"
-                    type="button"
-                    class="sc-btn sc-btn-ghost"
-                    @click="emit('open-audit')"
-                >
-                    Buka Audit EIS &amp; BHT ({{ auditCasesCount }})
-                </button>
-                <button type="button" class="sc-btn sc-btn-ghost" :disabled="checking" @click="emit('check-now', false)">
-                    Ambil Data Sidang dari SIPP
-                </button>
-            </div>
+            <TacticalEmptyArt
+                compact
+                :title="`Belum ada jadwal sidang untuk ${formatIsoDay(selectedDate)}`"
+                :subtitle="prevWorkdayFindings > 0 || auditCasesCount > 0 ? 'Temuan yang perlu ditindaklanjuti tersedia pada hari kerja sebelumnya atau Audit EIS & BHT.' : ''"
+            >
+                <div class="sc-empty-actions">
+                    <button
+                        v-if="overview?.prevWorkday && !isShowingPrevWorkday && prevWorkdayFindings > 0"
+                        type="button"
+                        class="sc-btn sc-btn-primary"
+                        @click="emit('switch-date', overview.prevWorkday)"
+                    >
+                        Lihat Temuan H-1 Kerja ({{ prevWorkdayFindings }})
+                    </button>
+                    <button
+                        v-if="auditCasesCount > 0"
+                        type="button"
+                        class="sc-btn sc-btn-ghost"
+                        @click="emit('open-audit')"
+                    >
+                        Buka Audit EIS &amp; BHT ({{ auditCasesCount }})
+                    </button>
+                    <button type="button" class="sc-btn sc-btn-ghost" :disabled="checking" @click="emit('check-now', false)">
+                        Ambil Data Sidang dari SIPP
+                    </button>
+                </div>
+            </TacticalEmptyArt>
         </div>
 
         <div v-else-if="filteredHearings.length === 0" class="sc-empty">
-            <p class="sc-empty-title">Tidak ada jadwal sidang yang cocok pada {{ formatIsoDay(selectedDate) }}.</p>
-            <div v-if="hasActiveFilters || prevWorkdayFindings > 0 || auditCasesCount > 0" class="sc-empty-actions">
-                <button
-                    v-if="hasActiveFilters"
-                    type="button"
-                    class="sc-btn sc-btn-ghost"
-                    @click="resetFilters"
-                >
-                    Reset filter
-                </button>
-                <button
-                    v-if="overview?.prevWorkday && !isShowingPrevWorkday && prevWorkdayFindings > 0"
-                    type="button"
-                    class="sc-btn sc-btn-primary"
-                    @click="emit('switch-date', overview.prevWorkday)"
-                >
-                    Lihat Temuan H-1 Kerja ({{ prevWorkdayFindings }})
-                </button>
-                <button
-                    v-if="auditCasesCount > 0"
-                    type="button"
-                    class="sc-btn sc-btn-ghost"
-                    @click="emit('open-audit')"
-                >
-                    Buka Audit EIS &amp; BHT ({{ auditCasesCount }})
-                </button>
-            </div>
+            <TacticalEmptyArt
+                compact
+                :title="`Tidak ada jadwal sidang yang cocok pada ${formatIsoDay(selectedDate)}`"
+                :subtitle="hasActiveFilters ? 'Coba sesuaikan filter atau reset pencarian.' : ''"
+            >
+                <div v-if="hasActiveFilters || prevWorkdayFindings > 0 || auditCasesCount > 0" class="sc-empty-actions">
+                    <button
+                        v-if="hasActiveFilters"
+                        type="button"
+                        class="sc-btn sc-btn-ghost"
+                        @click="resetFilters"
+                    >
+                        Reset filter
+                    </button>
+                    <button
+                        v-if="overview?.prevWorkday && !isShowingPrevWorkday && prevWorkdayFindings > 0"
+                        type="button"
+                        class="sc-btn sc-btn-primary"
+                        @click="emit('switch-date', overview.prevWorkday)"
+                    >
+                        Lihat Temuan H-1 Kerja ({{ prevWorkdayFindings }})
+                    </button>
+                    <button
+                        v-if="auditCasesCount > 0"
+                        type="button"
+                        class="sc-btn sc-btn-ghost"
+                        @click="emit('open-audit')"
+                    >
+                        Buka Audit EIS &amp; BHT ({{ auditCasesCount }})
+                    </button>
+                </div>
+            </TacticalEmptyArt>
         </div>
 
         <div
@@ -385,8 +476,22 @@ const tableAnimKey = computed(() => `${props.selectedDate}-${statusFilter.value}
                                 >
                                     <Icon :name="copiedKey === `daily-${row.sidang_id}` ? 'check' : 'copy'" :size="12" />
                                 </button>
+                                <button
+                                    v-if="row.nomor_perkara"
+                                    type="button"
+                                    class="sc-copy-btn is-wa-copy"
+                                    :class="{ 'is-copied': copiedKey === `wa-daily-${row.sidang_id}` }"
+                                    title="Salin ringkasan pengingat WA untuk 1 perkara ini"
+                                    :aria-label="`Salin ringkasan WA ${row.nomor_perkara}`"
+                                    @click.stop="copyText(buildSingleCaseWaSummary(row, { dateLabel: formatIsoDay(selectedDate), ruleLabels }), `wa-daily-${row.sidang_id}`)"
+                                >
+                                    <Icon :name="copiedKey === `wa-daily-${row.sidang_id}` ? 'check' : 'bell'" :size="12" />
+                                </button>
+                                <span class="sc-case-head-meta">
+                                    {{ row.jam_sidang_short ? `${row.jam_sidang_short} · ` : '' }}Ke-{{ row.urutan || '?' }}
+                                </span>
                             </div>
-                            <div class="sc-meta-line">
+                            <div class="sc-meta-line sc-daily-schedule-line">
                                 Sidang ke-{{ row.urutan || '?' }}
                                 <template v-if="row.jam_sidang_short"> · <strong class="sc-time-mono">{{ row.jam_sidang_short }} <span class="sc-unit-soft">WIB</span></strong></template>
                             </div>
@@ -409,7 +514,7 @@ const tableAnimKey = computed(() => `${props.selectedDate}-${statusFilter.value}
                                     <span v-if="extOf(row.edoc_bas)" class="sc-doc-tag" :class="docTagClass(row.edoc_bas)">
                                         {{ extOf(row.edoc_bas).toUpperCase() }}
                                     </span>
-                                    <span v-else class="sc-doc-empty">Belum ada</span>
+                                    <span v-else class="sc-doc-tag is-doc-missing">✕ Belum</span>
                                 </span>
                                 <span
                                     v-if="row.tuntutan_dok"
@@ -528,11 +633,45 @@ const tableAnimKey = computed(() => `${props.selectedDate}-${statusFilter.value}
                             <div class="sc-staff-col">
                                 <div v-for="p in row.staffSummary?.panitera || []" :key="`pp-${p.name}`" class="sc-staff-row">
                                     <span class="sc-role-pill is-pp" title="Panitera Pengganti">PP</span>
-                                    <span class="sc-staff-name" :title="formatPersonName(p.name)">{{ formatPersonName(p.name) }}</span>
+                                    <button
+                                        type="button"
+                                        class="sc-staff-name sc-staff-name-btn"
+                                        :class="{ 'is-filtered': staffFilter === formatPersonName(p.name) }"
+                                        :title="`Filter perkara ${formatPersonName(p.name)}`"
+                                        @click.stop="toggleStaffFilter(p.name)"
+                                    >
+                                        <span class="sc-staff-main">{{ splitPersonNameAndTitles(p.name).main }}</span><span v-if="splitPersonNameAndTitles(p.name).titles" class="sc-staff-titles">, {{ splitPersonNameAndTitles(p.name).titles }}</span>
+                                    </button>
+                                    <button
+                                        v-if="p.tagReady === false"
+                                        type="button"
+                                        class="sc-missing-wa-btn"
+                                        :title="`Nomor WA ${formatPersonName(p.name)} belum terdaftar — klik untuk isi`"
+                                        @click.stop="emit('edit-contact', p.name)"
+                                    >
+                                        +WA
+                                    </button>
                                 </div>
                                 <div v-for="j in row.staffSummary?.jurusita || []" :key="`js-${j.name}`" class="sc-staff-row">
                                     <span class="sc-role-pill is-js" title="Jurusita">JS</span>
-                                    <span class="sc-staff-name" :title="formatPersonName(j.name)">{{ formatPersonName(j.name) }}</span>
+                                    <button
+                                        type="button"
+                                        class="sc-staff-name sc-staff-name-btn"
+                                        :class="{ 'is-filtered': staffFilter === formatPersonName(j.name) }"
+                                        :title="`Filter perkara ${formatPersonName(j.name)}`"
+                                        @click.stop="toggleStaffFilter(j.name)"
+                                    >
+                                        <span class="sc-staff-main">{{ splitPersonNameAndTitles(j.name).main }}</span><span v-if="splitPersonNameAndTitles(j.name).titles" class="sc-staff-titles">, {{ splitPersonNameAndTitles(j.name).titles }}</span>
+                                    </button>
+                                    <button
+                                        v-if="j.tagReady === false"
+                                        type="button"
+                                        class="sc-missing-wa-btn"
+                                        :title="`Nomor WA ${formatPersonName(j.name)} belum terdaftar — klik untuk isi`"
+                                        @click.stop="emit('edit-contact', j.name)"
+                                    >
+                                        +WA
+                                    </button>
                                 </div>
                                 <div
                                     v-if="!(row.staffSummary?.panitera?.length) && !(row.staffSummary?.jurusita?.length)"

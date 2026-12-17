@@ -51,6 +51,7 @@ const SiCepuService = require('./services/sicepuService');
 const createSiCepuRouter = require('./routes/sicepu');
 const { isHoliday } = require('./lib/holidays');
 const { todayJakarta, currentTimeJakarta } = require('./lib/sicepuRules');
+const { fetchMisSyncStatus } = require('./services/misSyncStatus');
 
 const app = express();
 const PORT = Number(process.env.NATUNASAKTI_PORT || 3000);
@@ -211,14 +212,13 @@ const sippService = new SIPPSyncService(db);
 app.use('/api/dashboard', require('./routes/judgeLeaderboard')(db));
 const eisOfficial = require('./services/eisOfficial').createOfficialEis(db);
 const { currentEisPeriod } = require('./lib/eisPeriod');
-app.use('/api/eis', require('./routes/eis')(db, eisOfficial));
 const syncReports = process.env.SIPP_SYNC_REPORTS;
+app.use('/api/eis', require('./routes/eis')(db, eisOfficial, { syncReportsDir: syncReports }));
 const manualSync = process.platform === 'win32' && syncReports && process.env.SIPP_SYNC_WINDOWS_JOBS && process.env.SIPP_SYNC_WINDOWS_MIS
     ? require('../deploy/sync-nightly/windows.cjs')({ directory: syncReports, jobsDir: process.env.SIPP_SYNC_WINDOWS_JOBS, misDir: process.env.SIPP_SYNC_WINDOWS_MIS })
     : (process.platform !== 'win32' && syncReports && process.env.SIPP_SYNC_TRIGGER_SOCKET
         ? require('../deploy/sync-nightly/centosClient.cjs')(process.env.SIPP_SYNC_TRIGGER_SOCKET)
         : null);
-app.use('/api/sync-monitor', require('./routes/syncMonitor')(syncReports, manualSync, { allowedOrigins }));
 const whatsappService = new WhatsAppService({
     authDir: path.join(dataDir, 'wa-auth')
 });
@@ -227,6 +227,28 @@ const sicepuService = new SiCepuService({
     whatsappService,
     getLastSyncAt: () => db.prepare('SELECT MAX(sipp_last_sync) AS last_sync FROM perkara').get()?.last_sync || null
 });
+app.use('/api/sync-monitor', require('./routes/syncMonitor')(syncReports, manualSync, {
+    allowedOrigins,
+    verifyAdminPin: pin => sicepuService.verifyAdminPin(pin),
+    getAdminPinStatus: () => sicepuService.getAdminPinStatus(),
+    onMisResetComplete: (id, report) => sicepuService.notifyMisResetResult({ report, fetchMisStatus: fetchMisSyncStatus }),
+    onRunComplete: async (id, report) => {
+        if (report?.trigger === 'cron' && sicepuEnabled) {
+            await sicepuService.notifyScheduledSyncResult({ id, report }).catch(() => {});
+        }
+        const refreshedWeb = (report?.stages || []).some(
+            s => s.key === 'web' && (s.status === 'ok' || s.status === 'partial')
+        );
+        const refreshedTarget = refreshedWeb || (report?.stages || []).some(
+            s => s.key === 'mis' && (s.status === 'ok' || s.status === 'partial')
+        );
+        if (refreshedWeb && backgroundEnabled) void runFullSync().catch(() => {});
+        if (refreshedTarget) {
+            if (eisBackgroundEnabled) void refreshMonthlyEis({ force: true });
+            if (sicepuEnabled) void sicepuService.runCheck({ trigger: 'sync_complete' }).catch(() => {});
+        }
+    }
+}));
 whatsappService.setIncomingMessageHandler(payload => sicepuService.handleIncomingCommand(payload));
 whatsappService.setConnectionEventHandler(event => sicepuService.handleWhatsAppConnectionEvent(event));
 console.log('[SIPP] Service initialized');
@@ -1377,6 +1399,8 @@ function refreshMonthlyEis({ force = false } = {}) {
 }
 
 let autoSyncRunning = false;
+let lastEisAutoRefreshMs = 0;
+
 async function runTenMinuteAutoSync() {
     if (autoSyncRunning) {
         console.log('[AUTO-SYNC] Siklus sebelumnya masih berjalan, melewati tick ini.');
@@ -1385,11 +1409,12 @@ async function runTenMinuteAutoSync() {
     autoSyncRunning = true;
     try {
         const now = new Date();
+        const today = todayJakarta(now);
+        const hhmm = currentTimeJakarta(now);
+        const isWorkWindow = !isHoliday(today) && hhmm >= '07:00' && hhmm <= '18:00';
         if (sicepuEnabled) {
             try {
                 const config = sicepuService.getConfig();
-                const today = todayJakarta(now);
-                const hhmm = currentTimeJakarta(now);
                 if (config.enabled && !isHoliday(today) && hhmm >= config.work_start_hour && hhmm <= config.work_end_hour) {
                     await sicepuService.runCheck({ trigger: 'cron', now });
                 }
@@ -1405,7 +1430,8 @@ async function runTenMinuteAutoSync() {
                 console.error('[AUTO-SYNC] Full database sync error:', error.message);
             }
         }
-        if (eisBackgroundEnabled) {
+        if (eisBackgroundEnabled && isWorkWindow && (now.getTime() - lastEisAutoRefreshMs >= 30 * 60 * 1000)) {
+            lastEisAutoRefreshMs = now.getTime();
             await refreshMonthlyEis({ force: true });
         }
     } finally {
@@ -1424,6 +1450,7 @@ if (sicepuEnabled) {
             const now = new Date();
             if (isHoliday(todayJakarta(now))) return;
             await sicepuService.checkScheduledSlots(now);
+            await sicepuService.checkSyncMonitorHealth({ syncReportsDir: syncReports, fetchMisStatus: fetchMisSyncStatus, now });
         } catch (error) {
             console.error('[SiCepu-Alarm] Gagal evaluasi jadwal alarm:', error.message);
         }

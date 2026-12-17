@@ -1,7 +1,24 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { HOLIDAYS_2027, isHoliday } from './holidays.js'
-import { docTagClass, extOf, formatFindingForTag, formatPartyText, formatPersonName, formatRoomName, groupDailyFindings, shortenFindingMessage } from './sicepuFormat.js'
+import {
+    BOT_COMMAND_DOCS,
+    buildBotCommandsGuideText,
+    buildSingleCaseWaSummary,
+    docTagClass,
+    extOf,
+    formatFindingForTag,
+    formatLogStatusMeta,
+    formatPartyText,
+    formatPersonName,
+    formatRelativeCheckAge,
+    formatRoomName,
+    formatWaPhonePreview,
+    groupDailyFindings,
+    humanizeOperationalError,
+    shortenFindingMessage,
+    splitPersonNameAndTitles
+} from './sicepuFormat.js'
 
 test('SKB 3 Menteri 2027 holidays include all 26 dates', () => {
     assert.equal(HOLIDAYS_2027.length, 26)
@@ -95,4 +112,79 @@ test('groupDailyFindings merges duplicate rules and shortens verbose anonymizati
         { ruleId: 'anon_flag_missing', severity: 'critical', message: 'Perkara wajib anonimisasi (KDRT), tetapi flag publikasi pihak masih "Y" (seharusnya "T").' }
     ], labels)
     assert.equal(nonEmptyFlag[0].summaryText, 'Flag publikasi Y (wajib T · KDRT)')
+})
+
+test('formatWaPhonePreview, formatLogStatusMeta, and buildBotCommandsGuideText handle formats properly', () => {
+    assert.deepEqual(formatWaPhonePreview(''), { empty: true, valid: false, normalized: '', formatted: '' })
+    assert.deepEqual(formatWaPhonePreview('0812-3456-7890'), {
+        empty: false,
+        valid: true,
+        normalized: '6281234567890',
+        formatted: '+62 812-3456-7890'
+    })
+    assert.equal(formatWaPhonePreview('123').valid, false)
+
+    const sentMeta = formatLogStatusMeta({ status: 'sent', trigger_type: 'scheduled', message_text: '[IMAGE] Lampiran PNG' })
+    assert.equal(sentMeta.label, 'Terkirim')
+    assert.equal(sentMeta.tone, 'success')
+    assert.equal(sentMeta.triggerLabel, 'Terjadwal')
+    assert.equal(sentMeta.deliveryMode, 'PNG')
+
+    const failedMeta = formatLogStatusMeta({ status: 'failed', trigger_type: 'bot_command', message_text: 'Balasan singkat' })
+    assert.equal(failedMeta.label, 'Gagal')
+    assert.equal(failedMeta.triggerLabel, 'Bot !cepu')
+    assert.equal(failedMeta.deliveryMode, 'Teks')
+
+    assert.equal(BOT_COMMAND_DOCS.length, 13)
+    const guide = buildBotCommandsGuideText()
+    assert.match(guide, /\*!cepu\*/)
+    assert.match(guide, /!cepu inzage/)
+})
+
+test('splitPersonNameAndTitles, humanizeOperationalError, buildSingleCaseWaSummary, and formatRelativeCheckAge work cleanly', () => {
+    assert.deepEqual(splitPersonNameAndTitles('ARI PUTRA UTAMA, A.Md., A.B.'), {
+        main: 'Ari Putra Utama',
+        titles: 'A.Md., A.B.'
+    })
+    assert.deepEqual(splitPersonNameAndTitles('HADRY.B'), {
+        main: 'Hadry.B',
+        titles: ''
+    })
+
+    assert.match(humanizeOperationalError("SIPP DB read failed (OperationalError): Can't connect"), /database SIPP/)
+    assert.match(humanizeOperationalError('AbortError: aborted'), /dibatalkan/)
+
+    const dailyWa = buildSingleCaseWaSummary({
+        sidang_id: 1,
+        nomor_perkara: '56/Pid.Sus/2026/PN Ntn',
+        agenda: 'Pembacaan Putusan',
+        urutan: 6,
+        jam_sidang_short: '09:00',
+        staffSummary: { panitera: [{ name: 'ARI PUTRA UTAMA, A.Md.' }] },
+        findings: [{ ruleId: 'bas_edoc_missing', message: 'Dokumen Elektronik BAS belum diunggah di SIPP.' }]
+    }, { dateLabel: 'Kam, 17 Des 2026', ruleLabels: { bas_edoc_missing: 'E-Doc BAS' } })
+    assert.match(dailyWa, /56\/Pid\.Sus\/2026\/PN Ntn/)
+    assert.match(dailyWa, /Sidang ke-6 · 09:00 WIB/)
+    assert.match(dailyWa, /PP: Ari Putra Utama, A\.Md\./)
+    assert.match(dailyWa, /\[E-Doc BAS\]/)
+
+    const auditWa = buildSingleCaseWaSummary({
+        nomor_perkara: '12/Pdt.G/2026/PN Ntn',
+        staffSummary: { panitera: [{ name: 'BUDI, S.H.' }] },
+        findings: [{ ruleLabel: 'Publikasi Pihak', detail: 'Flag publikasi kosong' }]
+    }, { mode: 'audit' })
+    assert.match(auditWa, /Pengingat Audit Perkara 12\/Pdt\.G\/2026\/PN Ntn/)
+    assert.match(auditWa, /\[Publikasi Pihak\]/)
+
+    const now = Date.parse('2026-12-17T10:30:00+07:00')
+    assert.deepEqual(formatRelativeCheckAge('2026-12-17T10:29:35+07:00', now), {
+        label: 'Baru saja',
+        minutes: 0,
+        isStale: false
+    })
+    assert.deepEqual(formatRelativeCheckAge('2026-12-17T10:05:00+07:00', now), {
+        label: '25 mnt lalu',
+        minutes: 25,
+        isStale: true
+    })
 })

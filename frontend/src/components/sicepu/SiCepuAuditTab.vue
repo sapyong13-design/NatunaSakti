@@ -1,14 +1,25 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import Icon from '../Icon.vue'
+import TacticalEmptyArt from '../art/TacticalEmptyArt.vue'
+import VictoryClearBanner from '../art/VictoryClearBanner.vue'
 import AnimatedNumber from './AnimatedNumber.vue'
 import { useCopyText } from '../../composables/useCopyText'
-import { docTagClass, formatFindingForTag, formatIsoDay, formatPersonName, shortenFindingMessage } from '../../lib/sicepuFormat'
+import {
+    buildSingleCaseWaSummary,
+    docTagClass,
+    formatFindingForTag,
+    formatIsoDay,
+    formatPersonName,
+    shortenFindingMessage,
+    splitPersonNameAndTitles
+} from '../../lib/sicepuFormat'
 
 const props = defineProps({
     audit: { type: Object, default: null },
     auditSummary: { type: Object, required: true },
     auditCategories: { type: Array, default: () => [] },
+    staffJump: { type: Object, default: null },
     loading: { type: Boolean, default: false },
     checking: { type: Boolean, default: false }
 })
@@ -19,16 +30,115 @@ const auditViewMode = ref('byCase')
 const auditCategoryFilter = ref('all')
 const auditSeverityFilter = ref('all')
 const auditActionFilter = ref('all')
+const auditStaffFilter = ref('all')
 const auditSearch = ref('')
 const mobileAuditFiltersOpen = ref(false)
 const expandedDoneCases = ref(new Set())
 const bhtScrolled = ref(false)
 const auditScrolled = ref(false)
+const bhtSectionRef = ref(null)
+const inzageSectionRef = ref(null)
+const auditToolbarRef = ref(null)
+const showSafeSlaTray = ref(false)
 const { copiedKey, copyText } = useCopyText()
 
-const auditSecondaryFilterCount = computed(() =>
-    (auditSeverityFilter.value !== 'all' ? 1 : 0)
+const bhtIsSafe = computed(() => !(props.audit?.bhtReminders?.length) && Boolean(props.audit?.bhtUpcoming?.length))
+const inzageIsSafe = computed(() => !(props.audit?.inzageReminders?.length))
+const safeSlaCaseCount = computed(() =>
+    (bhtIsSafe.value ? (props.audit?.bhtUpcoming?.length || 0) : 0) +
+    (inzageIsSafe.value ? (props.audit?.inzageMonitoring?.length || 0) : 0)
 )
+
+function openSlaSection(sectionType) {
+    if (sectionType === 'bht') {
+        if (bhtIsSafe.value) {
+            showSafeSlaTray.value = true
+            return
+        }
+        scrollToSection(bhtSectionRef, !props.audit?.bhtReminders?.length && !props.audit?.bhtUpcoming?.length ? 'C_minutasi_bht' : null)
+        return
+    }
+    if (inzageIsSafe.value) {
+        showSafeSlaTray.value = true
+        return
+    }
+    scrollToSection(inzageSectionRef)
+}
+
+function scrollToSection(targetRef, fallbackCategory = null) {
+    if (fallbackCategory) {
+        auditCategoryFilter.value = auditCategoryFilter.value === fallbackCategory ? 'all' : fallbackCategory
+    }
+    const el = targetRef?.value
+    if (el && typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }
+}
+
+const auditSecondaryFilterCount = computed(() =>
+    (auditSeverityFilter.value !== 'all' ? 1 : 0) + (auditStaffFilter.value !== 'all' ? 1 : 0)
+)
+
+const auditStaffOptions = computed(() => {
+    const counts = new Map()
+    for (const c of props.audit?.byCase || []) {
+        const names = new Set()
+        for (const s of [...(c.staffSummary?.panitera || []), ...(c.staffSummary?.jurusita || [])]) {
+            const formatted = formatPersonName(s.name)
+            if (formatted) names.add(formatted)
+        }
+        for (const n of names) {
+            counts.set(n, (counts.get(n) || 0) + 1)
+        }
+    }
+    return Array.from(counts.entries())
+        .map(([name, count]) => ({ name, count }))
+        .sort((a, b) => a.name.localeCompare(b.name, 'id'))
+})
+
+watch(
+    () => props.staffJump,
+    req => {
+        if (!req?.name) return
+        auditViewMode.value = 'byCase'
+        auditCategoryFilter.value = 'all'
+        auditSeverityFilter.value = 'all'
+        auditActionFilter.value = 'all'
+        const formatted = formatPersonName(req.name)
+        if (auditStaffOptions.value.some(o => o.name === formatted)) {
+            auditStaffFilter.value = formatted
+            auditSearch.value = ''
+        } else {
+            auditStaffFilter.value = 'all'
+            auditSearch.value = formatted
+        }
+    },
+    { immediate: true }
+)
+
+function toggleAuditStaffFilter(rawName) {
+    const formatted = formatPersonName(rawName)
+    if (!formatted) return
+    auditStaffFilter.value = auditStaffFilter.value === formatted ? 'all' : formatted
+}
+
+const missingWaNames = computed(() => {
+    const names = new Set()
+    const collect = entries => {
+        for (const row of entries || []) {
+            for (const p of row.staffSummary?.panitera || []) {
+                if (p.tagReady === false && p.name) names.add(p.name)
+            }
+            for (const j of row.staffSummary?.jurusita || []) {
+                if (j.tagReady === false && j.name) names.add(j.name)
+            }
+        }
+    }
+    collect(props.audit?.bhtReminders)
+    collect(props.audit?.inzageReminders)
+    collect(filteredAuditCases.value)
+    return Array.from(names)
+})
 
 function onBhtScroll(e) {
     bhtScrolled.value = (e.target?.scrollTop || 0) > 4
@@ -71,6 +181,11 @@ const filteredAuditCases = computed(() => {
                 return true
             })
             if (matchingFindings.length === 0) return null
+            if (auditStaffFilter.value !== 'all') {
+                const entryStaff = [...(c.staffSummary?.panitera || []), ...(c.staffSummary?.jurusita || [])]
+                    .map(s => formatPersonName(s.name))
+                if (!entryStaff.includes(auditStaffFilter.value)) return null
+            }
             const entry = {
                 ...c,
                 findings: matchingFindings,
@@ -91,6 +206,11 @@ const filteredAuditRules = computed(() => {
                 if (auditSeverityFilter.value !== 'all' && item.severity !== auditSeverityFilter.value) return false
                 if (auditActionFilter.value === 'actionable' && item.actionable === false) return false
                 if (auditActionFilter.value === 'retrospective' && item.actionable !== false) return false
+                if (auditStaffFilter.value !== 'all') {
+                    const itemStaff = [...(item.staffSummary?.panitera || []), ...(item.staffSummary?.jurusita || [])]
+                        .map(s => formatPersonName(s.name))
+                    if (!itemStaff.includes(auditStaffFilter.value)) return false
+                }
                 return matchesAuditNeedle(item, needle)
             })
             if (matchingItems.length === 0) return null
@@ -115,6 +235,7 @@ const hasActiveAuditFilters = computed(() =>
     auditCategoryFilter.value !== 'all' ||
     auditSeverityFilter.value !== 'all' ||
     auditActionFilter.value !== 'all' ||
+    auditStaffFilter.value !== 'all' ||
     auditSearch.value.trim() !== ''
 )
 
@@ -122,11 +243,12 @@ function resetAuditFilters() {
     auditCategoryFilter.value = 'all'
     auditSeverityFilter.value = 'all'
     auditActionFilter.value = 'all'
+    auditStaffFilter.value = 'all'
     auditSearch.value = ''
 }
 
 const auditTableAnimKey = computed(
-    () => `${auditCategoryFilter.value}-${auditActionFilter.value}-${auditSeverityFilter.value}`
+    () => `${auditCategoryFilter.value}-${auditActionFilter.value}-${auditSeverityFilter.value}-${auditStaffFilter.value}`
 )
 
 /**
@@ -153,6 +275,7 @@ function groupCaseFindings(findings = []) {
                 detailCounts: new Map(displayText ? [[displayText, 1]] : []),
                 dueLabels: f.dueLabel ? [f.dueLabel] : [],
                 hasRetro: f.actionable === false,
+                allRetro: f.actionable === false,
                 allDetails: f.detail ? [f.detail] : []
             }
             byKey.set(groupKey, item)
@@ -171,6 +294,7 @@ function groupCaseFindings(findings = []) {
                 existing.dueLabels.push(f.dueLabel)
             }
             if (f.actionable === false) existing.hasRetro = true
+            else existing.allRetro = false
             if (f.detail && !existing.allDetails.includes(f.detail)) {
                 existing.allDetails.push(f.detail)
             }
@@ -190,7 +314,8 @@ function groupCaseFindings(findings = []) {
         return {
             ...g,
             summaryText,
-            repeatCount: maxRepeat
+            repeatCount: maxRepeat,
+            isRetroOnly: Boolean(g.allRetro)
         }
     })
 }
@@ -227,6 +352,123 @@ function groupCaseFindings(findings = []) {
             </button>
         </div>
 
+        <!-- Ringkasan Kepatuhan BHT, Inzage & Upaya Hukum -->
+        <div class="sc-telemetry-strip sc-audit-telemetry" aria-label="Ringkasan BHT, Inzage, dan Upaya Hukum">
+            <button
+                type="button"
+                class="sc-telemetry-item"
+                :class="{ 'is-tone-danger has-findings': (audit?.bhtReminders?.length || 0) > 0, 'is-tone-success': bhtIsSafe }"
+                title="Lihat status BHT"
+                @click="openSlaSection('bht')"
+            >
+                <span>BHT</span>
+                <AnimatedNumber :value="audit?.bhtReminders?.length || 0" class="sc-telemetry-val" />
+                <span v-if="bhtIsSafe" class="sc-sla-chip is-safe">Aman · {{ audit.bhtUpcoming.length }}</span>
+            </button>
+            <button
+                type="button"
+                class="sc-telemetry-item"
+                :class="{ 'is-tone-danger has-findings': (audit?.inzageReminders?.length || 0) > 0, 'is-tone-success': inzageIsSafe }"
+                title="Lihat status Inzage Upaya Hukum"
+                @click="openSlaSection('inzage')"
+            >
+                <span>Inzage</span>
+                <AnimatedNumber :value="audit?.inzageReminders?.length || 0" class="sc-telemetry-val" />
+                <span v-if="inzageIsSafe" class="sc-sla-chip is-safe">Aman{{ audit?.inzageMonitoring?.length ? ` · ${audit.inzageMonitoring.length}` : '' }}</span>
+            </button>
+            <button
+                type="button"
+                class="sc-telemetry-item"
+                :class="{ 'is-active': auditCategoryFilter === 'D_upaya_hukum' }"
+                title="Filter &amp; lompat ke temuan Upaya Hukum"
+                @click="scrollToSection(auditToolbarRef, 'D_upaya_hukum')"
+            >
+                <span>Upaya Hukum</span>
+                <AnimatedNumber :value="auditSummary.activeAppealsCount ?? ((audit?.inzageReminders?.length || 0) + (audit?.inzageMonitoring?.length || 0))" class="sc-telemetry-val" />
+            </button>
+
+            <div v-if="bhtIsSafe || inzageIsSafe" class="sc-audit-sla-actions">
+                <button
+                    type="button"
+                    class="sc-btn sc-btn-sm sc-btn-ghost"
+                    :aria-expanded="showSafeSlaTray"
+                    @click="showSafeSlaTray = !showSafeSlaTray"
+                >
+                    <span>{{ showSafeSlaTray ? 'Tutup pantauan' : `Pantauan aman${safeSlaCaseCount ? ` (${safeSlaCaseCount})` : ''}` }}</span>
+                    <Icon :name="showSafeSlaTray ? 'chevron-up' : 'chevron-down'" :size="13" />
+                </button>
+            </div>
+        </div>
+
+        <div v-if="showSafeSlaTray && (bhtIsSafe || inzageIsSafe)" class="sc-safe-sla-tray">
+            <div v-if="bhtIsSafe" ref="bhtSectionRef" class="sc-safe-sla-row">
+                <div class="sc-safe-sla-list">
+                    <span class="sc-badge is-success">BHT Hari Ini Aman</span>
+                    <span
+                        v-for="up in audit.bhtUpcoming"
+                        :key="`bht-strip-${up.perkara_id ?? up.nomor_perkara}`"
+                        class="sc-bht-pill"
+                        :title="up.waitingReason || `${up.ruleLabel} · Putus ${up.tanggal_putusan}`"
+                    >
+                        <button
+                            v-if="up.local_case_id"
+                            type="button"
+                            class="sc-link-btn"
+                            @click="emit('open-case', up.local_case_id)"
+                        >
+                            {{ up.nomor_perkara }}
+                        </button>
+                        <strong v-else>{{ up.nomor_perkara }}</strong>
+                        <span>· {{ formatIsoDay(up.bhtDueDate) }} ({{ up.daysUntilBht }}h lagi)</span>
+                    </span>
+                </div>
+                <button
+                    type="button"
+                    class="sc-btn sc-btn-sm sc-btn-ghost"
+                    :disabled="loading"
+                    @click="emit('open-preview', 'bht_morning')"
+                >
+                    <Icon name="bell" :size="13" />
+                    <span>WA BHT</span>
+                </button>
+            </div>
+
+            <div v-if="inzageIsSafe" ref="inzageSectionRef" class="sc-safe-sla-row">
+                <div class="sc-safe-sla-list">
+                    <span class="sc-badge is-success">Inzage Aman</span>
+                    <template v-if="audit?.inzageMonitoring?.length">
+                        <span
+                            v-for="mon in audit.inzageMonitoring"
+                            :key="`mon-safe-${mon.appealLevel || 'b'}-${mon.perkara_id ?? mon.nomor_perkara}`"
+                            class="sc-bht-pill"
+                        >
+                            <strong>[{{ mon.appealLevel || 'Banding' }}]</strong>
+                            <button
+                                v-if="mon.local_case_id"
+                                type="button"
+                                class="sc-link-btn"
+                                @click="emit('open-case', mon.local_case_id)"
+                            >
+                                {{ mon.nomor_perkara }}
+                            </button>
+                            <span v-else class="sc-mono">{{ mon.nomor_perkara }}</span>
+                            <span>· {{ mon.statusText }}</span>
+                        </span>
+                    </template>
+                    <span v-else class="sc-meta-line">Tidak ada permohonan upaya hukum menunggu pemberitahuan inzage.</span>
+                </div>
+                <button
+                    type="button"
+                    class="sc-btn sc-btn-sm sc-btn-ghost"
+                    :disabled="loading"
+                    @click="emit('open-preview', 'inzage')"
+                >
+                    <Icon name="bell" :size="13" />
+                    <span>WA Inzage</span>
+                </button>
+            </div>
+        </div>
+
         <!-- Priority Detention Strip -->
         <div v-if="audit?.detentionReminders?.length" class="sc-bht-strip is-danger-strip">
             <div class="sc-bht-strip-main">
@@ -260,50 +502,11 @@ function groupCaseFindings(findings = []) {
             </button>
         </div>
 
-        <!-- Adaptive BHT Card: slim 1-line strip when 0 due today, full table when due/overdue -->
-        <div
-            v-if="!(audit?.bhtReminders?.length) && audit?.bhtUpcoming?.length"
-            class="sc-bht-strip"
-        >
-            <div class="sc-bht-strip-main">
-                <span class="sc-badge is-success">BHT Hari Ini: Aman</span>
-                <span class="sc-meta-line">Belum Waktunya BHT:</span>
-                <span
-                    v-for="up in audit.bhtUpcoming"
-                    :key="`bht-strip-${up.perkara_id ?? up.nomor_perkara}`"
-                    class="sc-bht-pill"
-                    :title="up.waitingReason || `${up.ruleLabel} · Putus ${up.tanggal_putusan}`"
-                >
-                    <button
-                        v-if="up.local_case_id"
-                        type="button"
-                        class="sc-link-btn"
-                        @click="emit('open-case', up.local_case_id)"
-                    >
-                        {{ up.nomor_perkara }}
-                    </button>
-                    <strong v-else>{{ up.nomor_perkara }}</strong>
-                    <span>· {{ formatIsoDay(up.bhtDueDate) }} ({{ up.daysUntilBht }}h lagi)</span>
-                </span>
-            </div>
-            <button
-                type="button"
-                class="sc-btn sc-btn-sm sc-btn-ghost"
-                :disabled="loading"
-                @click="emit('open-preview', 'bht_morning')"
-            >
-                <Icon name="bell" :size="13" />
-                <span>Pratinjau WA BHT</span>
-            </button>
-        </div>
-
-        <section v-else-if="audit?.bhtReminders?.length" class="sc-card">
+        <section v-if="audit?.bhtReminders?.length" ref="bhtSectionRef" class="sc-card">
             <div class="sc-rule-group-head">
-                <div>
-                    <h3 class="sc-card-title">Pengingat BHT &amp; Pasca-Minutasi (08:00 &amp; 15:00 WIB)</h3>
-                    <div class="sc-meta-line">
-                        Jatuh tempo BHT serta kelengkapan upload Putusan, Anonimisasi, &amp; Arsip pasca-BHT.
-                    </div>
+                <div class="sc-title-with-chip">
+                    <h3 class="sc-card-title">BHT &amp; Pasca-Minutasi</h3>
+                    <span class="sc-sla-chip">08:00 &amp; 15:00 WIB</span>
                 </div>
                 <button
                     type="button"
@@ -392,11 +595,33 @@ function groupCaseFindings(findings = []) {
                                 <div class="sc-staff-col">
                                     <div v-for="p in item.staffSummary?.panitera || []" :key="`bht-pp-${p.name}`" class="sc-staff-row">
                                         <span class="sc-role-pill is-pp" title="Panitera Pengganti">PP</span>
-                                        <span class="sc-staff-name" :title="formatPersonName(p.name)">{{ formatPersonName(p.name) }}</span>
+                                        <span class="sc-staff-name" :title="formatPersonName(p.name)">
+                                            <span class="sc-staff-main">{{ splitPersonNameAndTitles(p.name).main }}</span><span v-if="splitPersonNameAndTitles(p.name).titles" class="sc-staff-titles">, {{ splitPersonNameAndTitles(p.name).titles }}</span>
+                                        </span>
+                                        <button
+                                            v-if="p.tagReady === false"
+                                            type="button"
+                                            class="sc-missing-wa-btn"
+                                            :title="`Nomor WA ${formatPersonName(p.name)} belum terdaftar — klik untuk isi`"
+                                            @click.stop="emit('edit-contact', p.name)"
+                                        >
+                                            +WA
+                                        </button>
                                     </div>
                                     <div v-for="j in item.staffSummary?.jurusita || []" :key="`bht-js-${j.name}`" class="sc-staff-row">
                                         <span class="sc-role-pill is-js" title="Jurusita">JS</span>
-                                        <span class="sc-staff-name" :title="formatPersonName(j.name)">{{ formatPersonName(j.name) }}</span>
+                                        <span class="sc-staff-name" :title="formatPersonName(j.name)">
+                                            <span class="sc-staff-main">{{ splitPersonNameAndTitles(j.name).main }}</span><span v-if="splitPersonNameAndTitles(j.name).titles" class="sc-staff-titles">, {{ splitPersonNameAndTitles(j.name).titles }}</span>
+                                        </span>
+                                        <button
+                                            v-if="j.tagReady === false"
+                                            type="button"
+                                            class="sc-missing-wa-btn"
+                                            :title="`Nomor WA ${formatPersonName(j.name)} belum terdaftar — klik untuk isi`"
+                                            @click.stop="emit('edit-contact', j.name)"
+                                        >
+                                            +WA
+                                        </button>
                                     </div>
                                     <div
                                         v-if="!(item.staffSummary?.panitera?.length) && !(item.staffSummary?.jurusita?.length)"
@@ -420,7 +645,6 @@ function groupCaseFindings(findings = []) {
                         class="sc-bht-pill"
                         :title="up.waitingReason || `${up.ruleLabel} · Putus ${up.tanggal_putusan}`"
                     >
-                        <span class="sc-info-pill">Belum Waktunya BHT</span>
                         <button
                             v-if="up.local_case_id"
                             type="button"
@@ -462,19 +686,18 @@ function groupCaseFindings(findings = []) {
         </div>
 
         <!-- Inzage Banding Card (7 Workdays SLA) -->
-        <section v-if="audit?.inzageReminders?.length" class="sc-card">
+        <!-- Inzage Upaya Hukum (Selalu Tampil agar Status Pantauan Terlihat) -->
+        <section v-if="audit?.inzageReminders?.length" ref="inzageSectionRef" class="sc-card">
             <div class="sc-rule-group-head">
-                <div>
-                    <h3 class="sc-card-title">Pengingat Inzage Banding (Batas 7 Hari Kerja · 08:00, 15:00 &amp; 16:00 WIB)</h3>
-                    <div class="sc-meta-line">
-                        Perkara permohonan banding yang tanggal pemberitahuan inzage di SIPP masih kosong.
-                    </div>
+                <div class="sc-title-with-chip">
+                    <h3 class="sc-card-title">Inzage Upaya Hukum</h3>
+                    <span class="sc-sla-chip">SLA 7 HK · 08:00, 15:00, 16:00 WIB</span>
                 </div>
                 <button
                     type="button"
                     class="sc-btn sc-btn-sm sc-btn-ghost"
                     :disabled="loading"
-                    @click="emit('open-preview', 'bht_morning')"
+                    @click="emit('open-preview', 'inzage')"
                 >
                     <Icon name="bell" :size="13" />
                     <span>Pratinjau WA Inzage</span>
@@ -491,8 +714,8 @@ function groupCaseFindings(findings = []) {
                     </colgroup>
                     <thead>
                         <tr>
-                            <th>Perkara &amp; Banding</th>
-                            <th>Status Inzage</th>
+                            <th>Perkara &amp; Tingkat</th>
+                            <th>Status &amp; Tenggat</th>
                             <th>Tindak Lanjut</th>
                             <th>Petugas</th>
                         </tr>
@@ -500,13 +723,19 @@ function groupCaseFindings(findings = []) {
                     <tbody>
                         <tr
                             v-for="(item, rowIdx) in audit.inzageReminders"
-                            :key="`inzage-${item.perkara_id ?? item.nomor_perkara}`"
+                            :key="`inzage-${item.appealLevel || 'banding'}-${item.perkara_id ?? item.nomor_perkara}`"
                             class="sc-p3-row"
                             :class="item.severity === 'critical' ? 'is-rail-danger' : 'is-rail-warn'"
                             :style="{ '--row-idx': Math.min(rowIdx, 7) }"
                         >
                             <td data-label="Perkara">
                                 <div class="sc-case-head">
+                                    <span
+                                        class="sc-appeal-badge"
+                                        :class="`is-${String(item.appealLevel || 'banding').toLowerCase()}`"
+                                    >
+                                        {{ item.appealLevel || 'Banding' }}
+                                    </span>
                                     <button
                                         v-if="item.local_case_id"
                                         type="button"
@@ -520,22 +749,23 @@ function groupCaseFindings(findings = []) {
                                         v-if="item.nomor_perkara"
                                         type="button"
                                         class="sc-copy-btn"
-                                        :class="{ 'is-copied': copiedKey === `inz-${item.perkara_id ?? item.nomor_perkara}` }"
+                                        :class="{ 'is-copied': copiedKey === `inz-${item.appealLevel || 'b'}-${item.perkara_id ?? item.nomor_perkara}` }"
                                         :title="`Salin ${item.nomor_perkara}`"
                                         :aria-label="`Salin nomor perkara ${item.nomor_perkara}`"
-                                        @click.stop="copyText(item.nomor_perkara, `inz-${item.perkara_id ?? item.nomor_perkara}`)"
+                                        @click.stop="copyText(item.nomor_perkara, `inz-${item.appealLevel || 'b'}-${item.perkara_id ?? item.nomor_perkara}`)"
                                     >
-                                        <Icon :name="copiedKey === `inz-${item.perkara_id ?? item.nomor_perkara}` ? 'check' : 'copy'" :size="12" />
+                                        <Icon :name="copiedKey === `inz-${item.appealLevel || 'b'}-${item.perkara_id ?? item.nomor_perkara}` ? 'check' : 'copy'" :size="12" />
                                     </button>
                                 </div>
-                                <div class="sc-meta-line">Banding {{ formatIsoDay(item.permohonan_banding) }}</div>
+                                <div class="sc-meta-line">Permohonan {{ formatIsoDay(item.permohonanDate || item.permohonan_banding) }}</div>
                             </td>
-                            <td data-label="Status Inzage">
+                            <td data-label="Status & Tenggat">
                                 <span class="sc-badge" :class="item.severity === 'critical' ? 'is-danger' : 'is-warn-badge'">
                                     {{
-                                        item.stage === 'inzage_overdue'
+                                        item.dueCountdownLabel ||
+                                        (item.stage === 'inzage_overdue'
                                             ? `Lewat Inzage (${item.workdaysElapsed}/7hk)`
-                                            : `Hari ke-${item.workdaysElapsed}/7 hk`
+                                            : `Hari ke-${item.workdaysElapsed}/7 hk`)
                                     }}
                                 </span>
                             </td>
@@ -550,11 +780,33 @@ function groupCaseFindings(findings = []) {
                                 <div class="sc-staff-col">
                                     <div v-for="p in item.staffSummary?.panitera || []" :key="`inz-pp-${p.name}`" class="sc-staff-row">
                                         <span class="sc-role-pill is-pp" title="Panitera Pengganti">PP</span>
-                                        <span class="sc-staff-name" :title="formatPersonName(p.name)">{{ formatPersonName(p.name) }}</span>
+                                        <span class="sc-staff-name" :title="formatPersonName(p.name)">
+                                            <span class="sc-staff-main">{{ splitPersonNameAndTitles(p.name).main }}</span><span v-if="splitPersonNameAndTitles(p.name).titles" class="sc-staff-titles">, {{ splitPersonNameAndTitles(p.name).titles }}</span>
+                                        </span>
+                                        <button
+                                            v-if="p.tagReady === false"
+                                            type="button"
+                                            class="sc-missing-wa-btn"
+                                            :title="`Nomor WA ${formatPersonName(p.name)} belum terdaftar — klik untuk isi`"
+                                            @click.stop="emit('edit-contact', p.name)"
+                                        >
+                                            +WA
+                                        </button>
                                     </div>
                                     <div v-for="j in item.staffSummary?.jurusita || []" :key="`inz-js-${j.name}`" class="sc-staff-row">
                                         <span class="sc-role-pill is-js" title="Jurusita">JS</span>
-                                        <span class="sc-staff-name" :title="formatPersonName(j.name)">{{ formatPersonName(j.name) }}</span>
+                                        <span class="sc-staff-name" :title="formatPersonName(j.name)">
+                                            <span class="sc-staff-main">{{ splitPersonNameAndTitles(j.name).main }}</span><span v-if="splitPersonNameAndTitles(j.name).titles" class="sc-staff-titles">, {{ splitPersonNameAndTitles(j.name).titles }}</span>
+                                        </span>
+                                        <button
+                                            v-if="j.tagReady === false"
+                                            type="button"
+                                            class="sc-missing-wa-btn"
+                                            :title="`Nomor WA ${formatPersonName(j.name)} belum terdaftar — klik untuk isi`"
+                                            @click.stop="emit('edit-contact', j.name)"
+                                        >
+                                            +WA
+                                        </button>
                                     </div>
                                     <div
                                         v-if="!(item.staffSummary?.panitera?.length) && !(item.staffSummary?.jurusita?.length)"
@@ -568,10 +820,33 @@ function groupCaseFindings(findings = []) {
                     </tbody>
                 </table>
             </div>
+
+            <div v-if="audit?.inzageMonitoring?.length" class="sc-inzage-mon-bar">
+                <span class="sc-badge is-muted">Sedang Masa / Sudah Inzage ({{ audit.inzageMonitoring.length }})</span>
+                <span
+                    v-for="mon in audit.inzageMonitoring"
+                    :key="`mon-${mon.appealLevel || 'b'}-${mon.perkara_id ?? mon.nomor_perkara}`"
+                    class="sc-bht-pill"
+                >
+                    <strong>[{{ mon.appealLevel || 'Banding' }}]</strong>
+                    <button
+                        v-if="mon.local_case_id"
+                        type="button"
+                        class="sc-link-btn"
+                        @click="emit('open-case', mon.local_case_id)"
+                    >
+                        {{ mon.nomor_perkara }}
+                    </button>
+                    <span v-else class="sc-mono">{{ mon.nomor_perkara }}</span>
+                    <span class="sc-meta-line">· {{ mon.statusText }}</span>
+                </span>
+            </div>
         </section>
 
+        <!-- Safe inzage cases now surface cleanly inside the unified audit telemetry tray above -->
+
         <!-- Audit Toolbar: View toggle, Quick Type Pills, Filters -->
-        <div class="sc-toolbar sc-audit-toolbar" :class="{ 'is-mobile-filters-collapsed': !mobileAuditFiltersOpen }">
+        <div ref="auditToolbarRef" class="sc-toolbar sc-audit-toolbar" :class="{ 'is-mobile-filters-collapsed': !mobileAuditFiltersOpen }">
             <div class="sc-date-pills sc-audit-pills">
                 <div class="sc-seg-group" role="group" aria-label="Mode tampilan temuan">
                     <button
@@ -615,6 +890,14 @@ function groupCaseFindings(findings = []) {
                     @click="auditActionFilter = 'retrospective'"
                 >
                     1×24j ({{ auditSummary.retrospectiveFindings ?? 0 }})
+                </button>
+                <button
+                    type="button"
+                    class="sc-pill"
+                    :class="{ 'is-active': auditCategoryFilter === 'D_upaya_hukum' }"
+                    @click="auditCategoryFilter = auditCategoryFilter === 'D_upaya_hukum' ? 'all' : 'D_upaya_hukum'"
+                >
+                    Inzage &amp; Upaya ({{ auditSummary.byCategory?.D_upaya_hukum?.cases ?? 0 }})
                 </button>
                 <button
                     v-if="hasActiveAuditFilters"
@@ -663,9 +946,22 @@ function groupCaseFindings(findings = []) {
                             <option value="critical">Kritis</option>
                             <option value="warning">Peringatan</option>
                         </select>
+                        <select v-model="auditStaffFilter" class="sc-input sc-filter-select" aria-label="Filter petugas audit">
+                            <option value="all">Semua Petugas ({{ auditStaffOptions.length }})</option>
+                            <option v-for="st in auditStaffOptions" :key="st.name" :value="st.name">
+                                {{ splitPersonNameAndTitles(st.name).main }} ({{ st.count }})
+                            </option>
+                        </select>
                     </div>
                 </div>
             </div>
+        </div>
+
+        <div v-if="missingWaNames.length > 0 && audit?.hasSnapshot" class="sc-wa-hint-bar">
+            <span>{{ missingWaNames.length }} petugas pada daftar audit belum terhubung nomor WA</span>
+            <button type="button" class="sc-btn sc-btn-sm sc-btn-ghost" @click="emit('edit-contact', missingWaNames[0])">
+                Lengkapi Kontak →
+            </button>
         </div>
 
         <Transition name="sc-p3-wipe" mode="out-in">
@@ -679,19 +975,30 @@ function groupCaseFindings(findings = []) {
         </div>
 
         <div v-else-if="!audit?.hasSnapshot" key="empty-snap" class="sc-empty">
-            <p>Belum ada snapshot Audit Keseluruhan EIS.</p>
-            <button type="button" class="sc-btn sc-btn-primary" :disabled="checking" @click="emit('check-now', false)">
-                Sinkron &amp; Cek SIPP Sekarang
-            </button>
+            <TacticalEmptyArt compact title="Belum ada snapshot Audit Keseluruhan EIS">
+                <button type="button" class="sc-btn sc-btn-primary" :disabled="checking" @click="emit('check-now', false)">
+                    Sinkron &amp; Cek SIPP Sekarang
+                </button>
+            </TacticalEmptyArt>
         </div>
 
+        <VictoryClearBanner
+            v-else-if="!hasActiveAuditFilters && (auditSummary.totalFindings || 0) === 0"
+            key="clear-audit"
+            compact
+            title="AUDIT EIS TUNTAS · 0 TEMUAN"
+            subtitle="Seluruh perkara aktif kategori A–F telah lengkap di SIPP."
+            stamp="100% TERTIB"
+        />
+
         <div v-else-if="auditViewMode === 'byCase' && filteredAuditCases.length === 0" key="empty-case" class="sc-empty">
-            <p>Tidak ada temuan EIS yang cocok dengan filter saat ini.</p>
-            <div v-if="hasActiveAuditFilters" class="sc-empty-actions">
-                <button type="button" class="sc-btn sc-btn-ghost" @click="resetAuditFilters">
-                    Reset filter
-                </button>
-            </div>
+            <TacticalEmptyArt compact title="Tidak ada temuan EIS yang cocok dengan filter saat ini">
+                <div v-if="hasActiveAuditFilters" class="sc-empty-actions">
+                    <button type="button" class="sc-btn sc-btn-ghost" @click="resetAuditFilters">
+                        Reset filter
+                    </button>
+                </div>
+            </TacticalEmptyArt>
         </div>
 
         <div
@@ -744,6 +1051,17 @@ function groupCaseFindings(findings = []) {
                                 >
                                     <Icon :name="copiedKey === `audit-${entry.key}` ? 'check' : 'copy'" :size="12" />
                                 </button>
+                                <button
+                                    v-if="entry.nomor_perkara"
+                                    type="button"
+                                    class="sc-copy-btn is-wa-copy"
+                                    :class="{ 'is-copied': copiedKey === `wa-audit-${entry.key}` }"
+                                    title="Salin ringkasan pengingat WA untuk perkara ini"
+                                    :aria-label="`Salin ringkasan WA ${entry.nomor_perkara}`"
+                                    @click.stop="copyText(buildSingleCaseWaSummary(entry, { mode: 'audit' }), `wa-audit-${entry.key}`)"
+                                >
+                                    <Icon :name="copiedKey === `wa-audit-${entry.key}` ? 'check' : 'bell'" :size="12" />
+                                </button>
                             </div>
                             <div class="sc-meta-line sc-mt">
                                 <span
@@ -776,7 +1094,7 @@ function groupCaseFindings(findings = []) {
                                     class="sc-finding-item"
                                     :title="f.allDetails.join('\n')"
                                 >
-                                    <span class="sc-rule-tag" :class="f.severity === 'warning' ? 'is-warn' : ''">
+                                    <span class="sc-rule-tag" :class="[f.severity === 'warning' ? 'is-warn' : '', f.isRetroOnly ? 'is-retro' : '']">
                                         {{ f.ruleLabel }}
                                     </span>
                                     <div class="sc-finding-body">
@@ -819,11 +1137,45 @@ function groupCaseFindings(findings = []) {
                             <div class="sc-staff-col">
                                 <div v-for="p in entry.staffSummary?.panitera || []" :key="`pp-${p.name}`" class="sc-staff-row">
                                     <span class="sc-role-pill is-pp" title="Panitera Pengganti">PP</span>
-                                    <span class="sc-staff-name" :title="formatPersonName(p.name)">{{ formatPersonName(p.name) }}</span>
+                                    <button
+                                        type="button"
+                                        class="sc-staff-name sc-staff-name-btn"
+                                        :class="{ 'is-filtered': auditStaffFilter === formatPersonName(p.name) }"
+                                        :title="`Filter perkara ${formatPersonName(p.name)}`"
+                                        @click.stop="toggleAuditStaffFilter(p.name)"
+                                    >
+                                        <span class="sc-staff-main">{{ splitPersonNameAndTitles(p.name).main }}</span><span v-if="splitPersonNameAndTitles(p.name).titles" class="sc-staff-titles">, {{ splitPersonNameAndTitles(p.name).titles }}</span>
+                                    </button>
+                                    <button
+                                        v-if="p.tagReady === false"
+                                        type="button"
+                                        class="sc-missing-wa-btn"
+                                        :title="`Nomor WA ${formatPersonName(p.name)} belum terdaftar — klik untuk isi`"
+                                        @click.stop="emit('edit-contact', p.name)"
+                                    >
+                                        +WA
+                                    </button>
                                 </div>
                                 <div v-for="j in entry.staffSummary?.jurusita || []" :key="`js-${j.name}`" class="sc-staff-row">
                                     <span class="sc-role-pill is-js" title="Jurusita">JS</span>
-                                    <span class="sc-staff-name" :title="formatPersonName(j.name)">{{ formatPersonName(j.name) }}</span>
+                                    <button
+                                        type="button"
+                                        class="sc-staff-name sc-staff-name-btn"
+                                        :class="{ 'is-filtered': auditStaffFilter === formatPersonName(j.name) }"
+                                        :title="`Filter perkara ${formatPersonName(j.name)}`"
+                                        @click.stop="toggleAuditStaffFilter(j.name)"
+                                    >
+                                        <span class="sc-staff-main">{{ splitPersonNameAndTitles(j.name).main }}</span><span v-if="splitPersonNameAndTitles(j.name).titles" class="sc-staff-titles">, {{ splitPersonNameAndTitles(j.name).titles }}</span>
+                                    </button>
+                                    <button
+                                        v-if="j.tagReady === false"
+                                        type="button"
+                                        class="sc-missing-wa-btn"
+                                        :title="`Nomor WA ${formatPersonName(j.name)} belum terdaftar — klik untuk isi`"
+                                        @click.stop="emit('edit-contact', j.name)"
+                                    >
+                                        +WA
+                                    </button>
                                 </div>
                                 <div
                                     v-if="!(entry.staffSummary?.panitera?.length) && !(entry.staffSummary?.jurusita?.length)"
@@ -839,12 +1191,13 @@ function groupCaseFindings(findings = []) {
         </div>
 
         <div v-else-if="filteredAuditRules.length === 0" key="empty-rule" class="sc-empty">
-            <p>Tidak ada indikator EIS yang bermasalah untuk filter saat ini.</p>
-            <div v-if="hasActiveAuditFilters" class="sc-empty-actions">
-                <button type="button" class="sc-btn sc-btn-ghost" @click="resetAuditFilters">
-                    Reset filter
-                </button>
-            </div>
+            <TacticalEmptyArt compact title="Tidak ada indikator EIS yang bermasalah untuk filter saat ini">
+                <div v-if="hasActiveAuditFilters" class="sc-empty-actions">
+                    <button type="button" class="sc-btn sc-btn-ghost" @click="resetAuditFilters">
+                        Reset filter
+                    </button>
+                </div>
+            </TacticalEmptyArt>
         </div>
 
         <div v-else key="byRule" class="sc-rule-groups">
@@ -925,11 +1278,45 @@ function groupCaseFindings(findings = []) {
                                     <div class="sc-staff-col">
                                         <div v-for="p in item.staffSummary?.panitera || []" :key="`rule-pp-${p.name}`" class="sc-staff-row">
                                             <span class="sc-role-pill is-pp" title="Panitera Pengganti">PP</span>
-                                            <span class="sc-staff-name" :title="formatPersonName(p.name)">{{ formatPersonName(p.name) }}</span>
+                                            <button
+                                                type="button"
+                                                class="sc-staff-name sc-staff-name-btn"
+                                                :class="{ 'is-filtered': auditStaffFilter === formatPersonName(p.name) }"
+                                                :title="`Filter perkara ${formatPersonName(p.name)}`"
+                                                @click.stop="toggleAuditStaffFilter(p.name)"
+                                            >
+                                                <span class="sc-staff-main">{{ splitPersonNameAndTitles(p.name).main }}</span><span v-if="splitPersonNameAndTitles(p.name).titles" class="sc-staff-titles">, {{ splitPersonNameAndTitles(p.name).titles }}</span>
+                                            </button>
+                                            <button
+                                                v-if="p.tagReady === false"
+                                                type="button"
+                                                class="sc-missing-wa-btn"
+                                                :title="`Nomor WA ${formatPersonName(p.name)} belum terdaftar — klik untuk isi`"
+                                                @click.stop="emit('edit-contact', p.name)"
+                                            >
+                                                +WA
+                                            </button>
                                         </div>
                                         <div v-for="j in item.staffSummary?.jurusita || []" :key="`rule-js-${j.name}`" class="sc-staff-row">
                                             <span class="sc-role-pill is-js" title="Jurusita">JS</span>
-                                            <span class="sc-staff-name" :title="formatPersonName(j.name)">{{ formatPersonName(j.name) }}</span>
+                                            <button
+                                                type="button"
+                                                class="sc-staff-name sc-staff-name-btn"
+                                                :class="{ 'is-filtered': auditStaffFilter === formatPersonName(j.name) }"
+                                                :title="`Filter perkara ${formatPersonName(j.name)}`"
+                                                @click.stop="toggleAuditStaffFilter(j.name)"
+                                            >
+                                                <span class="sc-staff-main">{{ splitPersonNameAndTitles(j.name).main }}</span><span v-if="splitPersonNameAndTitles(j.name).titles" class="sc-staff-titles">, {{ splitPersonNameAndTitles(j.name).titles }}</span>
+                                            </button>
+                                            <button
+                                                v-if="j.tagReady === false"
+                                                type="button"
+                                                class="sc-missing-wa-btn"
+                                                :title="`Nomor WA ${formatPersonName(j.name)} belum terdaftar — klik untuk isi`"
+                                                @click.stop="emit('edit-contact', j.name)"
+                                            >
+                                                +WA
+                                            </button>
                                         </div>
                                         <div
                                             v-if="!(item.staffSummary?.panitera?.length) && !(item.staffSummary?.jurusita?.length)"

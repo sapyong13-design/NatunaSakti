@@ -225,6 +225,7 @@ function summarizeFindingShort(finding = {}) {
 function resolveEscalationHeader({ scope = 'today', slotLabel = '', slotTime = '' } = {}) {
     if (scope === 'morning_schedule') return '🗓️ *SI CEPU · JADWAL SIDANG PAGI*';
     if (scope === 'bht_morning') return '🌅 *SI CEPU · BHT PAGI*';
+    if (scope === 'inzage') return '⚖️ *SI CEPU · INZAGE UPAYA HUKUM*';
     if (scope === 'prev_workday') return '🚨 *SI CEPU · ESKALASI H+1*';
     if (scope === 'sidang_and_bht') return '🕒 *SI CEPU · CEK SORE*';
     if (scope === 'weekly_recap') return '📈 *SI CEPU · REKAP MINGGUAN*';
@@ -271,6 +272,20 @@ function previousWorkday(isoDate, isHolidayFn = () => false) {
         cursor = shiftIsoDate(cursor, -1);
     }
     return shiftIsoDate(isoDate, -1);
+}
+
+function addWorkdaysIso(isoDate, workdays = 0, isHolidayFn = () => false) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(isoDate || ''))) return null;
+    const count = Math.max(0, Number(workdays) || 0);
+    let cursor = String(isoDate);
+    let added = 0;
+    for (let i = 0; i < count * 5 + 30 && added < count; i += 1) {
+        cursor = shiftIsoDate(cursor, 1);
+        if (isWorkday(cursor, isHolidayFn)) {
+            added += 1;
+        }
+    }
+    return cursor;
 }
 
 function normalizePhone(raw) {
@@ -1112,11 +1127,19 @@ function evaluateHearing(hearing, enabledRules = DEFAULT_RULES, context = {}) {
     if (rules.first_hearing_docs && (Number(hearing.urutan) === 1 || agendaAnalysis.flags.isCourtCalendar)) {
         if (Number(hearing.urutan) === 1) {
             const missingRelaas = Number(hearing.relaas_missing_doc || 0);
+            const hasRelaasTotal = hearing.relaas_total != null;
             const totalRelaas = Number(hearing.relaas_total || 0);
+            const isCivilHearing = /\/pdt[./]/i.test(String(hearing.nomor_perkara || ''));
             if (missingRelaas > 0) {
                 addFinding(
                     'first_hearing_docs',
                     `Relaas panggilan sidang pertama belum lengkap (${missingRelaas} berkas kosong).`,
+                    'jurusita'
+                );
+            } else if (hasRelaasTotal && totalRelaas === 0 && isCivilHearing) {
+                addFinding(
+                    'first_hearing_docs',
+                    'Relaas panggilan sidang pertama belum diinput & diunggah di SIPP.',
                     'jurusita'
                 );
             } else if (totalRelaas > 0) {
@@ -1473,6 +1496,7 @@ module.exports = {
     shiftIsoDate,
     isWorkday,
     previousWorkday,
+    addWorkdaysIso,
     normalizePhone,
     toWhatsAppJid,
     normalizeName,

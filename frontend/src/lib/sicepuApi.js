@@ -19,17 +19,22 @@ export function setStoredAdminPin(pin) {
     }
 }
 
-async function request(path, { method = 'GET', body = null, timeoutMs = 45000 } = {}) {
+async function request(path, { method = 'GET', body = null, timeoutMs = 45000, signal = null } = {}) {
     const headers = {}
     if (body) headers['Content-Type'] = 'application/json'
     const pin = getStoredAdminPin()
     if (pin) headers['X-SiCepu-Pin'] = pin
 
+    const timeoutSignal = AbortSignal.timeout(timeoutMs)
+    const composedSignal = signal && typeof AbortSignal.any === 'function'
+        ? AbortSignal.any([signal, timeoutSignal])
+        : (signal || timeoutSignal)
+
     const options = {
         method,
         cache: 'no-store',
         headers,
-        signal: AbortSignal.timeout(timeoutMs)
+        signal: composedSignal
     }
     if (body) options.body = JSON.stringify(body)
 
@@ -44,9 +49,9 @@ async function request(path, { method = 'GET', body = null, timeoutMs = 45000 } 
     return data
 }
 
-export function getSiCepuOverview(date = null) {
+export function getSiCepuOverview(date = null, { signal = null } = {}) {
     const query = date ? `?${new URLSearchParams({ date })}` : ''
-    return request(`/overview${query}`)
+    return request(`/overview${query}`, { signal })
 }
 
 export function runSiCepuCheck({ dates = null, includeFullSync = false } = {}) {
@@ -73,6 +78,10 @@ export function updateSiCepuContact(id, payload) {
     return request(`/contacts/${id}`, { method: 'PUT', body: payload })
 }
 
+export function batchUpdateSiCepuContacts(updates) {
+    return request('/contacts-batch', { method: 'PUT', body: { updates } })
+}
+
 export function deleteSiCepuContact(id) {
     return request(`/contacts/${id}`, { method: 'DELETE' })
 }
@@ -93,12 +102,16 @@ export function logoutWa() {
     return request('/wa/logout', { method: 'POST' })
 }
 
+export function resetWaSession() {
+    return request('/wa/reset-session', { method: 'POST', timeoutMs: 30000 })
+}
+
 export function getWaGroups() {
     return request('/wa/groups', { timeoutMs: 30000 })
 }
 
-export function previewSiCepuAlert(payload = {}) {
-    return request('/preview', { method: 'POST', body: payload })
+export function previewSiCepuAlert(payload = {}, { signal = null } = {}) {
+    return request('/preview', { method: 'POST', body: payload, signal })
 }
 
 export function sendSiCepuAlert(payload = {}) {
@@ -145,4 +158,12 @@ export function getSiCepuSnoozes(date = null) {
 
 export function deleteSiCepuSnooze(id) {
     return request(`/snoozes/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+
+export function getSiCepuBadgeSummary() {
+    return request('/badge-summary', { timeoutMs: 15000 })
+}
+
+export function pingWaConnection() {
+    return request('/wa/ping', { method: 'POST', timeoutMs: 12000 })
 }

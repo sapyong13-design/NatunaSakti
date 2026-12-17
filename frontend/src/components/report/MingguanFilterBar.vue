@@ -101,9 +101,15 @@ onUnmounted(() => document.removeEventListener('click', handleClickOutside))
         </div>
 
         <div class="ns-report-toolbar-actions">
-            <button type="button" class="ns-btn ns-btn-ghost" :disabled="loading" @click="emit('fetch')">
-                <Icon name="refresh" :size="14" />
-                {{ loading ? 'Memuat…' : 'Tampilkan' }}
+            <button
+                type="button"
+                class="ns-btn ns-btn-ghost ns-btn-icon"
+                :disabled="loading"
+                :aria-label="loading ? 'Memuat laporan' : 'Muat ulang laporan'"
+                title="Muat ulang laporan"
+                @click="emit('fetch')"
+            >
+                <Icon name="refresh" :size="15" :class="{ 'ns-spin': loading }" />
             </button>
             <button type="button" class="ns-btn ns-btn-ghost" @click="emit('history')">
                 <Icon name="clock" :size="14" />
@@ -163,6 +169,12 @@ onUnmounted(() => document.removeEventListener('click', handleClickOutside))
     align-items: center;
     gap: 8px;
     min-width: 0;
+}
+
+.ns-btn-icon {
+    width: 36px;
+    min-width: 36px;
+    padding: 0;
 }
 
 .ns-toolbar-filters {

@@ -6,10 +6,12 @@ import { useCopyText } from '../../composables/useCopyText'
 import StatusBadge from './StatusBadge.vue'
 import ContextualActionMenu from './ContextualActionMenu.vue'
 import JadwalQuickPreview from './JadwalQuickPreview.vue'
+import TacticalEmptyArt from '../art/TacticalEmptyArt.vue'
 import Icon from '../Icon.vue'
 
 const props = defineProps({
     rows: { type: Array, required: true },
+    totalCount: { type: Number, default: null },
     startIndex: { type: Number, default: 0 },
     upcomingPerkaraNumbers: { type: Array, default: () => [] },
     selectedId: { type: [Number, String], default: null },
@@ -160,9 +162,6 @@ function ariaSort(column) {
 
 <template>
     <section class="ns-register" :class="`is-density-${density}`" aria-label="Register perkara">
-        <div class="ns-register-heading">
-            <div><strong>Register perkara</strong><span class="ns-register-pill">{{ rows.length }} perkara</span></div>
-        </div>
         <div
             class="ns-table-scroll"
             :class="{ 'is-scrolled': tableScrolled }"
@@ -185,7 +184,15 @@ function ariaSort(column) {
                     <th scope="col" class="align-center"><abbr title="Flag anonimisasi publikasi SIPP">Anon.</abbr></th>
                 </tr></thead>
                 <tbody>
-                    <tr v-if="!rows.length"><td colspan="8" class="ns-empty-cell"><strong>Tidak ada perkara</strong><p>Coba ubah pencarian atau filter.</p></td></tr>
+                    <tr v-if="!rows.length">
+                        <td colspan="8" class="ns-empty-cell">
+                            <TacticalEmptyArt
+                                compact
+                                title="Tidak ada perkara yang cocok"
+                                subtitle="Ubah kata kunci pencarian atau atur ulang filter aktif untuk menampilkan data."
+                            />
+                        </td>
+                    </tr>
                     <template v-for="({ row, parties, primary }, idx) in tableRows" :key="row.id || row.nomor_perkara">
                         <tr
                             class="ns-data-row"
@@ -204,6 +211,7 @@ function ariaSort(column) {
                             <td class="cell-number">
                                 <div class="ns-number-head">
                                     <button class="ns-number" type="button" @click="emit('rowClick', row)" @mouseenter="handleMouseEnter($event, row)" @mouseleave="handleMouseLeave">{{ row.nomor_perkara }}</button>
+                                    <span v-if="row.jenis_perkara" class="ns-case-type" :class="`type-${row.jenis_perkara?.toLowerCase()}`">{{ row.jenis_perkara }}</span>
                                     <button
                                         v-if="row.nomor_perkara"
                                         type="button"
@@ -216,12 +224,11 @@ function ariaSort(column) {
                                         <Icon :name="copiedKey === `tbl-${row.id || row.nomor_perkara}` ? 'check' : 'copy'" :size="12" />
                                     </button>
                                 </div>
-                                <span class="ns-case-type" :class="`type-${row.jenis_perkara?.toLowerCase()}`">{{ row.jenis_perkara }}</span>
                             </td>
                             <td class="cell-party">
                                 <span class="ns-party-name" :title="primary?.name">{{ primary?.name || 'Nama belum tersedia' }}</span>
                                 <button v-if="parties.length" class="ns-party-button" type="button" :aria-expanded="expandedNumber === row.nomor_perkara" :aria-controls="`parties-${row.id || idx}`" :aria-label="`Semua pihak perkara ${row.nomor_perkara}`" @click="toggleParties(row.nomor_perkara)">
-                                    <span>{{ primary?.role }}</span><span class="ns-party-more">Semua pihak <Icon :name="expandedNumber === row.nomor_perkara ? 'chevronDown' : 'chevronRight'" :size="12" /></span>
+                                    <span class="ns-party-role">{{ primary?.role }}</span><span class="ns-party-more">Semua pihak <Icon :name="expandedNumber === row.nomor_perkara ? 'chevronDown' : 'chevronRight'" :size="11" /></span>
                                 </button>
                             </td>
                             <td class="cell-kind" data-label="Klasifikasi"><span class="ns-classification" :title="row.sipp_klasifikasi || row.nama_perkara">{{ row.sipp_klasifikasi || row.nama_perkara || '—' }}</span></td>
@@ -289,7 +296,7 @@ function ariaSort(column) {
 .ns-register-heading span, .ns-register-footer { font-size: 0.8125rem; color: var(--text-2); }
 .ns-table-scroll { overflow: auto; max-height: min(640px, 72vh); scrollbar-gutter: stable; scrollbar-color: var(--border) transparent; }
 .ns-data-table { width: 100%; min-width: 1020px; table-layout: fixed; border-spacing: 0; border-collapse: separate; font-size: 0.92rem; line-height: 1.45; color: var(--text); font-variant-numeric: tabular-nums; }
-.col-no { width: 46px; }.col-number { width: 236px; }.col-party { width: auto; }.col-kind { width: 154px; }.col-date { width: 110px; }.col-status { width: 146px; }.col-days { width: 68px; }.col-anon { width: 98px; }
+.col-no { width: 46px; }.col-number { width: 248px; }.col-party { width: auto; }.col-kind { width: 154px; }.col-date { width: 110px; }.col-status { width: 146px; }.col-days { width: 68px; }.col-anon { width: 98px; }
 .ns-data-table th { position: sticky; top: 0; z-index: 3; text-align: left; background: color-mix(in srgb, var(--bg-2) 92%, var(--surface-2)); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); color: var(--text-2); font-size: 0.74rem; letter-spacing: 0.05em; text-transform: uppercase; font-weight: 700; padding: 11px 14px; box-shadow: inset 0 -1.5px 0 var(--border); white-space: nowrap; transition: box-shadow 160ms ease; }
 .ns-table-scroll.is-scrolled .ns-data-table th { box-shadow: inset 0 -1.5px 0 var(--border), 0 6px 14px -4px rgba(12, 27, 51, 0.24); }
 [data-mode="light"] .ns-data-table th { background: rgba(242, 246, 252, 0.94); }
@@ -303,17 +310,17 @@ function ariaSort(column) {
 .ns-next-hearing { display: block; margin-top: 4px; font-size: 0.78rem; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ns-next-hearing.is-today { color: var(--warn, #b45309); font-weight: 600; }
 .ns-days.is-overdue { color: var(--danger, #dc2626); font-weight: 700; }
-.ns-data-row { height: 64px; cursor: pointer; animation: ns-p3-row-in 180ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both; animation-delay: calc(var(--row-idx, 0) * 18ms); transition: background-color 150ms var(--p3-ease, ease), box-shadow 150ms var(--p3-ease, ease); }
-.ns-data-row.is-overdue-row { box-shadow: inset 3px 0 0 var(--danger, #dc2626); }
-.ns-data-row.is-today-row { box-shadow: inset 3px 0 0 var(--warn, #d97706); }
-.ns-data-row.is-done-row { box-shadow: inset 3px 0 0 color-mix(in srgb, var(--success, #059669) 60%, transparent); }
-.ns-data-row:hover { background: var(--row-hover, var(--p3-cobalt-soft, var(--surface-2))); box-shadow: inset 4px 0 0 var(--p3-cyan, var(--accent)); }
+.ns-data-row { height: 54px; cursor: pointer; animation: ns-p3-row-in 180ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both; animation-delay: calc(var(--row-idx, 0) * 18ms); transition: background-color 150ms var(--p3-ease, ease), box-shadow 150ms var(--p3-ease, ease); }
+.ns-data-row.is-overdue-row { background: color-mix(in srgb, var(--danger-soft) 24%, transparent); }
+.ns-data-row.is-today-row { background: color-mix(in srgb, var(--warn-soft) 26%, transparent); }
+.ns-data-row.is-done-row { background: color-mix(in srgb, var(--success-soft) 18%, transparent); }
+.ns-data-row:hover { background-color: var(--row-hover, var(--p3-cobalt-soft, var(--surface-2))); background-image: linear-gradient(90deg, color-mix(in srgb, var(--p3-cyan, #38bdf8) 10%, transparent) 0%, transparent 60%); box-shadow: inset 4px 0 0 var(--p3-cyan, var(--accent)); }
 .ns-data-row:hover .ns-number { color: var(--p3-text-accent, var(--accent)); transform: translateX(2px); }
 .ns-data-row.is-expanded { background: var(--accentSoft); box-shadow: inset 4px 0 0 var(--p3-cyan, var(--accent)); }
 .ns-data-row.is-selected { background: var(--p3-cobalt-soft, var(--accent-soft)); box-shadow: inset 4px 0 0 var(--p3-cyan, var(--accent)); }
 .ns-data-row.is-selected .ns-number { color: var(--p3-text-accent, var(--accent)); }
 .ns-row-number { color: var(--text-3); font-size: 0.8rem; font-variant-numeric: tabular-nums; }
-.ns-number-head { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; }
+.ns-number-head { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; max-width: 100%; }
 .ns-number { display: block; min-height: 0; border: 0; padding: 0; background: none; color: var(--text); font-family: var(--font-mono); font-size: 0.85rem; font-weight: 600; letter-spacing: -0.01em; text-align: left; cursor: pointer; white-space: nowrap; text-underline-offset: 3px; transition: transform 150ms var(--p3-ease, ease), color 150ms var(--p3-ease, ease); }
 .ns-copy-btn { display: inline-grid; place-items: center; width: 24px; height: 24px; min-height: 0; padding: 0; border-radius: 5px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text-2); cursor: pointer; flex-shrink: 0; opacity: 0; transition: opacity 140ms var(--p3-ease, ease), border-color 140ms var(--p3-ease, ease), color 140ms var(--p3-ease, ease), background 140ms var(--p3-ease, ease), transform 140ms var(--p3-ease, ease); }
 .ns-data-row:hover .ns-copy-btn, .ns-copy-btn:focus-visible, .ns-copy-btn.is-copied { opacity: 1; }
@@ -324,15 +331,16 @@ function ariaSort(column) {
 .ns-anon-pill { display: inline-flex; align-items: center; justify-content: center; padding: 2px 8px; border-radius: 6px; font-size: 0.72rem; font-weight: 700; white-space: nowrap; letter-spacing: 0.01em; }
 .ns-anon-pill.is-masked { background: var(--info-soft); color: var(--p3-text-accent, var(--accent)); border: 1px solid color-mix(in srgb, var(--p3-cyan, var(--accent)) 35%, transparent); }
 .ns-anon-pill.is-public { background: var(--surface-2); color: var(--text-3); border: 1px solid var(--border-soft, var(--border)); }
-.ns-case-type { display: block; font-size: 0.78rem; margin-top: 4px; color: var(--text-2); font-weight: 600; }
-.type-pidana { color: #e49b8e; }.type-perdata { color: #8ec6a0; }.type-perikanan { color: #80c9ec; }
-[data-mode="light"] .type-pidana { color: #b91c1c; }
-[data-mode="light"] .type-perdata { color: #047857; }
-[data-mode="light"] .type-perikanan { color: #0369a1; }
-.ns-party-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
-.ns-party-button { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; min-height: 0; border: 0; padding: 2px 0; background: none; color: var(--text-2); font: inherit; font-size: 0.78rem; text-align: left; cursor: pointer; }
-.ns-party-button > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ns-party-more { display: inline-flex; align-items: center; flex-shrink: 0; gap: 2px; color: var(--p3-text-accent, var(--accent)); }
+.ns-case-type { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 4px; font-size: 0.68rem; font-weight: 700; letter-spacing: 0.02em; line-height: 1.35; background: var(--surface-2); border: 1px solid var(--border-soft, var(--border)); color: var(--text-2); }
+.type-pidana { color: #fca5a5; border-color: rgba(248, 113, 113, 0.35); background: rgba(239, 68, 68, 0.12); }.type-perdata { color: #6ee7b7; border-color: rgba(52, 211, 153, 0.35); background: rgba(16, 185, 129, 0.12); }.type-perikanan { color: #7dd3fc; border-color: rgba(56, 189, 248, 0.35); background: rgba(14, 165, 233, 0.12); }
+[data-mode="light"] .type-pidana { color: #b91c1c; border-color: #fecaca; background: #fee2e2; }
+[data-mode="light"] .type-perdata { color: #047857; border-color: #a7f3d0; background: #d1fae5; }
+[data-mode="light"] .type-perikanan { color: #0369a1; border-color: #bae6fd; background: #e0f2fe; }
+.ns-party-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 650; color: var(--text); }
+.ns-party-button { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; min-height: 0; margin-top: 2px; border: 0; padding: 1px 0; background: none; color: var(--text-3); font: inherit; font-size: 0.76rem; text-align: left; cursor: pointer; }
+.ns-party-role { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); }
+.ns-party-more { display: inline-flex; align-items: center; flex-shrink: 0; gap: 2px; padding: 1px 7px; border-radius: 5px; background: var(--surface-2); border: 1px solid var(--border-soft, var(--border)); font-size: 0.71rem; font-weight: 600; color: var(--p3-text-accent, var(--accent)); transition: border-color 140ms ease, background-color 140ms ease; }
+.ns-party-button:hover .ns-party-more { border-color: var(--p3-cyan, var(--accent)); background: var(--p3-cobalt-soft, var(--accent-soft)); }
 .ns-classification { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; color: var(--text-2); font-size: 0.8rem; }
 .ns-date { font-family: var(--font-mono); font-size: 0.82rem; letter-spacing: -0.01em; color: var(--text-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ns-days { font-family: var(--font-mono); font-size: 0.84rem; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }

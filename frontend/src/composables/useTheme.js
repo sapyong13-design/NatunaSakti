@@ -178,8 +178,35 @@ export function useTheme() {
         isDark: () => mode.value === 'dark',
         isLight: () => mode.value === 'light',
         toggle() {
-            mode.value = mode.value === 'dark' ? 'light' : 'dark'
-            isSystem.value = false
+            const nextMode = mode.value === 'dark' ? 'light' : 'dark'
+            const canViewTransition =
+                typeof document !== 'undefined' &&
+                typeof document.startViewTransition === 'function' &&
+                !document.documentElement.classList.contains('ns-reduced-motion') &&
+                !(typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)
+
+            if (!canViewTransition) {
+                mode.value = nextMode
+                isSystem.value = false
+                return
+            }
+
+            const root = document.documentElement
+            root.classList.add('ns-vt-theme')
+            try {
+                const vt = document.startViewTransition(() => {
+                    mode.value = nextMode
+                    isSystem.value = false
+                    applyTheme(nextMode)
+                })
+                vt.finished.finally(() => {
+                    root.classList.remove('ns-vt-theme')
+                })
+            } catch {
+                root.classList.remove('ns-vt-theme')
+                mode.value = nextMode
+                isSystem.value = false
+            }
         },
         set(value) {
             mode.value = value

@@ -1,6 +1,7 @@
 <script setup>
 import { ref, watch, computed, nextTick } from 'vue'
 import Icon from '../Icon.vue'
+import TacticalEmptyArt from '../art/TacticalEmptyArt.vue'
 import { useTheme } from '../../composables/useTheme'
 import { useCopyText } from '../../composables/useCopyText'
 import { getJadwalSidang, refreshJadwal, getPutusanPerkara, refreshPutusan, deletePerkara } from '../../lib/api'
@@ -10,10 +11,29 @@ import { formatPartyText, formatRoomName } from '../../lib/sicepuFormat'
 
 const props = defineProps({
     row: { type: Object, default: null },
-    open: { type: Boolean, default: false }
+    open: { type: Boolean, default: false },
+    hasPrev: { type: Boolean, default: false },
+    hasNext: { type: Boolean, default: false },
+    positionLabel: { type: String, default: '' }
 })
 
-const emit = defineEmits(['close', 'deleted'])
+const emit = defineEmits(['close', 'deleted', 'navigate'])
+
+function onPanelKeydown(event) {
+    if (event.key === 'Escape') {
+        closePanel()
+        return
+    }
+    const tag = event.target?.tagName
+    if (tag && ['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON', 'A'].includes(tag)) return
+    if (event.key === 'ArrowUp' && props.hasPrev) {
+        event.preventDefault()
+        emit('navigate', -1)
+    } else if (event.key === 'ArrowDown' && props.hasNext) {
+        event.preventDefault()
+        emit('navigate', 1)
+    }
+}
 
 const { copiedKey, copyText } = useCopyText()
 
@@ -304,7 +324,7 @@ watch(() => props.open, async (open) => {
                 aria-modal="true"
                 :aria-label="`Detail perkara ${row.nomor_perkara}`"
                 tabindex="-1"
-                @keydown.escape="closePanel"
+                @keydown="onPanelKeydown"
             >
                 <div
                     class="ns-sheet-handle"
@@ -344,9 +364,34 @@ watch(() => props.open, async (open) => {
                         </div>
                         <div class="ns-detail-pihak">{{ formatPartyText(row.para_pihak) || '—' }}</div>
                     </div>
-                    <button class="ns-icon-btn ns-icon-btn-light" type="button" @click="closePanel" aria-label="Tutup detail perkara">
-                        <Icon name="close" :size="18" class="close-icon" />
-                    </button>
+                    <div class="ns-detail-head-actions">
+                        <span v-if="positionLabel" class="ns-detail-pos-pill">{{ positionLabel }}</span>
+                        <button
+                            v-if="hasPrev || hasNext"
+                            type="button"
+                            class="ns-icon-btn ns-icon-btn-light"
+                            :disabled="!hasPrev"
+                            title="Perkara sebelumnya (↑)"
+                            aria-label="Perkara sebelumnya"
+                            @click="emit('navigate', -1)"
+                        >
+                            ↑
+                        </button>
+                        <button
+                            v-if="hasPrev || hasNext"
+                            type="button"
+                            class="ns-icon-btn ns-icon-btn-light"
+                            :disabled="!hasNext"
+                            title="Perkara berikutnya (↓)"
+                            aria-label="Perkara berikutnya"
+                            @click="emit('navigate', 1)"
+                        >
+                            ↓
+                        </button>
+                        <button class="ns-icon-btn ns-icon-btn-light" type="button" @click="closePanel" aria-label="Tutup detail perkara">
+                            <Icon name="close" :size="18" class="close-icon" />
+                        </button>
+                    </div>
                 </header>
 
                 <div class="ns-detail-body">
@@ -404,6 +449,7 @@ watch(() => props.open, async (open) => {
                     </div>
 
                     <div class="ns-detail-tabs" role="tablist" aria-label="Detail SIPP">
+                        <span class="ns-detail-tab-glider" :class="{ 'is-right': activeTab === 'putusan' }" aria-hidden="true" />
                         <button
                             type="button"
                             class="ns-detail-tab"
@@ -454,13 +500,12 @@ watch(() => props.open, async (open) => {
                         </div>
 
                         <!-- Empty State -->
-                        <div v-else-if="!jadwal.length" class="ns-jadwal-empty">
-                            <div class="ns-jadwal-empty-icon">
-                                <Icon name="calendar" :size="36" />
-                            </div>
-                            <p>Tidak ada jadwal sidang</p>
-                            <span>Klik "Refresh Jadwal" untuk memuat data terbaru dari SIPP</span>
-                        </div>
+                        <TacticalEmptyArt
+                            v-else-if="!jadwal.length"
+                            compact
+                            title="Tidak ada jadwal sidang"
+                            subtitle="Klik Refresh Jadwal untuk memuat data terbaru dari SIPP."
+                        />
 
                         <!-- Jadwal Timeline with Month Grouping -->
                         <div v-else class="ns-jadwal-timeline">
@@ -482,11 +527,9 @@ watch(() => props.open, async (open) => {
                                         '--card-idx': Math.min(j.originalIndex, 7)
                                     }"
                                 >
-                                    <div class="ns-jadwal-date-tile">
-                                        <span class="ns-jadwal-date-day">{{ getJadwalDateParts(j.tanggal).day }}</span>
-                                        <span class="ns-jadwal-date-month">{{ getJadwalDateParts(j.tanggal).month }}</span>
-                                        <span class="ns-jadwal-date-weekday">{{ getJadwalDateParts(j.tanggal).weekday }}</span>
-                                        <span class="ns-jadwal-date-year">{{ getJadwalDateParts(j.tanggal).year }}</span>
+                                    <div class="ns-jadwal-date-inline">
+                                        <strong>{{ getJadwalDateParts(j.tanggal).day }} {{ getJadwalDateParts(j.tanggal).month }} {{ getJadwalDateParts(j.tanggal).year }}</strong>
+                                        <span class="ns-jadwal-weekday">{{ getJadwalDateParts(j.tanggal).weekday }}</span>
                                     </div>
 
                                     <!-- Badges -->
@@ -515,26 +558,20 @@ watch(() => props.open, async (open) => {
                                         </div>
                                     </div>
 
-                                    <!-- Date & Time Row -->
-                                    <div class="ns-jadwal-datetime-row">
-                                        <div class="ns-jadwal-date">
-                                            <Icon name="calendar" :size="13" />
-                                            {{ j.tanggal || 'TBD' }}
-                                        </div>
+                                    <!-- Jam & Ruangan (tanggal sudah ditampilkan di tile kalender) -->
+                                    <div v-if="j.jam || j.ruangan" class="ns-jadwal-datetime-row">
                                         <div v-if="j.jam" class="ns-jadwal-time">
                                             <Icon name="clock" :size="11" />
                                             {{ j.jam }}
+                                        </div>
+                                        <div v-if="j.ruangan" class="ns-jadwal-room">
+                                            <Icon name="location" :size="11" />
+                                            {{ formatRoomName(j.ruangan) }}
                                         </div>
                                     </div>
 
                                     <!-- Agenda -->
                                     <div class="ns-jadwal-agenda">{{ j.agenda || '—' }}</div>
-
-                                    <!-- Ruangan -->
-                                    <div v-if="j.ruangan" class="ns-jadwal-room">
-                                        <Icon name="location" :size="11" />
-                                        {{ formatRoomName(j.ruangan) }}
-                                    </div>
 
                                     <!-- Alasan Ditunda -->
                                     <div v-if="j.alasanDitunda && j.alasanDitunda !== '0'" class="ns-jadwal-postponed">
@@ -555,11 +592,9 @@ watch(() => props.open, async (open) => {
                                         'is-postponed': j.alasanDitunda && j.alasanDitunda !== '0'
                                     }"
                                 >
-                                    <div class="ns-jadwal-date-tile is-empty">
-                                        <span class="ns-jadwal-date-day">{{ getJadwalDateParts(j.tanggal).day }}</span>
-                                        <span class="ns-jadwal-date-month">{{ getJadwalDateParts(j.tanggal).month }}</span>
-                                        <span class="ns-jadwal-date-weekday">{{ getJadwalDateParts(j.tanggal).weekday }}</span>
-                                        <span class="ns-jadwal-date-year">{{ getJadwalDateParts(j.tanggal).year }}</span>
+                                    <div class="ns-jadwal-date-inline">
+                                        <strong>{{ getJadwalDateParts(j.tanggal).day }} {{ getJadwalDateParts(j.tanggal).month }} {{ getJadwalDateParts(j.tanggal).year }}</strong>
+                                        <span class="ns-jadwal-weekday">{{ getJadwalDateParts(j.tanggal).weekday }}</span>
                                     </div>
 
                                     <!-- Badges -->
@@ -600,13 +635,12 @@ watch(() => props.open, async (open) => {
                             </div>
                         </div>
 
-                        <div v-else-if="!hasPutusanData" class="ns-jadwal-empty">
-                            <div class="ns-jadwal-empty-icon">
-                                <Icon name="scale" :size="36" />
-                            </div>
-                            <p>Data putusan belum tersedia</p>
-                            <span>Klik "Refresh Putusan" untuk memuat tab putusan dari SIPP</span>
-                        </div>
+                        <TacticalEmptyArt
+                            v-else-if="!hasPutusanData"
+                            compact
+                            title="Data putusan belum tersedia"
+                            subtitle="Klik Refresh Putusan untuk memuat tab putusan dari SIPP."
+                        />
 
                         <div v-else class="ns-putusan-content">
                             <div v-if="putusanRows.length" class="ns-putusan-grid">
@@ -648,30 +682,30 @@ watch(() => props.open, async (open) => {
 
 <style scoped>
 .ns-backdrop-enter-active {
-    transition: opacity 220ms cubic-bezier(0.22, 1, 0.36, 1);
+    transition: opacity 220ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 .ns-backdrop-leave-active {
-    transition: opacity 170ms ease-in;
+    transition: opacity 160ms ease-in;
 }
 .ns-backdrop-enter-from,
 .ns-backdrop-leave-to {
     opacity: 0;
 }
 .ns-panel-enter-active {
-    transition: transform 250ms cubic-bezier(0.22, 1, 0.36, 1);
+    transition: transform 220ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 .ns-panel-leave-active {
-    transition: transform 180ms ease-in;
+    transition: transform 165ms ease-in;
 }
 .ns-panel-enter-from,
 .ns-panel-leave-to {
     transform: translateX(100%);
 }
 .ns-detail-wipe-enter-active {
-    transition: opacity 180ms cubic-bezier(0.22, 1, 0.36, 1), transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+    transition: opacity 180ms cubic-bezier(0.16, 1, 0.3, 1), transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 .ns-detail-wipe-leave-active {
-    transition: opacity 100ms ease-in, transform 100ms ease-in;
+    transition: opacity 95ms ease-in, transform 95ms ease-in;
 }
 .ns-detail-wipe-enter-from {
     opacity: 0;
@@ -790,168 +824,134 @@ watch(() => props.open, async (open) => {
 
 .ns-jadwal-progress-fill {
     height: 100%;
-    background: linear-gradient(90deg, #0891b2, #0ea5e9);
+    background: linear-gradient(90deg, var(--p3-cobalt, #1d4ed8), var(--p3-cyan, #0ea5e9));
+    box-shadow: 0 0 8px color-mix(in srgb, var(--p3-cyan, #38bdf8) 55%, transparent);
     border-radius: 10px;
-    transition: width 0.6s cubic-bezier(0.32, 0.72, 0, 1);
+    transform-origin: left center;
+    animation: ns-detail-bar-grow 360ms 90ms cubic-bezier(0.16, 1, 0.3, 1) both;
+    transition: width 0.6s cubic-bezier(0.16, 1, 0.3, 1);
     position: relative;
+    overflow: hidden;
+}
+
+@keyframes ns-detail-bar-grow {
+    from { transform: scaleX(0); }
+    to { transform: scaleX(1); }
 }
 
 .ns-jadwal-progress-fill::after {
     content: '';
     position: absolute;
-    top: 0;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    background: linear-gradient(90deg, transparent, rgba(255,255,255,0.3), transparent);
-    animation: progressShimmer 2s ease-in-out infinite;
+    inset: 0 auto 0 -45%;
+    width: 34%;
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.52), transparent);
+    animation: ns-telemetry-sheen 440ms 160ms cubic-bezier(0.16, 1, 0.3, 1) both;
+    pointer-events: none;
 }
 
-@keyframes progressShimmer {
-    0% { transform: translateX(-100%); }
-    100% { transform: translateX(100%); }
-}
-
-/* Jadwal Sidang Timeline dengan Vertical Line - Optimized */
+/* Vertical Timeline Rail & Spine Draw Animation (#6, #14) */
 .ns-jadwal-timeline {
     position: relative;
     display: flex;
     flex-direction: column;
-    gap: 12px;
-    /* CSS containment for better performance */
-    contain: layout style;
+    gap: 2px;
+    padding-left: 2px;
 }
 
-/* Vertical Timeline Line - REMOVED */
 .ns-jadwal-timeline::before {
-    display: none;
+    content: "";
+    position: absolute;
+    left: 7px;
+    top: 14px;
+    bottom: 14px;
+    width: 2px;
+    background: linear-gradient(180deg, var(--p3-cyan, var(--accent)) 0%, var(--border) 100%);
+    transform-origin: top center;
+    animation: ns-spine-draw 280ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
-[data-mode="dark"] .ns-jadwal-timeline::before {
-    display: none;
+@keyframes ns-spine-draw {
+    from { transform: scaleY(0); opacity: 0.2; }
+    to { transform: scaleY(1); opacity: 1; }
 }
 
-/* Month Header Styles */
 .ns-jadwal-month-header {
     position: relative;
     z-index: 1;
     display: inline-flex;
     align-items: center;
     gap: 8px;
-    margin: 10px 0 2px 0;
-    padding: 3px 10px;
-    font-size: 0.78rem;
+    margin: 10px 0 2px 18px;
+    padding: 2px 0;
+    font-size: 0.74rem;
     font-weight: 700;
-    color: var(--text-2);
+    color: var(--p3-text-accent, var(--accent));
     text-transform: uppercase;
     letter-spacing: 0.08em;
-    background: transparent;
-    border-radius: 6px;
 }
 
 .ns-jadwal-month-header::before {
     content: '';
     position: absolute;
-    left: -8px;
-    width: 8px;
-    height: 8px;
-    background: #0891b2;
+    left: -15px;
+    width: 10px;
+    height: 10px;
+    background: var(--p3-cyan, var(--accent));
     border-radius: 50%;
-    box-shadow: 0 0 0 4px var(--surface);
+    box-shadow: 0 0 0 3px var(--bg-2, #0E192D);
 }
 
-[data-mode="light"] .ns-jadwal-month-header::before {
-    background: #0891b2;
-    box-shadow: 0 0 0 4px #ffffff;
-}
-
-[data-mode="dark"] .ns-jadwal-month-header::before {
-    background: #22d3ee;
-    box-shadow: 0 0 0 4px #1a1d23;
-}
-
-/* Jadwal Card - Optimized for performance */
 .ns-jadwal-card {
     position: relative;
     display: flex;
     flex-direction: column;
-    gap: 9px;
-    padding: 12px;
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    border-left: 3px solid var(--border);
-    /* CSS containment - isolates repaints */
-    contain: layout style paint;
-    /* Staggered card slide-up */
-    animation: ns-p3-card-up 200ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both;
-    animation-delay: calc(var(--card-idx, 0) * 28ms);
+    gap: 5px;
+    padding: 9px 4px 11px 24px;
+    background: transparent;
+    border: 0;
+    border-bottom: 1px solid var(--border-soft, var(--border));
+    border-radius: 0;
+    animation: ns-p3-card-up 180ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both;
+    animation-delay: calc(var(--card-idx, 0) * 20ms + 45ms);
+    transition: background-color 140ms ease;
 }
 
-@keyframes ns-p3-card-up {
-    from {
-        opacity: 0;
-        transform: translateY(8px);
-    }
-    to {
-        opacity: 1;
-        transform: translateY(0);
-    }
-}
-
-[data-mode="light"] .ns-jadwal-card {
-    background: var(--bg2);
-    border-color: var(--border);
-}
-
-[data-mode="dark"] .ns-jadwal-card {
-    background: var(--bg3);
-    border-color: var(--border);
-}
-
-/* Timeline Dot - Optimized */
 .ns-jadwal-card::after {
-    display: none;
+    content: "";
+    position: absolute;
+    left: 4px;
+    top: 15px;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--bg-2, #0E192D);
+    border: 2px solid var(--border);
+    z-index: 1;
 }
 
-[data-mode="light"] .ns-jadwal-card::after {
-    background: var(--bg2);
-    border-color: var(--border);
+.ns-jadwal-card:last-child {
+    border-bottom: 0;
 }
 
-[data-mode="dark"] .ns-jadwal-card::after {
-    background: var(--bg3);
-    border-color: var(--text-2);
-}
-
-/* Simplified hover effect - no shadow for performance */
 .ns-jadwal-card:hover {
-    border-left-width: 4px;
+    background: color-mix(in srgb, var(--p3-cyan, var(--accent)) 5%, transparent);
 }
 
-.ns-jadwal-card:hover::after {
-    background: var(--accent);
-    border-color: var(--accent);
-    transform: scale(1.1);
-}
-
+.ns-jadwal-card:hover::after,
 .ns-jadwal-card.is-upcoming::after {
-    background: var(--accent);
-    border-color: var(--accent);
-    box-shadow: 0 0 0 2px rgba(8, 145, 178, 0.1);
+    background: var(--p3-cyan, var(--accent));
+    border-color: var(--p3-cyan, var(--accent));
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--p3-cyan, var(--accent)) 22%, transparent);
 }
 
 .ns-jadwal-card.is-completed::after {
-    background: #10b981;
-    border-color: #10b981;
-    box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.15);
-    transform: scale(1.1) translateZ(0);
+    background: var(--success);
+    border-color: var(--success);
+    box-shadow: 0 0 0 3px var(--success-soft);
 }
 
-[data-mode="dark"] .ns-jadwal-card.is-completed::after {
-    background: #10b981;
-    border-color: #10b981;
-    box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.25);
+.ns-jadwal-card.is-past {
+    opacity: 0.78;
 }
 
 .ns-jadwal-card.is-postponed::after {
@@ -959,136 +959,36 @@ watch(() => props.open, async (open) => {
     border-color: var(--warn);
 }
 
-@keyframes fadeInSlide {
+.ns-jadwal-date-inline {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 6px;
+    font-size: 0.84rem;
+}
+
+.ns-jadwal-date-inline strong {
+    font-family: var(--font-mono);
+    font-size: 0.84rem;
+    font-weight: 700;
+    color: var(--text);
+}
+
+.ns-jadwal-weekday {
+    font-size: 0.76rem;
+    font-weight: 600;
+    color: var(--text-3);
+}
+
+@keyframes ns-p3-card-up {
     from {
         opacity: 0;
+        transform: translateY(6px);
     }
     to {
         opacity: 1;
+        transform: translateY(0);
     }
-}
-
-/* Card States */
-.ns-jadwal-card.is-upcoming {
-    border-left-color: var(--accent);
-    background: linear-gradient(135deg,
-        rgba(8, 145, 178, 0.06) 0%,
-        rgba(8, 145, 178, 0.02) 50%,
-        transparent 100%);
-}
-
-[data-mode="dark"] .ns-jadwal-card.is-upcoming {
-    background: linear-gradient(135deg,
-        rgba(8, 145, 178, 0.12) 0%,
-        rgba(8, 145, 178, 0.04) 50%,
-        transparent 100%);
-}
-
-/* Ensure completed card styling is applied with high priority */
-.ns-jadwal-card.is-completed {
-    border-left: 5px solid #10b981 !important;
-    background: linear-gradient(135deg, rgba(16, 185, 129, 0.25) 0%, rgba(16, 185, 129, 0.12) 50%, rgba(16, 185, 129, 0.05) 100%) !important;
-    box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.4), 0 4px 16px rgba(16, 185, 129, 0.2) !important;
-}
-
-[data-mode="dark"] .ns-jadwal-card.is-completed {
-    border-left: 5px solid #10b981 !important;
-    background: linear-gradient(135deg, rgba(16, 185, 129, 0.35) 0%, rgba(16, 185, 129, 0.18) 50%, rgba(16, 185, 129, 0.08) 100%) !important;
-    box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.5), 0 4px 20px rgba(16, 185, 129, 0.3) !important;
-}
-
-.ns-jadwal-card.is-past {
-    border-left-color: var(--text-3);
-    opacity: 0.75;
-}
-
-.ns-jadwal-card.is-postponed {
-    border-left-color: var(--warn);
-    background: linear-gradient(135deg, rgba(245, 158, 11, 0.04), transparent);
-}
-
-[data-mode="dark"] .ns-jadwal-card.is-postponed {
-    background: linear-gradient(135deg, rgba(245, 158, 11, 0.08), transparent);
-}
-
-.ns-jadwal-date-tile {
-    display: grid;
-    grid-template-columns: auto 1fr auto;
-    grid-template-areas:
-        "day month year"
-        "day weekday weekday";
-    align-items: center;
-    column-gap: 10px;
-    row-gap: 1px;
-    padding: 10px 12px;
-    border-radius: 8px;
-    background: linear-gradient(135deg, rgba(15, 23, 42, 0.04), rgba(8, 145, 178, 0.08));
-    border: 1px solid rgba(8, 145, 178, 0.14);
-}
-
-[data-mode="dark"] .ns-jadwal-date-tile {
-    background: linear-gradient(135deg, rgba(15, 23, 42, 0.46), rgba(8, 145, 178, 0.16));
-    border-color: rgba(34, 211, 238, 0.18);
-}
-
-.ns-jadwal-date-tile.is-empty {
-    background: var(--surface-2);
-    border-color: var(--border);
-}
-
-.ns-jadwal-date-day {
-    grid-area: day;
-    min-width: 42px;
-    font-size: 1.9375rem;
-    line-height: 0.95;
-    font-weight: 700;
-    color: #0f172a;
-    font-variant-numeric: tabular-nums;
-    letter-spacing: 0;
-}
-
-[data-mode="dark"] .ns-jadwal-date-day {
-    color: #f8fafc;
-}
-
-.ns-jadwal-date-month {
-    grid-area: month;
-    align-self: end;
-    font-size: 0.8125rem;
-    line-height: 1;
-    font-weight: 700;
-    color: #0891b2;
-    letter-spacing: 0.04em;
-}
-
-[data-mode="dark"] .ns-jadwal-date-month {
-    color: #22d3ee;
-}
-
-.ns-jadwal-date-weekday {
-    grid-area: weekday;
-    font-size: 0.78125rem;
-    line-height: 1.2;
-    color: #64748b;
-    font-weight: 650;
-}
-
-[data-mode="dark"] .ns-jadwal-date-weekday {
-    color: #cbd5e1;
-}
-
-.ns-jadwal-date-year {
-    grid-area: year;
-    justify-self: end;
-    align-self: start;
-    font-size: 0.78rem;
-    color: var(--text-2);
-    font-weight: 700;
-    font-variant-numeric: tabular-nums;
-}
-
-[data-mode="dark"] .ns-jadwal-date-year {
-    color: #94a3b8;
 }
 
 /* Badges Container */
@@ -1477,7 +1377,7 @@ watch(() => props.open, async (open) => {
 .ns-icon-btn :deep(.refresh-icon),
 .ns-icon-btn :deep(.close-icon),
 .ns-icon-btn-light :deep(.close-icon) {
-    transition: transform 400ms cubic-bezier(0.34, 1.56, 0.64, 1);
+    transition: transform 220ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1));
 }
 
 .ns-spin {
@@ -1499,6 +1399,20 @@ watch(() => props.open, async (open) => {
     -webkit-font-smoothing: antialiased;
     outline: 0;
     overscroll-behavior: contain;
+}
+
+.ns-detail-panel::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 2px;
+    z-index: 20;
+    background: linear-gradient(90deg, var(--p3-cyan, #38bdf8), var(--accent, #2563eb), transparent);
+    transform-origin: left center;
+    animation: ns-hud-laser-x 230ms cubic-bezier(0.16, 1, 0.3, 1) both;
+    pointer-events: none;
 }
 
 .ns-detail-panel:focus-visible {
@@ -1524,6 +1438,17 @@ watch(() => props.open, async (open) => {
     padding: 20px;
     background: linear-gradient(135deg, #0b1930 0%, #10254a 58%, #163a72 100%);
     border-bottom: 2px solid var(--p3-cyan, #38bdf8);
+}
+
+.ns-detail-head::before {
+    content: '';
+    position: absolute;
+    inset: 0 auto 0 -45%;
+    width: 34%;
+    background: linear-gradient(90deg, transparent, rgba(125, 211, 252, 0.24), transparent);
+    transform: translateX(-140%) skewX(-24deg);
+    animation: ns-p3-sheen 560ms 90ms cubic-bezier(0.16, 1, 0.3, 1) both;
+    pointer-events: none;
 }
 
 .ns-detail-head::after {
@@ -1666,11 +1591,45 @@ watch(() => props.open, async (open) => {
 }
 
 /* Light icon button for dark-navy header (higher specificity than .ns-icon-btn) */
+.ns-detail-head-actions {
+    position: relative;
+    z-index: 1;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex-shrink: 0;
+}
+
+.ns-detail-pos-pill {
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    color: rgba(224, 242, 254, 0.88);
+    padding: 3px 7px;
+    border-radius: 6px;
+    background: rgba(12, 27, 51, 0.45);
+    border: 1px solid rgba(148, 197, 255, 0.25);
+}
+
 .ns-icon-btn.ns-icon-btn-light {
     color: rgba(255, 255, 255, 0.94);
     background: rgba(255, 255, 255, 0.14);
     border: 1px solid rgba(148, 197, 255, 0.25);
     min-height: 0;
+    width: 30px;
+    height: 30px;
+    border-radius: 7px;
+    display: grid;
+    place-items: center;
+    font-size: 0.85rem;
+    font-weight: 700;
+    cursor: pointer;
+}
+
+.ns-icon-btn.ns-icon-btn-light:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
 }
 
 .ns-icon-btn.ns-icon-btn-light:hover {
@@ -1692,6 +1651,35 @@ watch(() => props.open, async (open) => {
     overscroll-behavior: contain;
 }
 
+.ns-detail-body::before {
+    content: "";
+    position: fixed;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 3px;
+    background: linear-gradient(180deg, #ffffff 0%, var(--p3-cyan, #38bdf8) 45%, transparent 100%);
+    transform-origin: top center;
+    animation: ns-blade-lock 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
+    pointer-events: none;
+    z-index: 20;
+}
+
+.ns-detail-panel .ns-detail-status-card {
+    animation: ns-p3-row-in 190ms 30ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.ns-detail-panel .ns-detail-section:nth-of-type(1) {
+    animation: ns-p3-row-in 190ms 60ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.ns-detail-panel .ns-detail-section:nth-of-type(2) {
+    animation: ns-p3-row-in 190ms 90ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+@media (prefers-reduced-motion: reduce) {
+    .ns-detail-body::before,
+    .ns-detail-panel .ns-detail-status-card,
+    .ns-detail-panel .ns-detail-section { animation: none !important; }
+}
+
 /* Custom scrollbar for webkit browsers */
 .ns-detail-body::-webkit-scrollbar {
     width: 6px;
@@ -1711,6 +1699,7 @@ watch(() => props.open, async (open) => {
 }
 
 .ns-detail-tabs {
+    position: relative;
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: 4px;
@@ -1720,7 +1709,27 @@ watch(() => props.open, async (open) => {
     border: 1px solid var(--border);
 }
 
+.ns-detail-tab-glider {
+    position: absolute;
+    top: 4px;
+    bottom: 4px;
+    left: 4px;
+    width: calc(50% - 6px);
+    border-radius: 7px;
+    background: var(--p3-slash-grad, var(--accent));
+    box-shadow: 0 2px 8px -2px var(--accent-glow), 0 0 8px color-mix(in srgb, var(--p3-cyan, #38bdf8) 28%, transparent);
+    pointer-events: none;
+    z-index: 0;
+    transition: transform 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.ns-detail-tab-glider.is-right {
+    transform: translateX(calc(100% + 4px));
+}
+
 .ns-detail-tab {
+    position: relative;
+    z-index: 1;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -1734,18 +1743,15 @@ watch(() => props.open, async (open) => {
     font-size: 0.84375rem;
     font-weight: 700;
     cursor: pointer;
-    transition: background 150ms ease, color 150ms ease, box-shadow 150ms ease;
+    transition: color 150ms ease;
 }
 
 .ns-detail-tab:hover:not(.is-active) {
     color: var(--text);
-    background: var(--p3-cobalt-soft, var(--accent-soft));
 }
 
 .ns-detail-tab.is-active {
-    background: var(--p3-slash-grad, var(--accent));
     color: #ffffff;
-    box-shadow: 0 2px 8px -2px var(--accent-glow);
 }
 
 .ns-detail-tab:focus-visible {
@@ -1760,15 +1766,17 @@ watch(() => props.open, async (open) => {
 
 .ns-putusan-grid {
     display: grid;
-    gap: 12px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0 16px;
+    border-top: 1px solid var(--border-soft, var(--border));
 }
 
 .ns-putusan-section .ns-detail-field {
-    padding: 12px 14px;
+    padding: 9px 2px;
 }
 
 .ns-putusan-section .ns-detail-field-label {
-    font-size: 0.78rem;
+    font-size: 0.74rem;
 }
 
 .ns-putusan-section .ns-detail-field-value {
@@ -1777,10 +1785,10 @@ watch(() => props.open, async (open) => {
 }
 
 .ns-putusan-amar {
-    padding: 14px;
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    background: var(--surface);
+    padding: 12px 14px;
+    border: 1px solid var(--border-soft, var(--border));
+    border-radius: 8px;
+    background: var(--surface-2);
 }
 
 .ns-putusan-amar p {
@@ -1790,39 +1798,27 @@ watch(() => props.open, async (open) => {
     line-height: 1.65;
 }
 
-/* Sticky Jadwal Sidang Section */
+/* Non-sticky clean Jadwal/Putusan container */
 .ns-jadwal-section {
-    position: sticky !important;
-    top: 0 !important;
-    z-index: 10 !important;
-    background: var(--surface);
-    padding: 12px 16px;
-    margin: -10px -22px 12px -22px;
-    border-bottom: 1px solid var(--border);
-    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.1);
-    -webkit-backdrop-filter: blur(10px);
-    backdrop-filter: blur(10px);
-}
-
-[data-mode="light"] .ns-jadwal-section {
-    background: rgba(255, 255, 255, 0.98);
-    border-bottom-color: var(--border);
-}
-
-[data-mode="dark"] .ns-jadwal-section {
-    background: rgba(14, 25, 45, 0.96);
-    border-bottom-color: rgba(148, 197, 255, 0.16);
-    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.5);
+    position: static !important;
+    background: transparent !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    border: 0 !important;
+    box-shadow: none !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
 }
 
 .ns-detail-status-card {
     display: flex;
     align-items: center;
-    gap: 12px;
-    padding: 12px;
+    gap: 10px;
+    padding: 9px 12px;
     background: var(--surface-2);
-    border-radius: 10px;
-    margin-bottom: 20px;
+    border: 1px solid var(--border-soft, var(--border));
+    border-radius: 8px;
+    margin-bottom: 14px;
 }
 
 [data-mode="light"] .ns-detail-status-card {
@@ -1854,16 +1850,16 @@ watch(() => props.open, async (open) => {
 }
 
 .ns-detail-section {
-    margin-bottom: 24px;
+    margin-bottom: 20px;
 }
 
 .ns-detail-section-title {
-    font-size: 0.84375rem;
+    font-size: 0.8125rem;
     font-weight: 700;
     color: var(--text);
     text-transform: uppercase;
     letter-spacing: 0.06em;
-    margin-bottom: 12px;
+    margin-bottom: 8px;
 }
 
 [data-mode="dark"] .ns-detail-section-title {
@@ -1872,22 +1868,25 @@ watch(() => props.open, async (open) => {
 
 .ns-detail-grid {
     display: grid;
-    grid-template-columns: repeat(2, 1fr);
-    gap: 12px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0 16px;
+    border-top: 1px solid var(--border-soft, var(--border));
 }
 
 .ns-detail-field {
-    padding: 10px 12px;
-    background: var(--surface-2);
-    border-radius: 8px;
+    padding: 9px 2px;
+    background: transparent;
+    border: 0;
+    border-bottom: 1px solid var(--border-soft, var(--border));
+    border-radius: 0;
 }
 
 [data-mode="light"] .ns-detail-field {
-    background: var(--bg3);
+    background: transparent;
 }
 
 [data-mode="dark"] .ns-detail-field {
-    background: var(--bg3);
+    background: transparent;
 }
 
 .ns-detail-field-label {
@@ -2056,9 +2055,20 @@ watch(() => props.open, async (open) => {
 }
 
 @media (max-width: 560px) {
-    .ns-detail-grid {
+    .ns-detail-grid,
+    .ns-putusan-grid {
         grid-template-columns: 1fr;
     }
+}
+@media (prefers-reduced-motion: reduce) {
+    .ns-detail-panel::before,
+    .ns-jadwal-progress-fill::after {
+        animation: none !important;
+    }
+}
+:global(html.ns-reduced-motion) .ns-detail-panel::before,
+:global(html.ns-reduced-motion) .ns-jadwal-progress-fill::after {
+    animation: none !important;
 }
 
 @media (orientation: landscape) and (max-height: 500px) {
@@ -2070,8 +2080,8 @@ watch(() => props.open, async (open) => {
         width: min(56vw, 480px) !important;
         max-width: 56vw !important;
         max-height: 100dvh !important;
-        border-top: 0 !important;
-        border-left: 2px solid var(--p3-cyan, #38bdf8) !important;
+        border: 1px solid color-mix(in srgb, var(--p3-cyan, #38bdf8) 45%, var(--border)) !important;
+        border-right: 0 !important;
         border-radius: 14px 0 0 14px;
     }
 

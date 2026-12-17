@@ -1,4 +1,4 @@
-export const CURRENT_VERSION = 'v0.2.3'
+export const CURRENT_VERSION = 'v0.2.4'
 
 export const APP_CREDITS = {
     author: 'Faris',
@@ -26,7 +26,7 @@ export const APP_QUICK_NOTES = {
             icon: 'bell',
             tag: 'SI CEPU + WA',
             title: 'Cek Entri & Bot WhatsApp',
-            desc: 'Cek otomatis SIPP tiap 10 menit, pengingat screenshot PNG multi-halaman (Sidang, BHT, Inzage, Penahanan, Minutasi, Upaya Hukum), jadwal pagi, rekap Jumat, dan bot WA 2-arah.'
+            desc: 'Cek otomatis SIPP tiap 10 menit, kartu PNG WASM (tanpa Chromium), Inzage 3 tingkat (Banding/Kasasi/PK), BHT, Penahanan, Minutasi, Eksekusi/Delegasi, dan bot WA 2-arah.'
         },
         {
             icon: 'sync',
@@ -39,10 +39,24 @@ export const APP_QUICK_NOTES = {
 
 export const RELEASE_HISTORY = [
     {
-        version: 'v0.2.3',
-        date: '15 Desember 2026',
+        version: 'v0.2.4',
+        date: '17 Desember 2026',
         badge: 'Terbaru',
         badgeTone: 'accent',
+        summary: 'Migrasi penuh renderer kartu WA Si Cepu ke @resvg/resvg-wasm (tanpa Chromium/Puppeteer), pendeteksian Inzage/Upaya Hukum/Verstek/Delegasi/Eksekusi yang lebih akurat, panel rekonsiliasi Monitoring EIS, penguatan Monitoring Sinkron, serta pemolesan UI dan animasi.',
+        changes: [
+            { tag: 'BARU', tone: 'cobalt', text: 'Renderer kartu PNG WhatsApp Si Cepu berbasis @resvg/resvg-wasm + font Geist TTF terbundel tanpa ketergantungan Puppeteer/Chromium (identik & ringan di Windows maupun CentOS 7), dilengkapi paginasi dinamis berbasis tinggi piksel, chip tahapan upaya hukum, tabel terpisah Delegasi Masuk, banner Selesai sejak pagi, dan pengingat ulang 16:00 WIB pintar (quoted bump bila temuan identik dengan 15:00 WIB).' },
+            { tag: 'EIS', tone: 'success', text: 'Perluasan logika deteksi Si Cepu: Inzage 3 tingkat (Banding Wajib EIS 7 HK, Kasasi & PK Kontrol Pra-Kirim) dengan deteksi parsial per sisi pihak & pantauan masa baca 14 hari, tenggat Memori/Kontra (termasuk Kasasi H-4 & SK TMS >14 hari), status tunggu PBT Putusan Verstek, penahanan tingkat kasasi, telaah eksekusi perdata, atribusi Jurusita pada e-doc/pengiriman Delegasi Masuk, pengabaian otomatis perkara cabut/gugur/TMS, serta deteksi sidang pertama Perdata tanpa entri relaas (relaas_total = 0).' },
+            { tag: 'EIS', tone: 'success', text: 'Rekonsiliasi & kroscek Monitoring EIS Badilum: panel rekonsiliasi selisih EIS vs SIPP lokal (eisReconcile), pelacakan perubahan antar-snapshot, ekspor temuan, kirim pengingat WA per perkara langsung dari drawer EIS, serta perbaikan kroscek Dokumen Elektronik Relaas Panggilan Sidang Pertama untuk perkara Perdata yang belum memiliki baris relaas.' },
+            { tag: 'BARU', tone: 'cobalt', text: 'Penguatan Monitoring Sinkron tanpa mengubah file XML asli SJA: validasi preflight paket, tetap melanjutkan tahap Delegasi & Sinkron Data saat persiapan before.xml PT-Kepri gagal (status parsial), retry otomatis saat macet, pemulihan stale lock, dukungan Reset & Sinkron Ulang MIS Badilum berproteksi PIN Admin saat baris Badilum berlebih (excess), statistik 14 hari, run diff, dan ekspor log CSV.' },
+            { tag: 'UI', tone: 'cyan', text: 'Pemolesan menyeluruh antarmuka, keterbacaan, dan animasi modern di seluruh halaman: penyederhanaan tata letak bebas kotak berlebih, ilustrasi status bersih & keadaan kosong, transisi tab/tema yang mulus, resolusi @lid grup WA untuk !cepu saya, serta alert kesehatan sinkronisasi ke DM Admin IT.' }
+        ]
+    },
+    {
+        version: 'v0.2.3',
+        date: '15 Desember 2026',
+        badge: 'Rilis',
+        badgeTone: 'muted',
         summary: 'Pratinjau & pengiriman WhatsApp Si Cepu berbasis screenshot PNG multi-halaman, 20 peningkatan bot WA 2-arah & sistem pengingat (tanpa AI), Leaderboard Hakim & Panitera Pengganti, serta overhaul tampilan mobile.',
         changes: [
             { tag: 'BARU', tone: 'cobalt', text: 'Pratinjau & pengiriman WhatsApp Si Cepu berbasis screenshot kartu PNG resolusi tinggi (terbagi otomatis maks. 7 baris/halaman) dengan pengantar fokus PP dan @mention otomatis.' },

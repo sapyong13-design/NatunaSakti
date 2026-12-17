@@ -11,7 +11,8 @@ const props = defineProps({
     items: { type: Array, required: true },
     collapsed: { type: Boolean, default: false },
     expandedGroups: { type: Object, required: true },
-    mobileOpen: { type: Boolean, default: false }
+    mobileOpen: { type: Boolean, default: false },
+    badges: { type: Object, default: () => ({}) }
 })
 
 const emit = defineEmits(['update:collapsed', 'toggleGroup', 'close-mobile'])
@@ -28,7 +29,21 @@ const collapsedLogoSrc = `${import.meta.env.BASE_URL}brand-logo-icon.png?v=brand
 const showReleaseNotes = ref(false)
 const navRef = ref(null)
 const navSlider = ref({ top: 0, height: 0, visible: false })
+const navSliderGliding = ref(false)
+let navGlideTimer = null
 let navResizeObserver = null
+
+function triggerNavGlide() {
+    if (typeof window === 'undefined') return
+    navSliderGliding.value = false
+    window.clearTimeout(navGlideTimer)
+    window.requestAnimationFrame(() => {
+        navSliderGliding.value = true
+        navGlideTimer = window.setTimeout(() => {
+            navSliderGliding.value = false
+        }, 230)
+    })
+}
 
 async function syncNavSlider() {
     await nextTick()
@@ -48,7 +63,9 @@ async function syncNavSlider() {
     const pad = 7
     const top = Math.max(0, targetRect.top - navRect.top + navEl.scrollTop + pad)
     const height = Math.max(16, targetRect.height - pad * 2)
+    const moved = Math.abs(navSlider.value.top - top) > 2
     navSlider.value = { top, height, visible: true }
+    if (moved) triggerNavGlide()
 }
 
 const navSliderStyle = computed(() => ({
@@ -57,11 +74,19 @@ const navSliderStyle = computed(() => ({
     opacity: navSlider.value.visible ? 1 : 0
 }))
 
+const sidebarParallaxStyle = computed(() => ({
+    '--nav-parallax': `${-Math.round((navSlider.value.top || 0) * 0.03)}px`
+}))
+
 watch(
     [() => route.path, () => props.collapsed, () => props.mobileOpen, () => props.expandedGroups],
     () => { void syncNavSlider() },
     { deep: true }
 )
+
+function openReleaseNotesFromCmd() {
+    showReleaseNotes.value = true
+}
 
 onMounted(() => {
     void syncNavSlider()
@@ -72,10 +97,13 @@ onMounted(() => {
         navResizeObserver = new ResizeObserver(() => { void syncNavSlider() })
         navResizeObserver.observe(navRef.value)
     }
+    window.addEventListener('ns-open-release-notes', openReleaseNotesFromCmd)
 })
 
 onBeforeUnmount(() => {
     navResizeObserver?.disconnect()
+    window.removeEventListener('ns-open-release-notes', openReleaseNotesFromCmd)
+    if (typeof window !== 'undefined') window.clearTimeout(navGlideTimer)
 })
 
 function toggleGroup(id) {
@@ -98,13 +126,37 @@ function toggleGroup(id) {
     </Teleport>
 
     <aside class="ns-sidebar" :class="{ 'is-collapsed': collapsed, 'is-mobile-open': mobileOpen }">
+        <div class="ns-sidebar-watermark" :style="sidebarParallaxStyle" aria-hidden="true">
+            <svg viewBox="0 0 240 240" width="220" height="220">
+                <defs>
+                    <pattern id="nsSidebarDots" width="12" height="12" patternUnits="userSpaceOnUse" patternTransform="rotate(28)">
+                        <circle cx="3" cy="3" r="1.35" fill="#38BDF8" />
+                    </pattern>
+                </defs>
+                <polygon points="0,240 164,240 0,84" fill="url(#nsSidebarDots)" opacity="0.28" />
+                <g class="ns-watermark-rings" transform="translate(82 158)">
+                    <circle cx="0" cy="0" r="66" fill="none" stroke="#38BDF8" stroke-width="1" stroke-dasharray="18 10 5 10" />
+                    <circle cx="0" cy="0" r="46" fill="none" stroke="#60A5FA" stroke-width="1" />
+                    <polygon points="0,-54 6,-6 54,0 6,6 0,54 -6,6 -54,0 -6,-6" fill="#38BDF8" opacity="0.34" />
+                    <line x1="-74" y1="0" x2="74" y2="0" stroke="#93C5FD" stroke-width="0.9" opacity="0.55" />
+                    <line x1="0" y1="-74" x2="0" y2="74" stroke="#93C5FD" stroke-width="0.9" opacity="0.55" />
+                </g>
+            </svg>
+        </div>
         <div class="ns-brand">
             <img
-                class="ns-brand-logo ns-brand-logo--main"
-                :src="collapsed && !mobileOpen ? collapsedLogoSrc : brandLogoSrc"
+                class="ns-brand-logo ns-brand-logo--main ns-brand-logo--wide"
+                :src="brandLogoSrc"
                 alt="Natuna Sakti"
                 width="900"
                 height="372"
+            />
+            <img
+                class="ns-brand-logo ns-brand-logo--main ns-brand-logo--compact"
+                :src="collapsedLogoSrc"
+                alt="Natuna Sakti"
+                width="256"
+                height="256"
             />
             <img
                 class="ns-brand-logo ns-brand-logo--rail"
@@ -116,7 +168,7 @@ function toggleGroup(id) {
         </div>
 
         <nav ref="navRef" class="ns-nav" aria-label="Navigasi utama">
-            <span class="ns-nav-slider" :style="navSliderStyle" aria-hidden="true" />
+            <span class="ns-nav-slider" :class="{ 'is-gliding': navSliderGliding }" :style="navSliderStyle" aria-hidden="true" />
             <template v-for="(item, idx) in items" :key="item.id">
                 <div
                     v-if="(!collapsed || mobileOpen) && item.disabled && (idx === 0 || !items[idx - 1]?.disabled)"
@@ -129,6 +181,7 @@ function toggleGroup(id) {
                     :active-path="route.path"
                     :expanded-groups="expandedGroups"
                     :show-labels="!collapsed || mobileOpen"
+                    :badges="badges"
                     @toggle-group="toggleGroup"
                     @navigate="emit('close-mobile')"
                 />
@@ -177,7 +230,55 @@ function toggleGroup(id) {
     box-shadow: 0 0 10px rgba(56, 189, 248, 0.72);
     pointer-events: none;
     z-index: 4;
-    transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), height 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease;
+    transition: transform 240ms cubic-bezier(0.16, 1, 0.3, 1), height 240ms cubic-bezier(0.16, 1, 0.3, 1), opacity 160ms ease;
+}
+
+.ns-nav-slider::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background: inherit;
+    pointer-events: none;
+    transform-origin: center center;
+}
+
+.ns-nav-slider.is-gliding::after {
+    animation: ns-slider-smear-y 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.ns-sidebar-watermark {
+    position: absolute;
+    left: -10px;
+    bottom: 48px;
+    pointer-events: none;
+    z-index: 0;
+    opacity: 0.14;
+    transform: translateY(var(--nav-parallax, 0px));
+    transition: transform 320ms cubic-bezier(0.16, 1, 0.3, 1);
+    overflow: hidden;
+}
+
+.ns-sidebar.is-collapsed .ns-sidebar-watermark {
+    opacity: 0.08;
+}
+
+.ns-watermark-rings {
+    transform-origin: 0 0;
+    animation: ns-watermark-spin 70s linear infinite;
+}
+
+@keyframes ns-watermark-spin {
+    from { transform: translate(82px, 158px) rotate(0deg); }
+    to { transform: translate(82px, 158px) rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .ns-watermark-rings { animation: none; }
+}
+
+:global(html.ns-reduced-motion) .ns-watermark-rings {
+    animation: none;
 }
 
 .ns-nav-section-title {
@@ -289,6 +390,10 @@ function toggleGroup(id) {
     padding: 0;
 }
 
+.ns-brand {
+    position: relative;
+}
+
 .ns-brand-logo {
     width: 204px;
     height: auto;
@@ -297,19 +402,41 @@ function toggleGroup(id) {
     object-fit: contain;
     object-position: left center;
     filter: drop-shadow(0 4px 12px rgba(0, 0, 0, 0.34));
+    transition: opacity 190ms cubic-bezier(0.16, 1, 0.3, 1), transform 190ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.ns-brand-logo--compact {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 42px;
+    height: 42px;
+    flex: 0 0 42px;
+    object-position: center;
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.84);
+    pointer-events: none;
 }
 
 .is-collapsed:not(.is-mobile-open) .ns-brand {
     justify-content: center;
     padding-inline: 0;
+    min-height: 54px;
 }
 
-.is-collapsed:not(.is-mobile-open) .ns-brand-logo {
-    width: 42px;
-    height: 42px;
-    flex: 0 0 42px;
-    object-fit: contain;
-    object-position: center;
+.is-collapsed:not(.is-mobile-open) .ns-brand-logo--wide {
+    opacity: 0;
+    transform: translateX(-8px) scale(0.92);
+    pointer-events: none;
+}
+
+.is-collapsed:not(.is-mobile-open) .ns-brand-logo--compact {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+}
+
+.is-collapsed:not(.is-mobile-open) .ns-brand-logo--rail {
+    display: none;
 }
 
 /* Mobile backdrop (outside template) */

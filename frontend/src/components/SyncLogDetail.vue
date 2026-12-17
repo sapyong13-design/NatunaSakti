@@ -20,7 +20,16 @@ const label = computed(() => {
         return `${reason} ${column[1]}.`
     }
     if (/Could not get (?:FIELD|key) information/i.test(text)) return 'Informasi struktur tabel tidak dapat dibaca.'
+    if (/Access denied|bukan Administrator/i.test(text)) return 'Kredensial database/admin ditolak server tujuan.'
+    if (/Lock wait timeout|Deadlock found/i.test(text)) return 'Database terkunci sementara (lock timeout), coba ulangi.'
+    if (/BELUM TERKONFIRMASI|timeout/i.test(text)) return 'Koneksi ke MIS timeout saat mengirim batch data.'
+    if (/502|503|504|gateway/i.test(text)) return 'Gateway server tujuan timeout sementara (502/504).'
+    if (/guardrail reset/i.test(text)) return 'Reset ditahan pengaman selisih besar atau data lokal kosong.'
+    if (/reset dinonaktifkan|memerlukan HTTPS/i.test(text)) return 'Tabel Badilum > Lokal dilewati karena mode tanpa reset.'
     if (/HTTP Error|Error in tunneling|Can't connect|Lost connection/i.test(text)) return 'Koneksi atau respons server sinkron bermasalah.'
+    if (/error in your SQL syntax[\s\S]*\b\d+\.sinkronisasi\b/i.test(text)) {
+        return 'Bug SQL bawaan file vendor (nama DB angka tanpa kutip di before.xml); sinkron data tetap dijalankan.'
+    }
     if (/error in your SQL syntax/i.test(text)) return 'Sintaks SQL ditolak server.'
     const code = text.match(/Error\s+No\.\s*(\d+)/i)
     return code ? `Job melaporkan error ${code[1]}.` : text

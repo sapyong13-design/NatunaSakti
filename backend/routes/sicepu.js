@@ -25,6 +25,14 @@ function createSiCepuRouter(sicepuService, whatsappService, runFullSync = null) 
         }
     });
 
+    router.get('/badge-summary', (req, res) => {
+        try {
+            res.json(sicepuService.getBadgeSummary());
+        } catch (error) {
+            res.status(500).json({ error: error.message });
+        }
+    });
+
     router.post('/check', async (req, res) => {
         try {
             const dates = Array.isArray(req.body?.dates) ? req.body.dates : null;
@@ -78,6 +86,17 @@ function createSiCepuRouter(sicepuService, whatsappService, runFullSync = null) 
         }
     });
 
+    router.put('/contacts-batch', requireAdminPin, (req, res) => {
+        try {
+            const updates = Array.isArray(req.body?.updates) ? req.body.updates : [];
+            const result = sicepuService.batchUpdateContacts(updates);
+            res.json(result);
+        } catch (error) {
+            const status = /tidak ditemukan/i.test(error.message) ? 404 : 400;
+            res.status(status).json({ error: error.message });
+        }
+    });
+
     router.put('/contacts/:id', requireAdminPin, (req, res) => {
         try {
             const contact = sicepuService.updateContact(req.params.id, req.body || {});
@@ -115,6 +134,15 @@ function createSiCepuRouter(sicepuService, whatsappService, runFullSync = null) 
         }
     });
 
+    router.post('/wa/ping', requireAdminPin, async (req, res) => {
+        try {
+            const result = await whatsappService.ping();
+            res.json(result);
+        } catch (error) {
+            res.status(500).json({ error: error.message });
+        }
+    });
+
     router.post('/wa/connect', requireAdminPin, async (req, res) => {
         try {
             const status = await whatsappService.connect();
@@ -127,6 +155,15 @@ function createSiCepuRouter(sicepuService, whatsappService, runFullSync = null) 
     router.post('/wa/logout', requireAdminPin, async (req, res) => {
         try {
             const status = await whatsappService.logout();
+            res.json(status);
+        } catch (error) {
+            res.status(500).json({ error: error.message });
+        }
+    });
+
+    router.post('/wa/reset-session', requireAdminPin, async (req, res) => {
+        try {
+            const status = await whatsappService.resetSessionAndReconnect();
             res.json(status);
         } catch (error) {
             res.status(500).json({ error: error.message });
@@ -198,6 +235,16 @@ function createSiCepuRouter(sicepuService, whatsappService, runFullSync = null) 
             res.json(result);
         } catch (error) {
             const status = /belum diisi|belum terhubung/i.test(error.message) ? 400 : 500;
+            res.status(status).json({ error: error.message });
+        }
+    });
+
+    router.post('/notify-eis-case', requireAdminPin, async (req, res) => {
+        try {
+            const result = await sicepuService.sendEisCaseReminder(req.body || {});
+            res.json(result);
+        } catch (error) {
+            const status = /wajib|belum dipilih|belum terhubung|kontak/i.test(error.message) ? 400 : 500;
             res.status(status).json({ error: error.message });
         }
     });

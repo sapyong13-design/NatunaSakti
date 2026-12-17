@@ -123,8 +123,7 @@ function getAnonMeta(row) {
     gap: 8px;
     padding: 12px 14px;
     background: var(--surface);
-    border: 1px solid var(--border);
-    border-left: 3px solid var(--column-color, var(--accent));
+    border: 1px solid color-mix(in srgb, var(--column-color, var(--accent)) 32%, var(--border));
     border-radius: 10px;
     font-weight: 600;
     font-size: 13px;
@@ -162,8 +161,7 @@ function getAnonMeta(row) {
 .ns-kanban-card {
     padding: 13px 14px;
     background: var(--surface);
-    border: 1px solid var(--border);
-    border-left: 3px solid color-mix(in srgb, var(--column-color, var(--accent)) 65%, transparent);
+    border: 1px solid color-mix(in srgb, var(--column-color, var(--accent)) 28%, var(--border));
     border-radius: 10px;
     cursor: pointer;
     opacity: 0;

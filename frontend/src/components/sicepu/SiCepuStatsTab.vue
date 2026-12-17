@@ -1,12 +1,14 @@
 <script setup>
 import { computed, ref } from 'vue'
 import AnimatedNumber from './AnimatedNumber.vue'
-import { formatIsoDay, formatPersonName, roleLabel } from '../../lib/sicepuFormat'
+import { formatIsoDay, formatPersonName, roleLabel, splitPersonNameAndTitles } from '../../lib/sicepuFormat'
 
 const props = defineProps({
     statsData: { type: Object, default: null },
     fallbackStaffCompliance: { type: Array, default: () => [] }
 })
+
+const emit = defineEmits(['inspect-staff'])
 
 const staffStatsSearch = ref('')
 const showTrendTable = ref(false)
@@ -101,26 +103,26 @@ const activeTrendBar = computed(() =>
 
 <template>
     <div class="sc-panel">
-        <div class="sc-kpi-strip" aria-label="Ringkasan statistik notifikasi & kelengkapan">
-            <div class="sc-kpi-cell is-tone-accent">
-                <span class="sc-kpi-label">Alarm Terkirim (Bulan Ini)</span>
-                <strong class="sc-kpi-value"><AnimatedNumber :value="statsData?.deliverySummary?.sentAlarms ?? 0" /></strong>
-                <span class="sc-kpi-sub">{{ statsData?.deliverySummary?.failedCount ?? 0 }} gagal kirim</span>
+        <div class="sc-telemetry-strip sc-stats-telemetry" aria-label="Ringkasan statistik notifikasi & kelengkapan">
+            <div class="sc-telemetry-item">
+                <span class="sc-telemetry-label">Alarm Terkirim (Bulan Ini)</span>
+                <strong class="sc-telemetry-val"><AnimatedNumber :value="statsData?.deliverySummary?.sentAlarms ?? 0" /></strong>
+                <span class="sc-telemetry-sub">{{ statsData?.deliverySummary?.failedCount ?? 0 }} gagal kirim</span>
             </div>
-            <div class="sc-kpi-cell is-tone-success">
-                <span class="sc-kpi-label">Notifikasi All-Clear</span>
-                <strong class="sc-kpi-value is-success"><AnimatedNumber :value="statsData?.deliverySummary?.allClearCount ?? 0" /></strong>
-                <span class="sc-kpi-sub">Hari tuntas setelah alarm</span>
+            <div class="sc-telemetry-item is-tone-success">
+                <span class="sc-telemetry-label">Notifikasi All-Clear</span>
+                <strong class="sc-telemetry-val"><AnimatedNumber :value="statsData?.deliverySummary?.allClearCount ?? 0" /></strong>
+                <span class="sc-telemetry-sub">Hari tuntas setelah alarm</span>
             </div>
-            <div class="sc-kpi-cell is-tone-accent">
-                <span class="sc-kpi-label">Balasan Bot !cepu</span>
-                <strong class="sc-kpi-value"><AnimatedNumber :value="statsData?.deliverySummary?.commandReplies ?? 0" /></strong>
-                <span class="sc-kpi-sub">Permintaan interaktif dari grup</span>
+            <div class="sc-telemetry-item">
+                <span class="sc-telemetry-label">Balasan Bot !cepu</span>
+                <strong class="sc-telemetry-val"><AnimatedNumber :value="statsData?.deliverySummary?.commandReplies ?? 0" /></strong>
+                <span class="sc-telemetry-sub">Permintaan interaktif dari grup</span>
             </div>
-            <div class="sc-kpi-cell is-tone-success">
-                <span class="sc-kpi-label">Rata-Rata Kelengkapan</span>
-                <strong class="sc-kpi-value is-success"><AnimatedNumber :value="avgComplianceRate" suffix="%" /></strong>
-                <span class="sc-kpi-sub">Dari {{ filteredStaffCompliance.length }} petugas aktif bulan ini</span>
+            <div class="sc-telemetry-item is-tone-success">
+                <span class="sc-telemetry-label">Rata-Rata Kelengkapan</span>
+                <strong class="sc-telemetry-val"><AnimatedNumber :value="avgComplianceRate" suffix="%" /></strong>
+                <span class="sc-telemetry-sub">{{ filteredStaffCompliance.length }} petugas aktif</span>
             </div>
         </div>
 
@@ -172,22 +174,28 @@ const activeTrendBar = computed(() =>
                             :style="{ '--row-idx': Math.min(rowIdx, 7) }"
                         >
                             <td data-label="Petugas">
-                                <strong>{{ formatPersonName(st.name) }}</strong>
+                                <strong class="sc-staff-main">{{ splitPersonNameAndTitles(st.name).main }}</strong><span v-if="splitPersonNameAndTitles(st.name).titles" class="sc-staff-titles">, {{ splitPersonNameAndTitles(st.name).titles }}</span>
                             </td>
                             <td data-label="Peran"><span class="sc-role-pill">{{ roleLabel(st.role) }}</span></td>
                             <td data-label="Total Perkara" class="sc-mono sc-num-col">{{ st.totalCases }}</td>
                             <td data-label="Sudah Tuntas" class="sc-mono sc-num-col">{{ st.cleanCases }}</td>
                             <td data-label="Perlu Dilengkapi" class="sc-mono">
-                                <span v-if="st.casesWithFindings > 0" class="sc-badge is-warn-badge">
-                                    {{ st.casesWithFindings }} perkara ({{ st.activeFindings }} poin)
-                                </span>
+                                <button
+                                    v-if="st.casesWithFindings > 0"
+                                    type="button"
+                                    class="sc-badge is-warn-badge is-clickable-badge"
+                                    :title="`Lihat rincian temuan ${formatPersonName(st.name)} di tab Audit`"
+                                    @click="emit('inspect-staff', st.name)"
+                                >
+                                    {{ st.casesWithFindings }} perkara ({{ st.activeFindings }} poin) →
+                                </button>
                                 <span v-else class="sc-badge is-success">Tuntas 100%</span>
                             </td>
                             <td data-label="Tingkat Kelengkapan">
                                 <div class="sc-progress-cell">
                                     <div class="sc-progress-track">
                                         <div
-                                            class="sc-progress-fill"
+                                            class="sc-progress-fill ns-telemetry-fill"
                                             :class="complianceBarTone(st.complianceRate)"
                                             :style="{ width: `${st.complianceRate}%` }"
                                         />
@@ -273,7 +281,7 @@ const activeTrendBar = computed(() =>
                                 :fill-opacity="hoveredTrendIdx === idx ? '1' : '0.85'"
                             />
                             <rect
-                                class="sc-chart-bar"
+                                class="sc-chart-bar is-finding-bar"
                                 :x="b.xF"
                                 :y="b.yF"
                                 :width="b.barW"

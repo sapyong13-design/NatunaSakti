@@ -2,9 +2,10 @@ const { watch } = require('node:fs');
 const { readdir, readFile } = require('node:fs/promises');
 const path = require('node:path');
 const express = require('express');
+const { scanSjaPackagesReadOnly, pingSyncTargetsReadOnly } = require('../../deploy/sync-nightly/preflight.cjs');
 
 const reportId = /^\d{4}-\d{2}-\d{2}T\d\d-\d\d-\d\d-\d{3}Z$/;
-const statuses = new Set(['pending', 'running', 'ok', 'partial', 'failed', 'skipped']);
+const statuses = new Set(['pending', 'running', 'ok', 'partial', 'failed', 'skipped', 'cancelled']);
 const parts = new Set(['before', 'delegasi', 'job', 'after']);
 const outcomes = new Set(['accepted', 'rejected', 'uncertain', 'skipped', 'failed']);
 const stageKeys = ['ma', 'pt', 'web', 'mis'];
@@ -35,6 +36,7 @@ function safeReport(report) {
         const summary = { key, status: status(stage?.status), startedAt: timestamp(stage?.startedAt), finishedAt: timestamp(stage?.finishedAt) };
         return {
             ...summary,
+            expectedTables: number(stage?.expectedTables),
             lastOutputAt: timestamp(stage?.lastOutputAt),
             steps: (stage?.steps ?? []).filter(step => parts.has(step.part)).map(step => ({
                 part: step.part, status: status(step.status), startedAt: timestamp(step.startedAt), finishedAt: timestamp(step.finishedAt)
@@ -67,6 +69,7 @@ function summarizeRun(id, report) {
         return { key, status: status(stage?.status), finishedAt: timestamp(stage?.finishedAt) };
     });
     const anyFailed = stages.some(stage => stage.status === 'failed');
+    const anyCancelled = stages.some(stage => stage.status === 'cancelled');
     const anyPartial = stages.some(stage => stage.status === 'partial');
     const trigger = report.trigger === 'manual' || report.trigger === 'cron' ? report.trigger : null;
     return {
@@ -74,7 +77,7 @@ function summarizeRun(id, report) {
         trigger,
         startedAt: timestamp(report.startedAt),
         finishedAt: timestamp(report.finishedAt),
-        overallStatus: !report.finishedAt ? 'running' : anyFailed ? 'failed' : anyPartial ? 'partial' : 'ok',
+        overallStatus: !report.finishedAt ? 'running' : anyFailed ? 'failed' : anyCancelled ? 'cancelled' : anyPartial ? 'partial' : 'ok',
         stages
     };
 }
@@ -86,15 +89,151 @@ function parseSchedule(raw) {
     return { enabled: true, times, timeZone: 'Asia/Jakarta', resetMode: 'no-reset' };
 }
 
-module.exports = function createSyncMonitorRouter(directory, manual, { allowedOrigins, schedule } = {}) {
+function isStageDataSynced(stage) {
+    if (!stage) return false;
+    if (stage.status === 'ok') return true;
+    if (stage.key === 'mis' || stage.status !== 'partial') return false;
+    const executedDataSteps = (stage.steps ?? []).filter(s => (s.part === 'job' || s.part === 'delegasi') && s.status !== 'skipped');
+    if (!executedDataSteps.length) return false;
+    const dataStepsOk = executedDataSteps.every(s => s.status === 'ok');
+    const anyTableErr = (stage.tables ?? []).some(t => t && t.error);
+    return dataStepsOk && !anyTableErr;
+}
+
+function extractStageFailures(stage) {
+    if (!stage) return [];
+    const seen = new Set();
+    const out = [];
+    for (const row of stage.tables ?? []) {
+        if (!row || !validTable(row)) continue;
+        const isMisErr = stage.key === 'mis' && ['rejected', 'failed', 'uncertain'].includes(row.outcome);
+        if (row.error || isMisErr) {
+            if (!seen.has(row.table)) {
+                seen.add(row.table);
+                out.push(row.table);
+            }
+        }
+    }
+    for (const err of stage.errors ?? []) {
+        if (!err?.table && err?.part) {
+            const label = `step:${err.part}`;
+            if (!seen.has(label)) {
+                seen.add(label);
+                out.push(label);
+            }
+        }
+    }
+    return out;
+}
+
+const wibDateTimeFmt = new Intl.DateTimeFormat('sv-SE', {
+    timeZone: 'Asia/Jakarta',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false
+});
+
+function formatWibCsv(iso) {
+    if (!iso) return '';
+    const ms = Date.parse(iso);
+    if (!Number.isFinite(ms)) return '';
+    return `${wibDateTimeFmt.format(new Date(ms))} WIB`;
+}
+
+function csvCell(value) {
+    let str = value == null ? '' : String(value);
+    if (/^[=+\-@\t\r]/.test(str)) str = `'${str}`;
+    if (/[",\r\n]/.test(str)) return `"${str.replace(/"/g, '""')}"`;
+    return str;
+}
+
+module.exports = function createSyncMonitorRouter(directory, manual, {
+    allowedOrigins,
+    schedule,
+    verifyAdminPin = null,
+    getAdminPinStatus = null,
+    onMisResetComplete = null,
+    onRunComplete = null,
+    jobsDir = process.env.SIPP_SYNC_WINDOWS_JOBS || null,
+    misDir = process.env.SIPP_SYNC_WINDOWS_MIS || null
+} = {}) {
     const router = express.Router();
     const manualOrigins = allowedOrigins instanceof Set ? allowedOrigins : new Set(['http://127.0.0.1:5173', 'http://localhost:5173']);
     const scheduleConfig = schedule ?? parseSchedule(process.env.SIPP_SYNC_SCHEDULE);
     const filename = id => path.join(directory, `${id}.json`);
     const readReport = async id => JSON.parse(await readFile(filename(id), 'utf8'));
-    const load = async id => ({ id, ...safeReport(await readReport(id)) });
+    async function computeStageDiffs(currentId, currentReport) {
+        const empty = {};
+        if (!directory || !currentReport?.finishedAt) return empty;
+        let entries;
+        try {
+            entries = await readdir(directory, { withFileTypes: true });
+        } catch {
+            return empty;
+        }
+        const olderIds = entries
+            .filter(e => e.isFile() && e.name.endsWith('.json') && reportId.test(e.name.slice(0, -5)))
+            .map(e => e.name.slice(0, -5))
+            .filter(otherId => otherId < currentId)
+            .sort()
+            .reverse()
+            .slice(0, 10);
+        if (!olderIds.length) return empty;
+        const olderReports = [];
+        for (const oid of olderIds) {
+            try {
+                const raw = await readReport(oid);
+                if (raw?.finishedAt) olderReports.push({ id: oid, report: raw });
+            } catch {
+                // Skip unreadable older files.
+            }
+        }
+        for (const stage of currentReport.stages ?? []) {
+            if (!stage?.key || !['ok', 'partial', 'failed'].includes(stage.status)) continue;
+            const prevMatch = olderReports.find(item => {
+                const ps = item.report?.stages?.find(s => s.key === stage.key);
+                return ps && ['ok', 'partial', 'failed'].includes(ps.status);
+            });
+            if (!prevMatch) continue;
+            const prevStage = prevMatch.report.stages.find(s => s.key === stage.key);
+            const curFail = extractStageFailures(stage);
+            const prevFail = extractStageFailures(prevStage);
+            const prevSet = new Set(prevFail);
+            const curSet = new Set(curFail);
+            empty[stage.key] = {
+                previousRunId: prevMatch.id,
+                newFailures: curFail.filter(x => !prevSet.has(x)),
+                persistentFailures: curFail.filter(x => prevSet.has(x)),
+                resolvedFailures: prevFail.filter(x => !curSet.has(x))
+            };
+        }
+        return empty;
+    }
+    const load = async id => {
+        const raw = await readReport(id);
+        const safe = safeReport(raw);
+        const diffs = await computeStageDiffs(id, safe);
+        return {
+            id,
+            ...safe,
+            stages: safe.stages.map(st => diffs[st.key] ? { ...st, diff: diffs[st.key] } : st)
+        };
+    };
     const completedSummaries = new Map();
     const manualStatus = async () => manual ? await manual.status() : { enabled: false, activeId: null, blocked: false };
+    const getMisResetInfo = async () => {
+        const base = manual && typeof manual.resetInfo === 'function'
+            ? await manual.resetInfo()
+            : { enabled: Boolean((await manualStatus()).enabled), resetCapable: false, needsMisCreds: false };
+        return {
+            ...base,
+            pinConfigured: typeof getAdminPinStatus === 'function' ? Boolean(getAdminPinStatus()?.configured) : false
+        };
+    };
     async function buildList() {
         const lastSuccess = {};
         if (!directory) return { configured: false, schedule: scheduleConfig, lastRun: null, lastSuccess, runs: [] };
@@ -129,6 +268,156 @@ module.exports = function createSyncMonitorRouter(directory, manual, { allowedOr
             throw error;
         }
     }
+    async function buildStats(days = 14) {
+        const empty = () => Object.fromEntries(stageKeys.map(k => [k, { total: 0, ok: 0, partial: 0, failed: 0, cancelled: 0, dataOk: 0, successRate: null, dataSuccessRate: null, avgDurationSec: null }]));
+        if (!directory) return { days, totalRuns: 0, lastDataSuccess: {}, lastDataPartial: {}, stages: empty() };
+        let entries;
+        try {
+            entries = await readdir(directory, { withFileTypes: true });
+        } catch (error) {
+            if (error.code === 'ENOENT') return { days, totalRuns: 0, lastDataSuccess: {}, lastDataPartial: {}, stages: empty() };
+            throw error;
+        }
+        const cutoffMs = Date.now() - days * 86400000;
+        const ids = entries
+            .filter(entry => entry.isFile() && entry.name.endsWith('.json') && reportId.test(entry.name.slice(0, -5)))
+            .map(entry => entry.name.slice(0, -5))
+            .sort()
+            .reverse()
+            .slice(0, 120);
+        const acc = Object.fromEntries(stageKeys.map(k => [k, { total: 0, ok: 0, partial: 0, failed: 0, cancelled: 0, dataOk: 0, durSumMs: 0, durCount: 0 }]));
+        const lastDataSuccess = {};
+        const lastDataPartial = {};
+        let totalRuns = 0;
+        for (const id of ids) {
+            try {
+                const raw = await readReport(id);
+                if (!raw?.finishedAt) continue;
+                for (const key of stageKeys) {
+                    const st = raw.stages?.find(s => s.key === key);
+                    if (st?.finishedAt && isStageDataSynced(st)) {
+                        if (!lastDataSuccess[key] || st.finishedAt > lastDataSuccess[key]) {
+                            lastDataSuccess[key] = st.finishedAt;
+                            lastDataPartial[key] = st.status === 'partial';
+                        }
+                    }
+                }
+                const finishedMs = Date.parse(raw.finishedAt);
+                if (!Number.isFinite(finishedMs) || finishedMs < cutoffMs) continue;
+                totalRuns++;
+                for (const key of stageKeys) {
+                    const st = raw.stages?.find(s => s.key === key);
+                    const sStatus = status(st?.status);
+                    if (!sStatus || sStatus === 'skipped' || sStatus === 'pending' || sStatus === 'running') continue;
+                    const row = acc[key];
+                    row.total++;
+                    if (sStatus === 'ok') row.ok++;
+                    else if (sStatus === 'partial') row.partial++;
+                    else if (sStatus === 'failed') row.failed++;
+                    else if (sStatus === 'cancelled') row.cancelled++;
+                    if (isStageDataSynced(st)) row.dataOk++;
+                    if (st.startedAt && st.finishedAt) {
+                        const ms = Date.parse(st.finishedAt) - Date.parse(st.startedAt);
+                        if (Number.isFinite(ms) && ms >= 0) {
+                            row.durSumMs += ms;
+                            row.durCount++;
+                        }
+                    }
+                }
+            } catch {
+                // Skip unreadable/partial files in stats aggregation.
+            }
+        }
+        const stages = Object.fromEntries(stageKeys.map(k => {
+            const r = acc[k];
+            return [k, {
+                total: r.total,
+                ok: r.ok,
+                partial: r.partial,
+                failed: r.failed,
+                cancelled: r.cancelled,
+                dataOk: r.dataOk,
+                successRate: r.total > 0 ? Math.round((r.ok / r.total) * 100) : null,
+                dataSuccessRate: r.total > 0 ? Math.round((r.dataOk / r.total) * 100) : null,
+                avgDurationSec: r.durCount > 0 ? Math.round(r.durSumMs / r.durCount / 1000) : null
+            }];
+        }));
+        return { days, totalRuns, lastDataSuccess, lastDataPartial, stages };
+    }
+    const notifiedCompletions = new Set();
+    let completionWatchInitialized = false;
+    async function notifyRunCompletion(id, safe, { isReset = false } = {}) {
+        if (!id || notifiedCompletions.has(id)) return;
+        notifiedCompletions.add(id);
+        if (isReset && typeof onMisResetComplete === 'function') {
+            try { await onMisResetComplete(id, safe); } catch {}
+        }
+        if (typeof onRunComplete === 'function') {
+            try { await onRunComplete(id, safe, { isReset }); } catch {}
+        }
+    }
+    if (directory && (typeof onRunComplete === 'function' || typeof onMisResetComplete === 'function')) {
+        void readdir(directory, { withFileTypes: true }).then(async entries => {
+            const existingIds = entries
+                .filter(e => e.isFile() && e.name.endsWith('.json') && reportId.test(e.name.slice(0, -5)))
+                .map(e => e.name.slice(0, -5));
+            for (const eid of existingIds) {
+                try {
+                    const raw = await readReport(eid);
+                    if (raw?.finishedAt) notifiedCompletions.add(eid);
+                } catch {}
+            }
+            completionWatchInitialized = true;
+        }).catch(() => { completionWatchInitialized = true; });
+        try {
+            let scanTimer = null;
+            const completionWatcher = watch(directory, () => {
+                if (scanTimer || !completionWatchInitialized) return;
+                scanTimer = setTimeout(async () => {
+                    scanTimer = null;
+                    try {
+                        const entries = await readdir(directory, { withFileTypes: true });
+                        const latestIds = entries
+                            .filter(e => e.isFile() && e.name.endsWith('.json') && reportId.test(e.name.slice(0, -5)))
+                            .map(e => e.name.slice(0, -5))
+                            .sort()
+                            .reverse()
+                            .slice(0, 5);
+                        for (const lid of latestIds) {
+                            if (notifiedCompletions.has(lid)) continue;
+                            try {
+                                const raw = await readReport(lid);
+                                if (raw?.finishedAt) {
+                                    await notifyRunCompletion(lid, safeReport(raw), { isReset: false });
+                                }
+                            } catch {}
+                        }
+                    } catch {}
+                }, 400);
+                if (typeof scanTimer.unref === 'function') scanTimer.unref();
+            });
+            completionWatcher.on('error', () => {});
+            if (typeof completionWatcher.unref === 'function') completionWatcher.unref();
+        } catch {}
+    }
+    function scheduleResetCompletionWatch(id, { isReset = false } = {}) {
+        if (!directory || !id || (typeof onMisResetComplete !== 'function' && typeof onRunComplete !== 'function')) return;
+        const started = Date.now();
+        const timer = setInterval(async () => {
+            try {
+                const raw = await readReport(id);
+                if (raw?.finishedAt) {
+                    clearInterval(timer);
+                    await notifyRunCompletion(id, safeReport(raw), { isReset });
+                } else if (Date.now() - started > 46 * 60 * 1000) {
+                    clearInterval(timer);
+                }
+            } catch {
+                if (Date.now() - started > 46 * 60 * 1000) clearInterval(timer);
+            }
+        }, 5000);
+        if (typeof timer.unref === 'function') timer.unref();
+    }
     async function buildFrame(requestedId) {
         const [manualState, list] = await Promise.all([manualStatus(), buildList()]);
         const preferred = requestedId || manualState.activeId;
@@ -147,21 +436,304 @@ module.exports = function createSyncMonitorRouter(directory, manual, { allowedOr
             return next(error);
         }
     });
+    router.get('/mis-reset-info', async (req, res, next) => {
+        try {
+            return res.json(await getMisResetInfo());
+        } catch (error) {
+            return next(error);
+        }
+    });
+    router.get('/stats', async (req, res, next) => {
+        try {
+            return res.json(await buildStats(14));
+        } catch (error) {
+            return next(error);
+        }
+    });
+    router.get('/package-info', async (req, res, next) => {
+        try {
+            const info = manual && typeof manual.packageInfo === 'function'
+                ? await manual.packageInfo()
+                : scanSjaPackagesReadOnly(jobsDir);
+            return res.json(info);
+        } catch (error) {
+            return next(error);
+        }
+    });
+    router.get('/ping', async (req, res, next) => {
+        try {
+            const result = manual && typeof manual.pingTargets === 'function'
+                ? await manual.pingTargets()
+                : await pingSyncTargetsReadOnly({ jobsDir, misDir });
+            return res.json(result);
+        } catch (error) {
+            return next(error);
+        }
+    });
+    router.get('/export', async (req, res, next) => {
+        try {
+            const rawDays = Number(req.query.days);
+            const days = Number.isFinite(rawDays) ? Math.min(90, Math.max(1, Math.round(rawDays))) : 30;
+            const stats = await buildStats(days);
+            const lines = [];
+            lines.push(['RINGKASAN KESEHATAN SINKRONISASI', `${days} Hari Terakhir`, `Total Pelaksanaan: ${stats.totalRuns}`].map(csvCell).join(','));
+            lines.push(['Tahap', 'Total', 'Selesai Penuh', 'Sebagian', 'Data Tersinkron', 'Gagal', 'Sukses Penuh (%)', 'Sukses Data (%)', 'Rata-rata Durasi (dtk)'].map(csvCell).join(','));
+            const labels = { ma: 'MA', pt: 'PT-Kepri', web: 'Web SIPP', mis: 'MIS Badilum' };
+            for (const key of stageKeys) {
+                const st = stats.stages[key] || {};
+                lines.push([
+                    labels[key] || key,
+                    st.total ?? 0,
+                    st.ok ?? 0,
+                    st.partial ?? 0,
+                    st.dataOk ?? 0,
+                    st.failed ?? 0,
+                    st.successRate ?? '',
+                    st.dataSuccessRate ?? '',
+                    st.avgDurationSec ?? ''
+                ].map(csvCell).join(','));
+            }
+            lines.push('');
+            lines.push(['ID Pelaksanaan', 'Mulai (WIB)', 'Selesai (WIB)', 'Pemicu', 'Durasi (dtk)', 'Status Keseluruhan', 'MA', 'PT-Kepri', 'Web SIPP', 'MIS Badilum', 'Tambah (SJA)', 'Ubah (SJA)', 'Hapus (SJA)', 'Catatan Error Tersanitasi'].map(csvCell).join(','));
+
+            if (directory) {
+                let entries = [];
+                try {
+                    entries = await readdir(directory, { withFileTypes: true });
+                } catch {}
+                const cutoffMs = Date.now() - days * 86400000;
+                const ids = entries
+                    .filter(e => e.isFile() && e.name.endsWith('.json') && reportId.test(e.name.slice(0, -5)))
+                    .map(e => e.name.slice(0, -5))
+                    .sort()
+                    .reverse()
+                    .slice(0, 200);
+                for (const id of ids) {
+                    try {
+                        const raw = await readReport(id);
+                        if (!raw?.finishedAt) continue;
+                        const finishedMs = Date.parse(raw.finishedAt);
+                        if (!Number.isFinite(finishedMs) || finishedMs < cutoffMs) continue;
+                        const safe = safeReport(raw);
+                        const sum = summarizeRun(id, safe);
+                        const durSec = safe.startedAt && safe.finishedAt
+                            ? Math.max(0, Math.round((Date.parse(safe.finishedAt) - Date.parse(safe.startedAt)) / 1000))
+                            : '';
+                        const stageMap = Object.fromEntries(safe.stages.map(s => [s.key, s.status || '']));
+                        let ins = 0; let upd = 0; let del = 0;
+                        const errNotes = [];
+                        for (const st of safe.stages) {
+                            if (st.key !== 'mis') {
+                                for (const t of st.tables) {
+                                    ins += t.inserted || 0;
+                                    upd += t.updated || 0;
+                                    del += t.deleted || 0;
+                                }
+                            }
+                            for (const err of st.errors.slice(0, 2)) {
+                                errNotes.push(`[${labels[st.key] || st.key}] ${err.table ? `${err.table}: ` : ''}${err.message}`);
+                            }
+                        }
+                        lines.push([
+                            id,
+                            formatWibCsv(safe.startedAt),
+                            formatWibCsv(safe.finishedAt),
+                            safe.trigger === 'cron' ? 'Jadwal otomatis' : safe.trigger === 'manual' ? 'Manual' : '',
+                            durSec,
+                            sum.overallStatus,
+                            stageMap.ma || '',
+                            stageMap.pt || '',
+                            stageMap.web || '',
+                            stageMap.mis || '',
+                            ins,
+                            upd,
+                            del,
+                            errNotes.slice(0, 5).join(' | ')
+                        ].map(csvCell).join(','));
+                    } catch {
+                        // Skip invalid files during export.
+                    }
+                }
+            }
+
+            const dateTag = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Jakarta' }).format(new Date());
+            res.set('Content-Type', 'text/csv; charset=utf-8');
+            res.set('Content-Disposition', `attachment; filename="rekap-sinkron-sipp-${dateTag}.csv"`);
+            return res.send(`\uFEFF${lines.join('\r\n')}`);
+        } catch (error) {
+            return next(error);
+        }
+    });
+    router.post('/manual/cancel', async (req, res) => {
+        const origin = req.get('origin');
+        if (!manualOrigins.has(origin) || req.get('sec-fetch-site') !== 'same-origin') {
+            return res.status(403).json({ error: 'Jalankan aksi dari halaman NatunaSakti.' });
+        }
+        if (!manual || typeof manual.cancel !== 'function') {
+            return res.status(400).json({ error: 'Runner saat ini tidak mendukung pembatalan proses.' });
+        }
+        if (typeof getAdminPinStatus === 'function' && !getAdminPinStatus()?.configured) {
+            return res.status(403).json({
+                error: 'Pasang PIN Admin di menu Si Cepu terlebih dahulu untuk menghentikan proses sinkron.',
+                pinRequired: true
+            });
+        }
+        const pin = req.get('x-sicepu-pin') || '';
+        if (typeof verifyAdminPin === 'function' && (!pin || !verifyAdminPin(pin))) {
+            return res.status(401).json({
+                error: 'PIN Admin diperlukan atau salah untuk menghentikan proses sinkron.',
+                pinRequired: true
+            });
+        }
+        try {
+            const result = await manual.cancel();
+            if (!result) return res.status(409).json({ error: 'Tidak ada proses sinkron manual yang sedang berjalan.' });
+            return res.json(result);
+        } catch (error) {
+            const statusCode = error.status === 409 ? 409 : 500;
+            return res.status(statusCode).json({ error: error.message || 'Gagal membatalkan proses sinkron.' });
+        }
+    });
     router.post('/manual', async (req, res) => {
         const origin = req.get('origin');
         if (!manualOrigins.has(origin) || req.get('sec-fetch-site') !== 'same-origin') {
             return res.status(403).json({ error: 'Jalankan sinkron dari halaman NatunaSakti.' });
         }
         if (!manual) return res.status(503).json({ error: 'Runner manual belum dikonfigurasi.' });
-        const rawStage = req.query.stage ?? 'all';
+        const rawStage = req.query.stage ?? req.body?.stage ?? 'all';
         if (!validManualStages.has(rawStage)) {
             return res.status(400).json({ error: 'Tahap sinkron tidak dikenal.' });
         }
+        const reset = req.query.reset === '1' || req.body?.reset === true;
+        if (reset) {
+            if (rawStage !== 'mis') {
+                return res.status(400).json({ error: 'Reset MIS hanya dapat dijalankan pada tahap MIS Badilum.' });
+            }
+            if (typeof getAdminPinStatus === 'function' && !getAdminPinStatus()?.configured) {
+                return res.status(403).json({
+                    error: 'Pasang PIN Admin Bot WA di menu Si Cepu terlebih dahulu untuk mengaktifkan Reset MIS.',
+                    pinRequired: true
+                });
+            }
+            const pin = req.get('x-sicepu-pin') || '';
+            if (typeof verifyAdminPin === 'function' && (!pin || !verifyAdminPin(pin))) {
+                return res.status(401).json({
+                    error: 'PIN Admin diperlukan atau salah untuk menjalankan Reset MIS.',
+                    pinRequired: true
+                });
+            }
+            const rawTables = Array.isArray(req.body?.tables)
+                ? req.body.tables
+                : typeof req.query.tables === 'string' && req.query.tables.trim()
+                    ? req.query.tables.split(',')
+                    : [];
+            const tables = [];
+            for (const rawName of rawTables) {
+                const name = String(rawName || '').trim();
+                if (!name) continue;
+                if (!/^[\w]{1,128}$/.test(name)) {
+                    return res.status(400).json({ error: `Nama tabel MIS tidak valid: ${name}` });
+                }
+                if (name === 'perkara_putusan_pemberitahuan_putusan') {
+                    return res.status(400).json({ error: 'Tabel perkara_putusan_pemberitahuan_putusan dilarang di-reset (bug selisih tilang bawaan).' });
+                }
+                if (!tables.includes(name)) tables.push(name);
+            }
+            const force = req.query.force === '1' || req.body?.force === true;
+            const info = await getMisResetInfo();
+            if (!info.resetCapable) {
+                return res.status(400).json({ error: 'Server belum memiliki konfigurasi reset MIS (mis-admin.json tidak ditemukan).' });
+            }
+            const sippUser = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
+            const sippPass = typeof req.body?.password === 'string' ? req.body.password : '';
+            if (info.needsMisCreds && (!sippUser || !sippPass)) {
+                return res.status(400).json({ error: 'Username dan Password Administrator SIPP diperlukan untuk Reset MIS.' });
+            }
+            try {
+                const started = await manual.start('mis', { reset: true, tables, force, sippUser, sippPass });
+                if (!started) return res.status(409).json({ error: 'Sinkron sedang berjalan atau kuncinya perlu diperiksa.' });
+                const id = typeof started === 'object' ? started.id : started;
+                scheduleResetCompletionWatch(id, { isReset: true });
+                return res.status(202).json({ id, stage: 'mis', reset: true });
+            } catch (error) {
+                console.error('[SINKRON MANUAL] Gagal mulai reset MIS:', error.code ?? error.name);
+                return res.status(503).json({ error: error.message || 'Reset MIS tidak dapat dimulai. Periksa layanan runner sinkron.' });
+            }
+        }
+        const eisCore = req.query.eisCore === '1' || req.body?.eisCore === true;
+        if (eisCore && rawStage !== 'mis') {
+            return res.status(400).json({ error: 'Mode inti EIS hanya berlaku untuk tahap MIS Badilum.' });
+        }
+        const rawParts = Array.isArray(req.body?.parts)
+            ? req.body.parts
+            : typeof req.query.parts === 'string' && req.query.parts.trim()
+                ? req.query.parts.split(',')
+                : [];
+        const selectedParts = [];
+        for (const p of rawParts) {
+            const cleanPart = String(p || '').trim();
+            if (!cleanPart) continue;
+            if (!parts.has(cleanPart)) return res.status(400).json({ error: `Sub-langkah SJA tidak dikenal: ${cleanPart}` });
+            if (!selectedParts.includes(cleanPart)) selectedParts.push(cleanPart);
+        }
+        if (selectedParts.length > 0 && (rawStage === 'mis' || rawStage === 'all')) {
+            return res.status(400).json({ error: 'Filter sub-langkah hanya berlaku untuk tahap MA, PT-Kepri, atau Web SIPP.' });
+        }
+
+        const rawStages = Array.isArray(req.body?.stages)
+            ? req.body.stages
+            : typeof req.query.stages === 'string' && req.query.stages.trim()
+                ? req.query.stages.split(',')
+                : [];
+        const selectedStages = [];
+        for (const s of rawStages) {
+            const cleanStage = String(s || '').trim();
+            if (!cleanStage) continue;
+            if (!stageKeys.includes(cleanStage)) return res.status(400).json({ error: `Tahap sinkron tidak dikenal: ${cleanStage}` });
+            if (!selectedStages.includes(cleanStage)) selectedStages.push(cleanStage);
+        }
+        if (selectedStages.length > 0 && rawStage !== 'all') {
+            return res.status(400).json({ error: 'Filter daftar tahap hanya berlaku jika parameter stage=all.' });
+        }
+
+        const rawTablesNonReset = Array.isArray(req.body?.tables)
+            ? req.body.tables
+            : typeof req.query.tables === 'string' && req.query.tables.trim()
+                ? req.query.tables.split(',')
+                : [];
+        const selectedTables = [];
+        for (const rawName of rawTablesNonReset) {
+            const name = String(rawName || '').trim();
+            if (!name) continue;
+            if (!/^[\w]{1,128}$/.test(name)) {
+                return res.status(400).json({ error: `Nama tabel MIS tidak valid: ${name}` });
+            }
+            if (!selectedTables.includes(name)) selectedTables.push(name);
+        }
+        if (selectedTables.length > 0 && rawStage !== 'mis') {
+            return res.status(400).json({ error: 'Filter tabel khusus hanya berlaku untuk tahap MIS Badilum.' });
+        }
+
+        const startOptions = {};
+        if (eisCore) startOptions.eisCore = true;
+        if (selectedParts.length > 0) startOptions.parts = selectedParts;
+        if (selectedStages.length > 0) startOptions.stages = selectedStages;
+        if (selectedTables.length > 0) startOptions.tables = selectedTables;
+
         try {
-            const started = await manual.start(rawStage);
+            const started = Object.keys(startOptions).length > 0
+                ? await manual.start(rawStage, startOptions)
+                : await manual.start(rawStage);
             if (!started) return res.status(409).json({ error: 'Sinkron sedang berjalan atau kuncinya perlu diperiksa.' });
             const id = typeof started === 'object' ? started.id : started;
-            return res.status(202).json({ id, stage: rawStage });
+            scheduleResetCompletionWatch(id, { isReset: false });
+            return res.status(202).json({
+                id,
+                stage: rawStage,
+                ...(selectedParts.length > 0 ? { parts: selectedParts } : {}),
+                ...(selectedStages.length > 0 ? { stages: selectedStages } : {}),
+                ...(selectedTables.length > 0 ? { tables: selectedTables } : {})
+            });
         } catch (error) {
             console.error('[SINKRON MANUAL] Gagal mulai:', error.code ?? error.name);
             return res.status(503).json({ error: 'Sinkron tidak dapat dimulai. Periksa layanan runner sinkron di server.' });

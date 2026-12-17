@@ -1,5 +1,5 @@
 <script setup>
-import { ref, reactive, onMounted, onUnmounted, provide, watch } from 'vue'
+import { ref, reactive, computed, onMounted, onUnmounted, provide, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useTheme } from '../composables/useTheme'
 import { useToast } from '../composables/useToast'
@@ -9,8 +9,10 @@ import TopBar from '../components/shell/TopBar.vue'
 import ToastContainer from '../components/feedback/ToastContainer.vue'
 import CommandPalette from '../components/shell/CommandPalette.vue'
 import MobileBottomNav from '../components/shell/MobileBottomNav.vue'
+import AmbientCausticsCanvas from '../components/art/AmbientCausticsCanvas.vue'
 import Icon from '../components/Icon.vue'
 import { SIDEBAR_ITEMS } from '../data/sidebarItems.js'
+import { getSiCepuBadgeSummary } from '../lib/sicepuApi'
 
 const SIDEBAR_COLLAPSED_KEY = 'ns-sidebar-collapsed'
 
@@ -37,10 +39,68 @@ const router = useRouter()
 const pageRef = ref(null)
 const mainRef = ref(null)
 const showBackToTop = ref(false)
+const headerScrolled = ref(false)
 const routeLoading = ref(false)
+const routeDir = ref('forward')
+const ROUTE_ORDER = ['/data', '/monitoring-eis', '/si-cepu', '/monitor-sinkron', '/bulanan', '/mingguan', '/kasir']
+function routeIdx(path) {
+    return ROUTE_ORDER.findIndex(prefix => path === prefix || path.startsWith(`${prefix}/`))
+}
+const sicepuBadge = ref(null)
+let sicepuBadgeTimer = null
 let routeLoadTimer = null
 let removeBeforeHook = null
 let removeAfterHook = null
+
+const activePageTitle = computed(() => {
+    const path = String(route.path || '')
+    const jenis = route.params?.jenis
+        ? String(route.params.jenis).charAt(0).toUpperCase() + String(route.params.jenis).slice(1)
+        : ''
+    if (path.startsWith('/monitoring-eis')) return 'Monitoring EIS'
+    if (path.startsWith('/si-cepu')) return 'Si Cepu'
+    if (path.startsWith('/monitor-sinkron')) return 'Monitoring Sinkron'
+    if (path.startsWith('/bulanan')) return jenis ? `Laporan Bulanan · ${jenis}` : 'Laporan Bulanan'
+    if (path.startsWith('/mingguan')) return jenis ? `Laporan Mingguan · ${jenis}` : 'Laporan Mingguan'
+    if (path.startsWith('/kasir/rekap')) return 'Rekap Excel Kasir'
+    if (path.startsWith('/kasir')) return 'Template Kasir'
+    if (path.startsWith('/data')) return 'Dashboard Perkara'
+    return ''
+})
+
+async function refreshSiCepuBadge() {
+    try {
+        sicepuBadge.value = await getSiCepuBadgeSummary()
+    } catch {
+        // Ignore transient offline or test-mode errors on background shell poll.
+    }
+}
+
+const navBadges = computed(() => {
+    const info = sicepuBadge.value
+    if (!info) return {}
+    if (info.waAlert) {
+        return {
+            'si-cepu': {
+                text: 'WA!',
+                tone: 'danger',
+                title: 'Sesi Bot WhatsApp terputus atau konflik'
+            },
+            monitoring: { dot: 'danger', title: 'Perhatian: koneksi WhatsApp Si Cepu' }
+        }
+    }
+    if ((info.todayFindingsCases || 0) > 0) {
+        return {
+            'si-cepu': {
+                text: String(info.todayFindingsCases),
+                tone: 'warn',
+                title: `${info.todayFindingsCases} perkara sidang hari ini ada temuan`
+            },
+            monitoring: { dot: 'warn', title: `${info.todayFindingsCases} temuan Si Cepu hari ini` }
+        }
+    }
+    return {}
+})
 
 watch(collapsed, val => {
     if (typeof window !== 'undefined') {
@@ -69,8 +129,14 @@ function updateScrollState() {
     const pageY = pageRef.value?.scrollTop || 0
     const mainY = mainRef.value?.scrollTop || 0
     const winY = window.scrollY || window.pageYOffset || 0
-    showBackToTop.value = Math.max(pageY, mainY, winY) > 420
+    const maxY = Math.max(pageY, mainY, winY)
+    showBackToTop.value = maxY > 420
+    headerScrolled.value = maxY > 68
 }
+
+watch(() => route.path, () => {
+    headerScrolled.value = false
+})
 
 function scrollToTop() {
     const behavior = uiPrefs.motionEnabled.value ? 'smooth' : 'auto'
@@ -85,9 +151,19 @@ onMounted(() => {
     window.addEventListener('scroll', updateScrollState, { passive: true })
     pageRef.value?.addEventListener('scroll', updateScrollState, { passive: true })
     mainRef.value?.addEventListener('scroll', updateScrollState, { passive: true })
+    void refreshSiCepuBadge()
+    window.addEventListener('sicepu-updated', refreshSiCepuBadge)
+    sicepuBadgeTimer = window.setInterval(() => {
+        if (document.visibilityState === 'visible') {
+            void refreshSiCepuBadge()
+        }
+    }, 60000)
 
     removeBeforeHook = router.beforeEach((to, from) => {
         if (to.path !== from.path) {
+            const ti = routeIdx(to.path)
+            const fi = routeIdx(from.path)
+            routeDir.value = ti !== -1 && fi !== -1 && ti < fi ? 'back' : 'forward'
             if (routeLoadTimer) clearTimeout(routeLoadTimer)
             routeLoading.value = true
         }
@@ -104,8 +180,10 @@ onMounted(() => {
 onUnmounted(() => {
     if (mq) mq.removeEventListener('change', onMqChange)
     window.removeEventListener('scroll', updateScrollState)
+    window.removeEventListener('sicepu-updated', refreshSiCepuBadge)
     pageRef.value?.removeEventListener('scroll', updateScrollState)
     mainRef.value?.removeEventListener('scroll', updateScrollState)
+    if (sicepuBadgeTimer) clearInterval(sicepuBadgeTimer)
     if (routeLoadTimer) clearTimeout(routeLoadTimer)
     removeBeforeHook?.()
     removeAfterHook?.()
@@ -127,12 +205,13 @@ function removeToast(id) {
 <template>
     <div class="ns-app ns-skin-c" :data-mode="theme.mode.value">
         <a class="sr-only sr-only-focusable" href="#main-content">Lewati ke konten utama</a>
-        <div class="ns-c-hero-bg" />
+        <AmbientCausticsCanvas />
         <Sidebar
             :items="SIDEBAR_ITEMS"
             :collapsed="collapsed"
             :expanded-groups="expandedGroups"
             :mobile-open="mobileMenuOpen"
+            :badges="navBadges"
             @update:collapsed="collapsed = $event"
             @toggle-group="toggleGroup"
             @close-mobile="mobileMenuOpen = false"
@@ -141,18 +220,21 @@ function removeToast(id) {
             <TopBar
                 :collapsed="collapsed"
                 :mobile-menu-open="mobileMenuOpen"
+                :scrolled="headerScrolled"
+                :page-title="activePageTitle"
                 @toggle-collapse="collapsed = !collapsed"
                 @toggle-menu="toggleMobileMenu"
             />
             <div class="ns-route-progress-track" aria-hidden="true">
-                <div v-if="routeLoading" class="ns-route-progress-bar" />
+                <div v-if="routeLoading" class="ns-route-progress-bar" :class="`is-${routeDir}`" />
+                <div v-if="routeLoading" class="ns-route-guillotine" :class="`is-${routeDir}`" />
             </div>
             <div ref="pageRef" class="ns-page">
                 <slot />
             </div>
         </main>
 
-        <MobileBottomNav @open-menu="toggleMobileMenu" />
+        <MobileBottomNav :badges="navBadges" @open-menu="toggleMobileMenu" />
 
         <Transition name="ns-pop">
             <button
@@ -191,9 +273,9 @@ function removeToast(id) {
 .ns-route-progress-track {
     position: relative;
     width: 100%;
-    height: 2px;
+    height: 3px;
     margin-top: -2px;
-    overflow: hidden;
+    overflow: visible;
     pointer-events: none;
     z-index: 45;
 }
@@ -203,8 +285,61 @@ function removeToast(id) {
     inset: 0;
     transform-origin: left center;
     background: var(--p3-slash-grad, linear-gradient(90deg, var(--p3-cyan, #38bdf8), var(--accent, #2563eb)));
-    box-shadow: 0 0 8px rgba(56, 189, 248, 0.55);
-    animation: ns-route-sweep 320ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    box-shadow: 0 0 10px rgba(56, 189, 248, 0.72);
+    animation: ns-route-sweep 240ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.ns-route-progress-bar.is-back {
+    animation-direction: reverse;
+}
+
+.ns-route-guillotine {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 44px;
+    overflow: hidden;
+    pointer-events: none;
+}
+
+.ns-route-guillotine::before,
+.ns-route-guillotine::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    pointer-events: none;
+}
+
+.ns-route-guillotine::before {
+    width: 180px;
+    background: linear-gradient(125deg, transparent 10%, rgba(29, 78, 216, 0.24) 45%, rgba(56, 189, 248, 0.36) 75%, transparent 92%);
+    clip-path: polygon(22% 0, 100% 0, 78% 100%, 0 100%);
+    animation: ns-guillotine-fwd 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.ns-route-guillotine::after {
+    width: 6px;
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.78), rgba(56, 189, 248, 0.65), transparent);
+    transform: skewX(-24deg);
+    animation: ns-guillotine-fwd 240ms 20ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.ns-route-guillotine.is-back::before,
+.ns-route-guillotine.is-back::after {
+    animation-name: ns-guillotine-back;
+}
+
+@keyframes ns-guillotine-fwd {
+    0% { transform: translateX(-220px) skewX(-24deg); opacity: 0.95; }
+    100% { transform: translateX(115vw) skewX(-24deg); opacity: 0; }
+}
+
+@keyframes ns-guillotine-back {
+    0% { transform: translateX(115vw) skewX(-24deg); opacity: 0.95; }
+    100% { transform: translateX(-220px) skewX(-24deg); opacity: 0; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -212,11 +347,18 @@ function removeToast(id) {
         animation: none;
         opacity: 0.7;
     }
+    .ns-route-guillotine {
+        display: none;
+    }
 }
 
 :global(html.ns-reduced-motion) .ns-route-progress-bar {
     animation: none;
     opacity: 0.7;
+}
+
+:global(html.ns-reduced-motion) .ns-route-guillotine {
+    display: none;
 }
 
 .ns-back-to-top {

@@ -24,7 +24,13 @@ const numericTarget = computed(() => {
 })
 
 const displayedValue = ref(numericTarget.value)
+const deltaTone = ref('')
+const liveChanged = ref(false)
 let rafId = null
+let deltaTimer = null
+let liveTimer = null
+let initTimer = null
+let initialized = false
 
 function prefersReducedMotion() {
     if (typeof window === 'undefined' || !window.matchMedia) return false
@@ -35,6 +41,26 @@ function stopAnimation() {
     if (rafId !== null && typeof window !== 'undefined') {
         window.cancelAnimationFrame(rafId)
         rafId = null
+    }
+}
+
+function triggerDeltaPulse(nextVal, prevVal) {
+    if (typeof window === 'undefined' || !motionActive.value || prefersReducedMotion()) return
+    if (prevVal === undefined || nextVal === prevVal) return
+    deltaTone.value = nextVal > prevVal ? 'up' : 'down'
+    window.clearTimeout(deltaTimer)
+    deltaTimer = window.setTimeout(() => {
+        deltaTone.value = ''
+    }, 460)
+    if (initialized) {
+        liveChanged.value = false
+        window.clearTimeout(liveTimer)
+        window.requestAnimationFrame?.(() => {
+            liveChanged.value = true
+            liveTimer = window.setTimeout(() => {
+                liveChanged.value = false
+            }, 650)
+        })
     }
 }
 
@@ -67,10 +93,16 @@ onMounted(() => {
         displayedValue.value = 0
         animateTo(numericTarget.value, 0)
     }
+    if (typeof window !== 'undefined') {
+        initTimer = window.setTimeout(() => {
+            initialized = true
+        }, 900)
+    }
 })
 
-watch(numericTarget, nextVal => {
+watch(numericTarget, (nextVal, prevVal) => {
     animateTo(nextVal, Number(displayedValue.value) || 0)
+    triggerDeltaPulse(nextVal, prevVal)
 })
 
 const formattedValue = computed(() => {
@@ -85,9 +117,55 @@ const formattedValue = computed(() => {
 
 onBeforeUnmount(() => {
     stopAnimation()
+    if (typeof window !== 'undefined') {
+        window.clearTimeout(deltaTimer)
+        window.clearTimeout(liveTimer)
+        window.clearTimeout(initTimer)
+    }
 })
 </script>
 
 <template>
-    <span class="sc-anim-num">{{ formattedValue }}{{ suffix }}</span>
+    <span
+        class="sc-anim-num"
+        :class="{ 'is-delta-up': deltaTone === 'up', 'is-delta-down': deltaTone === 'down', 'is-live-changed': liveChanged }"
+    >{{ formattedValue }}{{ suffix }}</span>
 </template>
+
+<style scoped>
+.sc-anim-num {
+    display: inline-block;
+    font-variant-numeric: tabular-nums;
+}
+
+.sc-anim-num.is-delta-up,
+.sc-anim-num.is-delta-down {
+    animation: ns-num-delta-pulse 440ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes ns-num-delta-pulse {
+    0% { transform: scale(1); }
+    35% {
+        transform: scale(1.06);
+        filter: brightness(1.22);
+        text-shadow: 0 0 12px color-mix(in srgb, currentColor 42%, transparent);
+    }
+    100% {
+        transform: scale(1);
+        filter: none;
+        text-shadow: none;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .sc-anim-num.is-delta-up,
+    .sc-anim-num.is-delta-down {
+        animation: none;
+    }
+}
+
+:global(html.ns-reduced-motion) .sc-anim-num.is-delta-up,
+:global(html.ns-reduced-motion) .sc-anim-num.is-delta-down {
+    animation: none;
+}
+</style>

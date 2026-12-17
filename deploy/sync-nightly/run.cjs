@@ -1,7 +1,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
-const { sjaReport, misReport, misEvents } = require('./report.cjs');
+const { sjaReport, misReport, misEvents, extractMisErrors, isTransientSjaNetworkError } = require('./report.cjs');
+const { checkFreeDisk, validateSjaPackage, determineSjaStageStatus, countXmlTablesReadOnly } = require('./preflight.cjs');
 const logTail = require('./logTail.cjs');
 const startMisLoopback = require('./mis-loopback.cjs');
 const sequence = require('./sequence.cjs');
@@ -29,32 +30,52 @@ function readPrivateJson(filename) {
     }
 }
 
+let activeChildProcess = null;
+
 function execute(command, args, cwd, env, output, limit) {
     return new Promise((resolve, reject) => {
         const log = fs.openSync(output, 'a', 0o600);
         try {
             const child = spawn('/usr/bin/timeout', ['-k', '15s', limit, command, ...args], { cwd, env, stdio: ['ignore', log, log] });
-            child.once('error', reject);
-            child.once('close', code => resolve(code ?? 1));
+            activeChildProcess = child;
+            child.once('error', err => {
+                if (activeChildProcess === child) activeChildProcess = null;
+                reject(err);
+            });
+            child.once('close', code => {
+                if (activeChildProcess === child) activeChildProcess = null;
+                resolve(code ?? 1);
+            });
         } finally {
             fs.closeSync(log);
         }
     });
 }
 
-async function observe(start, log, update) {
+async function observe(start, log, update, { stallTimeoutMs = 5 * 60 * 1000 } = {}) {
     const tail = logTail(log);
     let error;
+    let lastActivityAt = Date.now();
+    let stalled = false;
+    const record = chunk => {
+        if (chunk && chunk.length > 0) lastActivityAt = Date.now();
+        update(chunk);
+    };
     const timer = setInterval(() => {
         if (error) return;
-        try { update(tail()); } catch (failure) { error = failure; }
+        try { record(tail()); } catch (failure) { error = failure; }
+        if (stallTimeoutMs > 0 && !stalled && activeChildProcess && Date.now() - lastActivityAt >= stallTimeoutMs) {
+            stalled = true;
+            try { activeChildProcess.kill('SIGTERM'); } catch {}
+        }
     }, 250);
     try {
-        return await start();
+        const code = await start();
+        return { code, stalled };
     } finally {
         clearInterval(timer);
         if (error) throw error;
-        update(tail(true));
+        record(tail(true));
     }
 }
 
@@ -92,7 +113,12 @@ async function main() {
             const args = ['--import', path.join(__dirname, 'mis-launch.mjs'), 'auto-sinkron.mjs'];
             if (check) args.push('--dry-run');
             if (noReset) args.push('--no-reset');
-            const code = await observe(() => execute(process.execPath, args, misDir, { ...misEnv, SIPP_MIS_URL: url }, misLog, check ? '15m' : '45m'), misLog, update);
+            const rawTables = String(process.env.SIPP_SYNC_TABLES || '').trim();
+            if (rawTables && /^[a-zA-Z0-9_,]+$/.test(rawTables)) args.push(`--only=${rawTables}`);
+            if (process.env.SIPP_SYNC_EIS_CORE === '1') args.push('--eis-core');
+            if (!check && !noReset && process.env.SIPP_SYNC_FORCE_RESET === '1') args.push('--force-reset');
+            const { code, stalled } = await observe(() => execute(process.execPath, args, misDir, { ...misEnv, SIPP_MIS_URL: url }, misLog, check ? '15m' : '45m'), misLog, update, { stallTimeoutMs: 10 * 60 * 1000 });
+            if (stalled) throw new Error('Proses MIS membeku melebihi batas tunggu.');
             return { code, text: fs.readFileSync(misLog, 'utf8') };
         } finally {
             await new Promise(resolve => {
@@ -119,6 +145,15 @@ async function main() {
     const reportPath = path.join(reportDir, `${id}.json`);
     const trigger = process.env.SIPP_SYNC_TRIGGER === 'manual' ? 'manual' : 'cron';
     const targetStage = ['ma', 'pt', 'web', 'mis'].includes(process.env.SIPP_SYNC_STAGE) ? process.env.SIPP_SYNC_STAGE : 'all';
+    const rawStagesEnv = String(process.env.SIPP_SYNC_STAGES || '').trim();
+    const selectedStages = rawStagesEnv
+        ? new Set(rawStagesEnv.split(',').map(s => s.trim()).filter(k => ['ma', 'pt', 'web', 'mis'].includes(k)))
+        : null;
+    const rawPartsEnv = String(process.env.SIPP_SYNC_PARTS || '').trim();
+    const partsFilter = rawPartsEnv
+        ? new Set(rawPartsEnv.split(',').map(s => s.trim()).filter(p => ['before', 'delegasi', 'job', 'after'].includes(p)))
+        : null;
+    const shouldRunStage = key => selectedStages ? selectedStages.has(key) : (targetStage === 'all' || targetStage === key);
     const stages = [...syncJobs.map(([key]) => key), 'mis'].map(key => ({ key, status: 'pending', errors: [], tables: [] }));
     const run = { id, trigger, startedAt, finishedAt: null, stages };
     function publish() {
@@ -126,46 +161,123 @@ async function main() {
         fs.chmodSync(`${reportPath}.tmp`, 0o640);
         fs.renameSync(`${reportPath}.tmp`, reportPath);
     }
+
+    const disk = checkFreeDisk(reportDir);
+    if (!disk.ok) {
+        const msg = `Ruang disk partisi sinkron tersisa ${disk.freeMb} MB (< 1024 MB). Bersihkan disk sebelum menjalankan sinkron.`;
+        for (const s of stages) {
+            s.status = 'failed';
+            s.errors = [{ table: null, part: null, message: msg }];
+        }
+        run.finishedAt = now();
+        publish();
+        console.error(msg);
+        process.exitCode = 1;
+        return;
+    }
+
+    let cancelRequested = false;
+    const handleStop = () => {
+        cancelRequested = true;
+        if (activeChildProcess) {
+            try { activeChildProcess.kill('SIGTERM'); } catch {}
+        }
+        for (const s of run.stages) {
+            if (s.status === 'running' || s.status === 'pending') s.status = 'cancelled';
+        }
+        run.finishedAt = now();
+        try { publish(); } catch {}
+        process.exit(130);
+    };
+    process.once('SIGTERM', handleStop);
+    process.once('SIGINT', handleStop);
+
     const actions = syncJobs.map(([key, folder, parts]) => async row => {
         const cwd = path.join(root, 'jobs', folder);
-        row.steps = parts.map(part => ({ part, status: 'pending' }));
+        row.steps = parts.map(part => ({
+            part,
+            status: partsFilter && !partsFilter.has(part) ? 'skipped' : 'pending'
+        }));
         row.errors = [];
-        for (const step of row.steps) await observeStep(step, publish, () => syncPart(step.part));
-        return row.steps.some(step => step.status === 'failed') ? 'failed' : 'ok';
+        const activeParts = row.steps.filter(s => s.status !== 'skipped').map(s => s.part);
+        const expectedTables = countXmlTablesReadOnly(cwd, activeParts);
+        if (expectedTables) row.expectedTables = expectedTables;
+        const preflight = validateSjaPackage(cwd, activeParts);
+        if (!preflight.ok) {
+            for (const issue of preflight.issues) {
+                if (row.errors.length < 50) row.errors.push({ table: null, part: null, message: issue.message });
+            }
+            for (const step of row.steps) step.status = 'skipped';
+            publish();
+            return 'failed';
+        }
+        for (let i = 0; i < row.steps.length; i++) {
+            if (cancelRequested) {
+                for (let j = i; j < row.steps.length; j++) {
+                    if (row.steps[j].status === 'pending') row.steps[j].status = 'skipped';
+                }
+                break;
+            }
+            const step = row.steps[i];
+            if (step.status === 'skipped') continue;
+            await observeStep(step, publish, () => syncPart(step.part));
+        }
+        if (cancelRequested) return 'cancelled';
+        return determineSjaStageStatus(row.steps);
 
         async function syncPart(part) {
-            const basename = `${key}-${part}`;
-            const log = path.join(privateDir, `${basename}.log`);
-            const session = path.join(privateDir, `${basename}.xml`);
-            const windowsPath = file => `Z:${file.replaceAll('/', '\\')}`;
-            let hadError = false;
-            let tableCount = 0;
-            const progress = {};
-            const code = await observe(() => execute('/usr/bin/xvfb-run', ['-a', wine, 'SJA.exe', `${part}.xml`, `-l${windowsPath(log)}`, `-s${windowsPath(session)}`], cwd, wineEnv, `${log}.console`, '30m'), log, text => {
-                if (!text) return;
-                row.lastOutputAt = now();
-                const result = sjaReport(text, part, progress);
-                tableCount += result.tables.length;
-                if (result.hadError) row.warning = 'sja';
-                row.tables.push(...result.tables);
-                for (const err of result.errors) if (row.errors.length < 50) row.errors.push(err);
-                hadError ||= result.hadError;
-                publish();
-            });
-            const sessionText = fs.existsSync(session) ? fs.readFileSync(session, 'utf8') : '';
-            for (const match of sessionText.matchAll(/<error(?:\s+table="([^"]*)")?[^>]*>([^<]+)<\/error>/gi)) {
-                const table = match[1] ? match[1].replace(/[^\w]/g, '') || null : null;
-                const message = match[2].replace(/https?:\/\/\S+/gi, '[URL]').replace(/\s+/g, ' ').trim().slice(0, 300);
-                if (!message) continue;
-                if (row.errors.length < 50 && !row.errors.some(item => item.message === message && item.table === table)) row.errors.push({ table, part, message });
-                if (table) {
-                    const existing = row.tables.find(item => item.table === table && item.part === part);
-                    if (existing) existing.error ||= message;
-                    else row.tables.push({ table, part, source: null, target: null, inserted: null, updated: null, deleted: null, error: message });
+            const runAttempt = async attemptIdx => {
+                const suffix = attemptIdx > 0 ? `-retry${attemptIdx}` : '';
+                const basename = `${key}-${part}${suffix}`;
+                const log = path.join(privateDir, `${basename}.log`);
+                const session = path.join(privateDir, `${basename}.xml`);
+                const windowsPath = file => `Z:${file.replaceAll('/', '\\')}`;
+                let hadError = false;
+                let tableCount = 0;
+                const progress = {};
+                const attemptErrors = [];
+                const { code, stalled } = await observe(() => execute('/usr/bin/xvfb-run', ['-a', wine, 'SJA.exe', `${part}.xml`, `-l${windowsPath(log)}`, `-s${windowsPath(session)}`], cwd, wineEnv, `${log}.console`, '30m'), log, text => {
+                    if (!text) return;
+                    row.lastOutputAt = now();
+                    const result = sjaReport(text, part, progress);
+                    tableCount += result.tables.length;
+                    if (result.hadError) row.warning = 'sja';
+                    row.tables.push(...result.tables);
+                    for (const err of result.errors) {
+                        attemptErrors.push(err);
+                        if (row.errors.length < 50) row.errors.push(err);
+                    }
+                    hadError ||= result.hadError;
+                    publish();
+                });
+                const sessionText = fs.existsSync(session) ? fs.readFileSync(session, 'utf8') : '';
+                for (const match of sessionText.matchAll(/<error(?:\s+table="([^"]*)")?[^>]*>([^<]+)<\/error>/gi)) {
+                    const table = match[1] ? match[1].replace(/[^\w]/g, '') || null : null;
+                    const message = match[2].replace(/https?:\/\/\S+/gi, '[URL]').replace(/\s+/g, ' ').trim().slice(0, 300);
+                    if (!message) continue;
+                    const errObj = { table, part, message };
+                    attemptErrors.push(errObj);
+                    if (row.errors.length < 50 && !row.errors.some(item => item.message === message && item.table === table)) row.errors.push(errObj);
+                    if (table) {
+                        const existing = row.tables.find(item => item.table === table && item.part === part);
+                        if (existing) existing.error ||= message;
+                        else row.tables.push({ table, part, source: null, target: null, inserted: null, updated: null, deleted: null, error: message });
+                    }
                 }
+                const needsTables = part === 'job' || part === 'delegasi';
+                const failed = stalled || code !== 0 || !fs.existsSync(log) || hadError || /<error(?:\s|>)/i.test(sessionText) || (needsTables && !tableCount);
+                if (stalled && attemptIdx > 0 && row.errors.length < 50) {
+                    row.errors.push({ table: null, part, message: 'Output log SJA membeku melebihi batas tunggu dan tetap gagal setelah dicoba ulang.' });
+                }
+                return { failed, stalled, tableCount, attemptErrors };
+            };
+
+            let res = await runAttempt(0);
+            if (!cancelRequested && (res.stalled || (res.failed && res.tableCount === 0 && isTransientSjaNetworkError(res.attemptErrors)))) {
+                await new Promise(resolve => setTimeout(resolve, res.stalled ? 1000 : 5000));
+                res = await runAttempt(1);
             }
-            const needsTables = part === 'job' || part === 'delegasi';
-            return code !== 0 || !fs.existsSync(log) || hadError || /<error(?:\s|>)/i.test(sessionText) || (needsTables && !tableCount) ? 'failed' : 'ok';
+            return res.failed ? 'failed' : 'ok';
         }
     });
     const misAction = async row => {
@@ -174,13 +286,22 @@ async function main() {
         const { code, text } = await executeMis(chunk => {
             if (!chunk) return;
             row.lastOutputAt = now();
+            const totalMatch = chunk.match(/\[(\d+)\/(\d+)\]/);
+            if (totalMatch) {
+                const parsedTotal = Number(totalMatch[2]);
+                if (Number.isSafeInteger(parsedTotal) && parsedTotal > 0) row.expectedTables = parsedTotal;
+            }
             row.events.push(...misEvents(chunk));
             publish();
         });
         row.tables = misReport(text);
+        const extracted = extractMisErrors(text, { includeSkipped: code !== 0 || row.tables.some(t => t.outcome === 'skipped') });
+        for (const err of extracted) {
+            if (row.errors.length < 50 && !row.errors.some(item => item.message === err.message && item.table === err.table)) {
+                row.errors.push(err);
+            }
+        }
         if (code !== 0) {
-            const fatal = text.split(/\r?\n/).find(line => /\[FATAL\]|Error:|HTTP \d{3}/i.test(line));
-            if (fatal) row.errors.push({ table: null, message: fatal.replace(/https?:\/\/\S+/gi, '[URL]').replace(/\s+/g, ' ').trim().slice(0, 200) });
             return 'failed';
         }
         if (!row.tables.length && !text.includes('Semua tabel target sudah sinkron.')) return 'failed';
@@ -188,10 +309,42 @@ async function main() {
         return 'ok';
     };
     const planned = [
-        ...syncJobs.map(([key], index) => (targetStage === 'all' || targetStage === key) ? actions[index] : null),
-        (targetStage === 'all' || targetStage === 'mis') ? misAction : null
+        ...syncJobs.map(([key], index) => shouldRunStage(key) ? actions[index] : null),
+        shouldRunStage('mis') ? misAction : null
     ];
-    process.exitCode = await sequence(run, planned, publish, (key, error) => console.error(`${key}: ${error.message}`));
+    try {
+        process.exitCode = await sequence(run, planned, publish, (key, error) => console.error(`${key}: ${error.message}`));
+    } finally {
+        pruneOldRuns(reportDir, path.join(root, 'private'), { maxAgeDays: 30, keepMin: 100 });
+    }
+}
+
+function pruneOldRuns(reportDir, privateRoot, { maxAgeDays = 30, keepMin = 100 } = {}) {
+    try {
+        const cutoff = Date.now() - maxAgeDays * 86400000;
+        const jsonIds = fs.readdirSync(reportDir, { withFileTypes: true })
+            .filter(e => e.isFile() && e.name.endsWith('.json'))
+            .map(e => ({ name: e.name, full: path.join(reportDir, e.name), mtimeMs: fs.statSync(path.join(reportDir, e.name)).mtimeMs }))
+            .sort((a, b) => b.mtimeMs - a.mtimeMs);
+        for (let i = keepMin; i < jsonIds.length; i++) {
+            if (jsonIds[i].mtimeMs < cutoff) {
+                try { fs.unlinkSync(jsonIds[i].full); } catch {}
+            }
+        }
+        if (fs.existsSync(privateRoot)) {
+            const privDirs = fs.readdirSync(privateRoot, { withFileTypes: true })
+                .filter(e => e.isDirectory())
+                .map(e => ({ full: path.join(privateRoot, e.name), mtimeMs: fs.statSync(path.join(privateRoot, e.name)).mtimeMs }))
+                .sort((a, b) => b.mtimeMs - a.mtimeMs);
+            for (let i = keepMin; i < privDirs.length; i++) {
+                if (privDirs[i].mtimeMs < cutoff) {
+                    try { fs.rmSync(privDirs[i].full, { recursive: true, force: true }); } catch {}
+                }
+            }
+        }
+    } catch {
+        // Ignore retention cleanup errors.
+    }
 }
 
 if ((process.argv.length > 2 && !check && !noReset) || process.argv.length > 3) throw new Error('Gunakan tanpa argumen, --check, atau --no-reset.');

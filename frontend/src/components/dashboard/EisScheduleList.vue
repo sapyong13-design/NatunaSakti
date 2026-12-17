@@ -10,23 +10,47 @@ const props = defineProps({
     snapshotAt: { type: String, default: null },
     returnContext: { type: Object, default: () => ({}) }
 })
+const emit = defineEmits(['remindWa'])
 const { copiedKey, copyText } = useCopyText()
 const dayFormat = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta', year: 'numeric', month: '2-digit', day: '2-digit' })
 const labelFormat = new Intl.DateTimeFormat('id-ID', { timeZone: 'UTC', day: 'numeric', month: 'short' })
 const uploadDateFormat = new Intl.DateTimeFormat('id-ID', { timeZone: 'Asia/Jakarta', dateStyle: 'medium' })
 const uploadTimeFormat = new Intl.DateTimeFormat('id-ID', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit' })
 const today = computed(() => dayFormat.format(new Date(props.checkedAt)))
+const searchQuery = ref('')
+const trackFilter = ref('all')
+const ppFilter = ref('')
+const ppOptions = computed(() => {
+    const names = new Set()
+    for (const r of props.rows || []) {
+        if (r.pp) names.add(r.pp)
+    }
+    return Array.from(names).sort((a, b) => a.localeCompare(b))
+})
+const filteredSourceRows = computed(() => {
+    const q = searchQuery.value.trim().toLowerCase()
+    return (props.rows || []).filter(row => {
+        if (trackFilter.value !== 'all' && row.track !== trackFilter.value) return false
+        if (ppFilter.value && row.pp !== ppFilter.value) return false
+        if (q) {
+            const hay = `${row.nomorPerkara || ''} ${row.agenda || ''} ${row.pp || ''} ${row.hakim || ''}`.toLowerCase()
+            if (!hay.includes(q)) return false
+        }
+        return true
+    })
+})
 const groups = computed(() => {
     const past = [], current = [], future = []
+    const src = filteredSourceRows.value
     // Partisi: baris yang perlu dicek keluar dari kelompok waktu, jadi keempat angka berjumlah total.
-    for (const row of props.rows) {
+    for (const row of src) {
         if (needsReview(row)) continue
         if (row.tanggal < today.value) past.push(row)
         else if (row.tanggal === today.value) current.push(row)
         else future.push(row)
     }
     return [
-        { id: 'review', label: 'Perlu dicek', rows: props.rows.filter(needsReview) },
+        { id: 'review', label: 'Perlu dicek', rows: src.filter(needsReview) },
         { id: 'past', label: 'Sudah lewat', rows: past },
         { id: 'today', label: 'Hari ini', rows: current },
         { id: 'future', label: 'Mendatang', rows: future }
@@ -37,7 +61,7 @@ const group = computed(() => groups.value.find(item => item.id === selected.valu
     ?? groups.value.find(item => item.rows.length > 0) ?? groups.value[0])
 
 function needsReview(row) {
-    if (props.kind === 'witness') return !row.recorded && row.tanggal < today.value
+    if (props.kind === 'witness') return (!row.recorded && row.tanggal < today.value) || (row.missingFields?.length > 0)
     // BAS untuk sidang belum terlaksana, diunggah sebelum hari sidang, atau bukan PDF dinilai Tidak.
     return row.futureSession || row.earlyUpload || Boolean(row.nonPdf) || (row.tanggal < today.value && row.uploadState !== 'registered')
 }
@@ -59,9 +83,12 @@ function state(row) {
         }
         return { label: `${row.witnessCount} entri`, tone: 'ok' }
     }
+    if (props.kind === 'witness' && row.missingFields?.length) {
+        return { label: `Kolom saksi kurang (${row.missingFields.slice(0, 2).join(', ')}) · Bisa Diperbaiki`, tone: 'review' }
+    }
     if (row.tanggal > today.value) return { label: 'Belum waktunya', tone: 'neutral' }
     if (row.tanggal === today.value) return { label: 'Belum tercatat · hari ini', tone: 'neutral' }
-    return { label: props.kind === 'bas' && row.uploadState === 'unknown' ? 'Rujukan tidak dikenali' : 'Belum tercatat', tone: 'review' }
+    return { label: props.kind === 'bas' && row.uploadState === 'unknown' ? 'Rujukan tidak dikenali' : 'Belum tercatat · Bisa Diperbaiki', tone: 'review' }
 }
 
 function filledSections(row) {
@@ -103,6 +130,18 @@ function uploadInfo(row) {
                 {{ item.label }} <span>{{ item.rows.length }}</span>
             </button>
         </div>
+        <div v-if="(rows || []).length > 0" class="schedule-tools">
+            <input v-model="searchQuery" type="search" class="schedule-search" placeholder="Cari nomor perkara / agenda / PP…" aria-label="Cari jadwal atau petugas">
+            <div class="schedule-track-pills" role="group" aria-label="Filter jenis perkara">
+                <button type="button" :aria-pressed="trackFilter === 'all'" @click="trackFilter = 'all'">Semua</button>
+                <button type="button" :aria-pressed="trackFilter === 'pidana'" @click="trackFilter = 'pidana'">Pidana</button>
+                <button type="button" :aria-pressed="trackFilter === 'perdata'" @click="trackFilter = 'perdata'">Perdata</button>
+            </div>
+            <select v-if="ppOptions.length" v-model="ppFilter" class="schedule-pp-select" aria-label="Filter Panitera Pengganti">
+                <option value="">Semua PP ({{ ppOptions.length }})</option>
+                <option v-for="pp in ppOptions" :key="pp" :value="pp">{{ pp }}</option>
+            </select>
+        </div>
         <p v-if="!group.rows.length" class="schedule-empty">{{ group.id === 'review' ? 'Tidak ada jadwal lewat yang perlu dicek dari data lokal.' : 'Tidak ada jadwal dalam kelompok ini.' }}</p>
         <ul v-else class="schedule-list" :aria-label="group.label">
             <li v-for="row in group.rows" :key="row.sourceId" class="schedule-entry">
@@ -123,11 +162,20 @@ function uploadInfo(row) {
                             <Icon :name="copiedKey === `eis-${row.sourceId || row.nomorPerkara}` ? 'check' : 'copy'" :size="11" />
                         </button>
                     </div>
+                    <p v-if="row.pp || row.hakim" class="schedule-staff">
+                        <span v-if="row.pp">PP: <strong>{{ row.pp }}</strong></span>
+                        <span v-if="row.hakim">Hakim: <strong>{{ row.hakim }}</strong></span>
+                    </p>
                     <p v-if="kind === 'bas' && row.docName" class="schedule-file">
                         <span v-if="fileExtInfo(row)" class="schedule-ext-badge" :data-ext="fileExtInfo(row).tone">{{ fileExtInfo(row).ext }}</span>
                         <span>{{ row.docName }}</span>
                     </p>
                     <p v-if="kind === 'bas' && uploadInfo(row)" class="schedule-upload" :data-late="uploadInfo(row).late || row.earlyUpload" :title="uploadInfo(row).title">Diunggah <strong>{{ uploadInfo(row).dateText }}</strong> · {{ uploadInfo(row).timeText }} WIB{{ uploadInfo(row).suffix }}</p>
+                    <div v-if="needsReview(row)" class="schedule-actions">
+                        <button type="button" class="schedule-wa-btn" @click="emit('remindWa', row)">
+                            Ingatkan {{ row.pp ? 'PP ' : '' }}via WA
+                        </button>
+                    </div>
                     <details v-if="row.agenda || kind === 'bas'" class="schedule-extra">
                         <summary>{{ kind === 'bas' ? 'Agenda & isian BAS' : 'Agenda sidang' }}</summary>
                         <p v-if="row.agenda">{{ row.agenda }}</p>
@@ -146,6 +194,15 @@ function uploadInfo(row) {
 .schedule-scopes button { display: flex; align-items: center; gap: .35rem; border: 1px solid var(--border); background: var(--bg2); color: var(--text-2); border-radius: 7px; padding: .3rem .48rem; font: inherit; font-size: .76rem; }
 .schedule-scopes button[aria-pressed='true'] { color: var(--accent); background: var(--accent-soft); border-color: var(--accent); font-weight: 700; }
 .schedule-scopes span { padding-inline: .23rem; font-variant-numeric: tabular-nums; font-weight: 700; }
+.schedule-tools { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+.schedule-search { flex: 1 1 11rem; min-width: 0; height: 2rem; padding: 0 .6rem; border: 1px solid var(--border); border-radius: 7px; background: var(--bg2); color: var(--text); font: inherit; font-size: .8rem; }
+.schedule-track-pills { display: inline-flex; gap: .25rem; }
+.schedule-track-pills button { border: 1px solid var(--border); border-radius: 6px; background: var(--bg2); color: var(--text-2); padding: .22rem .5rem; font: inherit; font-size: .74rem; }
+.schedule-track-pills button[aria-pressed='true'] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 700; }
+.schedule-pp-select { height: 2rem; max-width: 13rem; border: 1px solid var(--border); border-radius: 7px; background: var(--bg2); color: var(--text); font: inherit; font-size: .76rem; padding: 0 .45rem; }
+.schedule-staff { display: flex; flex-wrap: wrap; gap: .25rem .8rem; margin: .18rem 0 0; font-size: .75rem; color: var(--text-2); }
+.schedule-actions { margin-top: .24rem; }
+.schedule-wa-btn { border: 1px solid color-mix(in srgb, var(--success) 45%, var(--border)); border-radius: 6px; background: var(--success-soft); color: var(--success); padding: .18rem .5rem; font: inherit; font-size: .73rem; font-weight: 700; cursor: pointer; }
 .schedule-empty { padding: .75rem; border: 1px dashed var(--border); border-radius: 8px; color: var(--text-2); font-size: .84rem; }
 .schedule-list { list-style: none; margin: 0; padding: 0; border-block: 1px solid var(--border); }
 .schedule-entry { display: grid; grid-template-columns: 5rem minmax(0, 1fr) max-content; align-items: start; gap: .5rem .8rem; padding: .58rem .25rem; font-size: .84rem; }

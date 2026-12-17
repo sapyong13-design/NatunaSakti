@@ -1,5 +1,7 @@
 const { execFile } = require('node:child_process');
 const path = require('node:path');
+const { isHoliday } = require('../lib/holidays');
+const { isRuleFixable, buildLocalCaseLookup } = require('../lib/eisHelpers');
 
 const reader = path.join(__dirname, '../scripts/read-sipp-db.py');
 const day = 86_400_000;
@@ -109,94 +111,120 @@ function docExt(docPath) {
 
 function assessCompliance(mode, row) {
     // Mode tanpa acuan tanggal: diputuskan sebelum pemeriksaan tanggal.
-    if (mode === 'evidence') return ['unknown', 'Bukti lokal tersedia untuk ditinjau; status tidak dapat dipastikan dari kolom ini.'];
+    if (mode === 'evidence') return ['unknown', 'Bukti lokal tersedia untuk ditinjau; status tidak dapat dipastikan dari kolom ini.', null];
     if (mode === 'presence') {
-        if (row.present === 1) return ['matched', 'Memenuhi syarat yang diperiksa dari data lokal.'];
-        if (row.present === 0) return ['review', 'Perlu dicek: data lokal belum memenuhi syarat yang diperiksa.'];
-        return ['unknown', 'Ketersediaan catatan tidak dapat diperiksa.'];
+        if (row.present === 1) return ['matched', 'Memenuhi syarat yang diperiksa dari data lokal.', null];
+        if (row.present === 0) {
+            if (typeof row.event_label === 'string' && row.event_label.includes('belum input relaas')) {
+                return ['review', 'Belum ada entri & unggahan E-Doc Relaas Panggilan Sidang Pertama di SIPP.', { deltaBadge: 'Relaas belum diinput' }];
+            }
+            return ['review', 'Belum lengkap di SIPP: dokumen/isian wajib pada indikator ini masih kosong.', { deltaBadge: 'Belum diisi' }];
+        }
+        return ['unknown', 'Ketersediaan catatan tidak dapat diperiksa.', null];
     }
     if (mode === 'code') {
         const expected = row.code_expected;
         const actual = typeof row.code_actual === 'string' ? row.code_actual.trim() : '';
-        if (!expected) return ['unknown', 'Kode satker resmi tidak tersedia dari EIS untuk periode ini.'];
-        if (!actual) return ['unknown', 'Nomor perkara tidak memuat kode satker.'];
-        return [actual === expected ? 'matched' : 'review', `Kode pada nomor: ${actual} · kode EIS: ${expected}.`];
+        if (!expected) return ['unknown', 'Kode satker resmi tidak tersedia dari EIS untuk periode ini.', null];
+        if (!actual) return ['unknown', 'Nomor perkara tidak memuat kode satker.', null];
+        const ok = actual === expected;
+        return [ok ? 'matched' : 'review', `Kode pada nomor: ${actual} · kode EIS: ${expected}.`, ok ? null : { deltaBadge: `${actual} ≠ ${expected}` }];
     }
     if (mode === 'mediation') {
         const hasil = typeof row.hasil_mediasi === 'string' ? row.hasil_mediasi.trim().toUpperCase() : '';
         const agreed = typeof row.mediasi_berhasil === 'string' && !row.mediasi_berhasil.startsWith('0000');
-        if (['Y', 'Y1', 'Y2'].includes(hasil) || agreed) return ['matched', `Hasil mediasi ${hasil || 'berhasil'}.`];
-        if (hasil === 'T') return ['review', 'Mediasi selesai tanpa kesepakatan (kode T).'];
-        if (!hasil) return ['unknown', 'Hasil mediasi belum diisi di SIPP.'];
-        return ['unknown', `Kode hasil mediasi ${hasil} belum dipetakan.`];
+        if (['Y', 'Y1', 'Y2'].includes(hasil) || agreed) return ['matched', `Hasil mediasi ${hasil || 'berhasil'}.`, null];
+        if (hasil === 'T') return ['review', 'Mediasi selesai tanpa kesepakatan (kode T).', { deltaBadge: 'Kode T' }];
+        if (!hasil) return ['unknown', 'Hasil mediasi belum diisi di SIPP.', null];
+        return ['unknown', `Kode hasil mediasi ${hasil} belum dipetakan.`, null];
     }
     if (mode === 'version') {
         const installed = row.value == null ? '' : String(row.value).trim();
         const expected = row.version_expected;
         const latest = row.version_latest;
-        if (!installed) return ['unknown', 'Versi SIPP terpasang tidak tercatat di basis data satker.'];
-        if (!expected) return ['unknown', `Versi terpasang ${installed}; versi yang dinilai EIS tidak tersedia.`];
+        if (!installed) return ['unknown', 'Versi SIPP terpasang tidak tercatat di basis data satker.', null];
+        if (!expected) return ['unknown', `Versi terpasang ${installed}; versi yang dinilai EIS tidak tersedia.`, null];
         const note = `Versi terpasang ${installed} · EIS ${expected}${latest ? ` · terbaru ${latest}` : ''}.`;
-        return [installed === expected ? 'matched' : 'review', note];
+        const ok = installed === expected;
+        return [ok ? 'matched' : 'review', note, ok ? null : { deltaBadge: `v${installed} < v${expected}` }];
     }
 
     if (mode === 'date24_or_present') {
         const start = parseLocalTimestamp(row.event_at);
         const end = parseLocalTimestamp(row.comparison_at);
-        if (!start) return ['unknown', 'Tanggal acuan tidak tercatat.'];
-        if (!end) return ['matched', 'Tanggal penetapan tercatat; waktu input tidak tersimpan di SIPP dan tidak dinilai EIS.'];
+        if (!start) return ['unknown', 'Tanggal acuan tidak tercatat.', null];
+        if (!end) return ['matched', 'Tanggal penetapan tercatat; waktu input tidak tersimpan di SIPP dan tidak dinilai EIS.', null];
         const elapsed = (end.date - start.date) / day;
-        if (elapsed < 0) return ['unknown', 'Waktu input lebih awal dari tanggal acuan.'];
-        return [elapsed <= 1 ? 'matched' : 'review', `Tercatat ${elapsed} hari setelah tanggal acuan.`];
+        if (elapsed < 0) return ['unknown', 'Waktu input lebih awal dari tanggal acuan.', null];
+        if (elapsed <= 1) return ['matched', `Tercatat ${elapsed} hari setelah tanggal acuan.`, null];
+        const over = elapsed - 1;
+        return ['review', `Terlambat +${over} hari (${elapsed} hari setelah tanggal acuan · batas 1×24 jam).`, { elapsedDays: elapsed, limitDays: 1, overByDays: over, deltaBadge: `Terlambat +${over} hari` }];
     }
 
     // Mode berbasis tanggal.
     const start = parseLocalTimestamp(row.event_at), end = parseLocalTimestamp(row.comparison_at);
-    if (!start || !end) return ['unknown', 'Tanggal atau waktu pembanding belum lengkap.'];
+    if (!start || !end) return ['unknown', 'Tanggal atau waktu pembanding belum lengkap.', null];
     if (end.date < start.date) {
-        if (mode === 'date24_early') return ['matched', 'Diinput atau diunggah sebelum tanggal acuan (dihitung sesuai di EIS).'];
-        return ['unknown', 'Urutan tanggal tidak konsisten.'];
+        if (mode === 'date24_early') return ['matched', 'Diinput atau diunggah sebelum tanggal acuan (dihitung sesuai di EIS).', null];
+        return ['unknown', 'Urutan tanggal tidak konsisten.', null];
     }
     if (start.precise && end.precise && end.time < start.time) {
-        if (mode === 'date24_early') return ['matched', 'Tercatat sebelum waktu acuan (dihitung sesuai di EIS).'];
-        return ['unknown', 'Urutan tanggal tidak konsisten.'];
+        if (mode === 'date24_early') return ['matched', 'Tercatat sebelum waktu acuan (dihitung sesuai di EIS).', null];
+        return ['unknown', 'Urutan tanggal tidak konsisten.', null];
     }
     if (mode === 'months') {
         const limit = Number(row.limit_months);
-        if (!Number.isInteger(limit) || limit < 0) return ['unknown', 'Batas bulan tidak diketahui untuk indikator ini.'];
+        if (!Number.isInteger(limit) || limit < 0) return ['unknown', 'Batas bulan tidak diketahui untuk indikator ini.', null];
         const from = new Date(start.date);
         const deadline = Date.UTC(from.getUTCFullYear(), from.getUTCMonth() + limit, from.getUTCDate());
         const elapsedDays = (end.date - start.date) / day;
-        return [end.date > deadline ? 'review' : 'matched', `${elapsedDays} hari · batas ${limit} bulan kalender.`];
+        if (end.date > deadline) {
+            const over = Math.max(1, Math.round((end.date - deadline) / day));
+            return ['review', `Melewati batas ${limit} bulan (+${over} hari; total ${elapsedDays} hari kalender).`, { elapsedDays, overByDays: over, deltaBadge: `Lewat +${over} hari` }];
+        }
+        return ['matched', `${elapsedDays} hari · batas ${limit} bulan kalender.`, { elapsedDays, overByDays: 0 }];
     }
     if (mode === 'businessdays') {
         const limit = Number(row.limit_days);
-        if (!Number.isInteger(limit) || limit < 0) return ['unknown', 'Batas hari kerja tidak diketahui.'];
+        if (!Number.isInteger(limit) || limit < 0) return ['unknown', 'Batas hari kerja tidak diketahui.', null];
         let count = 0;
         for (let cursor = start.date + day; cursor <= end.date; cursor += day) {
-            const weekday = new Date(cursor).getUTCDay();
-            if (weekday !== 0 && weekday !== 6) count++;
+            const d = new Date(cursor);
+            const weekday = d.getUTCDay();
+            if (weekday === 0 || weekday === 6) continue;
+            if (isHoliday(d.toISOString().slice(0, 10))) continue;
+            count++;
         }
-        return [count > limit ? 'review' : 'matched', `${count} hari kerja · batas ${limit} hari kerja (libur nasional tidak dihitung).`];
+        if (count > limit) {
+            const over = count - limit;
+            return ['review', `Terlambat +${over} hari kerja (${count} hari kerja · batas ${limit} hari kerja, libur nasional dikecualikan).`, { elapsedDays: count, limitDays: limit, overByDays: over, deltaBadge: `Terlambat +${over} hk` }];
+        }
+        return ['matched', `${count} hari kerja · batas ${limit} hari kerja (libur nasional dikecualikan).`, { elapsedDays: count, limitDays: limit, overByDays: 0 }];
     }
     if (mode === 'days') {
         const limit = Number(row.limit_days);
-        if (row.limit_days == null || !Number.isInteger(Number(row.limit_days)) || Number(row.limit_days) < 0) return ['unknown', 'Batas hari tidak diketahui untuk peristiwa ini.'];
+        if (row.limit_days == null || !Number.isInteger(Number(row.limit_days)) || Number(row.limit_days) < 0) return ['unknown', 'Batas hari tidak diketahui untuk peristiwa ini.', null];
         const elapsed = (end.date - start.date) / day;
-        return [elapsed > limit ? 'review' : 'matched', `${elapsed} hari kalender · batas ${limit} hari.`];
+        if (elapsed > limit) {
+            const over = elapsed - limit;
+            return ['review', `Terlambat +${over} hari (${elapsed} hari kalender · batas ${limit} hari).`, { elapsedDays: elapsed, limitDays: limit, overByDays: over, deltaBadge: `Terlambat +${over} hari` }];
+        }
+        return ['matched', `${elapsed} hari kalender · batas ${limit} hari.`, { elapsedDays: elapsed, limitDays: limit, overByDays: 0 }];
     }
     // Batas 1x24 jam diukur pada tanggal: selisih hari kalender <= 1 dianggap tepat waktu.
     // Jam pada SIPP sering tidak tersimpan, sehingga rentang jam tidak dipakai sebagai penentu.
     const elapsedDays = (end.date - start.date) / day;
-    if (elapsedDays <= 1) return ['matched', `Tercatat ${elapsedDays} hari setelah tanggal acuan (batas 1×24 jam).`];
-    return ['review', `${elapsedDays} hari setelah tanggal acuan; melewati batas 1×24 jam.`];
+    if (elapsedDays <= 1) return ['matched', `Tercatat ${elapsedDays} hari setelah tanggal acuan (batas 1×24 jam).`, { elapsedDays, limitDays: 1, overByDays: 0 }];
+    const over = elapsedDays - 1;
+    return ['review', `Terlambat +${over} hari (${elapsedDays} hari setelah tanggal acuan · batas 1×24 jam).`, { elapsedDays, limitDays: 1, overByDays: over, deltaBadge: `Terlambat +${over} hari` }];
 }
 
-function readCompliance(key, period, cutoff) {
+function execComplianceOnce(key, period, cutoff) {
+    const pyBin = process.env.NATUNASAKTI_PYTHON || 'python';
     const args = [reader, '--eis-compliance', key, period];
     if (cutoff) args.push(cutoff);
     return new Promise((resolve, reject) => {
-        execFile('python', args, {
+        execFile(pyBin, args, {
             encoding: 'utf8', windowsHide: true, timeout: 30000, maxBuffer: 4 * 1024 * 1024
         }, (error, stdout) => {
             if (error) return reject(Object.assign(new Error('Pemeriksaan Kepatuhan di SIPP lokal gagal.'), { code: 'SIPP_AUDIT_READ' }));
@@ -211,45 +239,107 @@ function readCompliance(key, period, cutoff) {
     });
 }
 
-async function getLocalCompliance(db, key, period, asOf, expect) {
-    // Baris dibaca langsung dari SIPP lewat SSH, bukan dari cache perkara lokal, sehingga
-    // MAX(sipp_last_sync) tidak boleh dipakai sebagai batas: cache yang tertinggal membuat
-    // periode berjalan tampak kosong. Batas snapshot EIS diterapkan per baris di bawah.
-    const cutoff = asOf ?? null;
-    const data = await readCompliance(key, period, cutoff);
-    const localCase = db.prepare('SELECT id FROM perkara WHERE nomor_perkara = ? AND sipp_synced = 1');
+async function readCompliance(key, period, cutoff) {
+    try {
+        return await execComplianceOnce(key, period, cutoff);
+    } catch (firstErr) {
+        if (firstErr?.code !== 'SIPP_AUDIT_READ') throw firstErr;
+        await new Promise(resolve => setTimeout(resolve, 600));
+        return execComplianceOnce(key, period, cutoff);
+    }
+}
+
+function evaluateComplianceData(db, key, data, expect, { cutoff = null, staffMap = null } = {}) {
+    const resolveCaseMeta = buildLocalCaseLookup(db);
+    const mergedStaff = staffMap || data?.staff || {};
     const counts = { matched: 0, review: 0, unknown: 0 };
+    const snapshotCounts = { matched: 0, review: 0, unknown: 0, afterSnapshot: 0 };
     let nonPdfCount = 0;
+    let fixedAfterSnapshotCount = 0;
     const snapshotDay = expect?.snapshotAt ? String(expect.snapshotAt).slice(0, 10) : null;
-    const rows = data.rows.map(row => {
+    const fixableRule = isRuleFixable(key, data.mode);
+
+    const rows = (data.rows || []).map(row => {
         const merged = expect && typeof expect === 'object' ? { ...row, ...expect } : row;
-        // Snapshot EIS diambil pada waktu tertentu: peristiwa sesudahnya belum masuk angka resmi.
-        const laterThanSnapshot = snapshotDay && typeof row.comparison_at === 'string'
-            && row.comparison_at.slice(0, 10) >= snapshotDay;
-        const [state, baseNote] = laterThanSnapshot
-            ? ['unknown', `Tanggal peristiwa sama atau setelah snapshot EIS diambil (${snapshotDay}); belum pasti masuk angka resmi.`]
-            : assessCompliance(data.mode, merged);
+        const [state, baseNote, meta] = assessCompliance(data.mode, merged);
+        const updatedAfterSnapshot = Boolean(
+            !cutoff && snapshotDay && typeof row.comparison_at === 'string' &&
+            row.comparison_at.slice(0, 10) >= snapshotDay
+        );
         const trimmedPath = typeof row.doc_path === 'string' ? row.doc_path.trim() : '';
         const ext = docExt(trimmedPath);
         const docName = trimmedPath ? path.posix.basename(trimmedPath.replaceAll('\\', '/')) : null;
         const nonPdf = state === 'matched' && ext && ext !== '.pdf' ? ext : null;
         if (nonPdf) nonPdfCount++;
-        const note = nonPdf ? `Unggahan tercatat di SIPP, tetapi format bukan PDF (${nonPdf}).` : baseNote;
+        let note = nonPdf ? `Unggahan tercatat di SIPP, tetapi format bukan PDF (${nonPdf}).` : baseNote;
+        if (updatedAfterSnapshot) {
+            snapshotCounts.afterSnapshot++;
+            if (state === 'matched') {
+                fixedAfterSnapshotCount++;
+                note += ` · Diperbaiki/diinput setelah snapshot EIS (${snapshotDay}); menunggu sinkron MIS & pembaruan EIS.`;
+            }
+        } else {
+            snapshotCounts[state]++;
+        }
         counts[state]++;
+
+        const nomorPerkara = row.nomor_perkara ?? (data.mode === 'version' ? 'Tingkat satuan kerja' : null);
+        const caseMeta = resolveCaseMeta(row.nomor_perkara || null, mergedStaff[row.nomor_perkara] || null);
         return {
-            nomorPerkara: row.nomor_perkara ?? (data.mode === 'version' ? 'Tingkat satuan kerja' : null),
-            eventAt: row.event_at || null, comparisonAt: row.comparison_at || null,
-            eventLabel: row.event_label ?? 'Tanggal acuan', comparisonLabel: row.comparison_label ?? 'Tanggal pembanding',
-            present: row.present ?? null, flagText: row.flag_text ?? null,
-            docExt: ext, docName, nonPdf, docPath: nonPdf ? trimmedPath : null,
-            state, note
+            id: caseMeta.id,
+            nomorPerkara,
+            track: caseMeta.track,
+            hakim: caseMeta.hakim,
+            pp: caseMeta.pp,
+            js: caseMeta.js,
+            hasWaContact: caseMeta.hasWaContact,
+            eventAt: row.event_at || null,
+            comparisonAt: row.comparison_at || null,
+            eventLabel: row.event_label ?? 'Tanggal acuan',
+            comparisonLabel: row.comparison_label ?? 'Tanggal pembanding',
+            present: row.present ?? null,
+            flagText: row.flag_text ?? null,
+            docExt: ext,
+            docName,
+            nonPdf,
+            docPath: nonPdf ? trimmedPath : null,
+            fixable: state === 'review' ? fixableRule : false,
+            updatedAfterSnapshot,
+            overByDays: meta?.overByDays ?? null,
+            deltaBadge: meta?.deltaBadge ?? null,
+            state,
+            note
         };
     });
+
     return {
-        status: 'partial', findings: [],
+        status: 'partial',
+        findings: [],
         reason: cutoff ? `${data.basis} Data dibaca dari SIPP sampai ${cutoff} (batas manual).` : data.basis,
-        context: { kind: 'compliance', basis: data.basis, cutoff, rows, counts, nonPdfCount, checkedAt: new Date().toISOString() }
+        context: {
+            kind: 'compliance',
+            ruleKey: key,
+            mode: data.mode,
+            basis: data.basis,
+            cutoff,
+            snapshotDay,
+            rows,
+            counts,
+            snapshotCounts,
+            fixedAfterSnapshotCount,
+            nonPdfCount,
+            checkedAt: new Date().toISOString()
+        }
     };
 }
 
-module.exports = { complianceKey, localAudit, assessCompliance, docExt, getLocalCompliance };
+async function getLocalCompliance(db, key, period, asOf, expect) {
+    // Baris dibaca langsung dari SIPP lewat SSH, bukan dari cache perkara lokal, sehingga
+    // MAX(sipp_last_sync) tidak boleh dipakai sebagai batas: cache yang tertinggal membuat
+    // periode berjalan tampak kosong.
+    const cutoff = asOf ?? null;
+    const data = await readCompliance(key, period, cutoff);
+    return evaluateComplianceData(db, key, data, expect, { cutoff });
+}
+
+module.exports = { complianceKey, localAudit, assessCompliance, docExt, evaluateComplianceData, getLocalCompliance };

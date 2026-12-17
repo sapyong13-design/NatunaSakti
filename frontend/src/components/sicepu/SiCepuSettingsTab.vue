@@ -1,13 +1,25 @@
 <script setup>
-import { computed, nextTick, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import Icon from '../Icon.vue'
-import { formatTimestamp, roleLabel } from '../../lib/sicepuFormat'
+import { pingWaConnection } from '../../lib/sicepuApi'
+import {
+    BOT_COMMAND_DOCS,
+    buildBotCommandsGuideText,
+    formatLogStatusMeta,
+    formatTimestamp,
+    formatWaPhonePreview,
+    humanizeOperationalError,
+    roleLabel,
+    splitPersonNameAndTitles
+} from '../../lib/sicepuFormat'
+import { useCopyText } from '../../composables/useCopyText'
 import { useToast } from '../../composables/useToast'
 
 const props = defineProps({
     overview: { type: Object, default: null },
     waStatus: { type: Object, required: true },
     waBadge: { type: Object, required: true },
+    rendererStatus: { type: Object, default: null },
     waGroups: { type: Array, default: () => [] },
     selectedGroupJid: { type: String, default: '' },
     contacts: { type: Array, default: () => [] },
@@ -30,7 +42,8 @@ const props = defineProps({
     ruleMeta: { type: Array, default: () => [] },
     auditCategories: { type: Array, default: () => [] },
     auditRuleMeta: { type: Array, default: () => [] },
-    contactFocusRequest: { type: Object, default: null }
+    contactFocusRequest: { type: Object, default: null },
+    settingsTabRequest: { type: Object, default: null }
 })
 
 const emit = defineEmits([
@@ -40,6 +53,7 @@ const emit = defineEmits([
     'clear-pin',
     'connect-wa',
     'logout-wa',
+    'reset-wa-session',
     'load-groups',
     'save-group',
     'test-send',
@@ -49,16 +63,218 @@ const emit = defineEmits([
     'sync-staff',
     'create-contact',
     'save-contact',
+    'save-contacts-batch',
+    'dirty-change',
     'toggle-contact-active',
     'delete-contact',
-    'save-config'
+    'save-config',
+    'retry-log'
 ])
 
 const toast = useToast()
+const { copiedKey, copyText } = useCopyText()
 
+const SUB_TAB_ORDER = ['whatsapp', 'kontak', 'jadwal']
 const subTab = ref('whatsapp')
+const subTabDir = ref('forward')
+const subTabsRef = ref(null)
+const subTabSlider = ref({ left: 0, width: 0, visible: false })
+const subTabSliderGliding = ref(false)
+let subGlideTimer = null
+let subTabsResizeObserver = null
+
+function triggerSubGlide() {
+    if (typeof window === 'undefined') return
+    subTabSliderGliding.value = false
+    window.clearTimeout(subGlideTimer)
+    window.requestAnimationFrame?.(() => {
+        subTabSliderGliding.value = true
+        subGlideTimer = window.setTimeout(() => {
+            subTabSliderGliding.value = false
+        }, 230)
+    })
+}
+
+function setSubTab(nextTab) {
+    if (!SUB_TAB_ORDER.includes(nextTab) || nextTab === subTab.value) return
+    subTabDir.value = SUB_TAB_ORDER.indexOf(nextTab) < SUB_TAB_ORDER.indexOf(subTab.value) ? 'back' : 'forward'
+    subTab.value = nextTab
+}
+
+async function syncSubTabSlider() {
+    await nextTick()
+    const wrap = subTabsRef.value
+    if (!wrap) return
+    const active = wrap.querySelector('.sc-subtab-btn.is-active')
+    if (!active) {
+        subTabSlider.value = { left: 0, width: 0, visible: false }
+        return
+    }
+    const nextLeft = active.offsetLeft
+    const nextWidth = active.offsetWidth
+    const moved = Math.abs(subTabSlider.value.left - nextLeft) > 2
+    subTabSlider.value = {
+        left: nextLeft,
+        width: nextWidth,
+        visible: true
+    }
+    if (moved) triggerSubGlide()
+}
+
+const subTabSliderStyle = computed(() => ({
+    transform: `translateX(${subTabSlider.value.left}px)`,
+    width: `${subTabSlider.value.width}px`,
+    opacity: subTabSlider.value.visible ? 1 : 0
+}))
+
 const pinInput = ref('')
 const pinManage = reactive({ currentPin: '', newPin: '' })
+
+const pingBusy = ref(false)
+const pingResult = ref(null)
+const pendingWaDangerAction = ref(null)
+const qrCountdown = ref(25)
+let qrTimer = null
+
+function refreshQrCountdown() {
+    if (props.waStatus?.status !== 'qr' || !props.waStatus?.qrDataUrl) {
+        qrCountdown.value = 25
+        return
+    }
+    const baseIso = props.waStatus.qrGeneratedAt || props.waStatus.updatedAt
+    const baseMs = baseIso ? Date.parse(baseIso) : Date.now()
+    const elapsedSec = Math.max(0, Math.floor((Date.now() - (Number.isFinite(baseMs) ? baseMs : Date.now())) / 1000))
+    const rem = 25 - (elapsedSec % 25)
+    qrCountdown.value = rem === 0 ? 25 : rem
+}
+
+watch(
+    () => [props.waStatus?.status, props.waStatus?.qrGeneratedAt, props.waStatus?.qrDataUrl],
+    ([status, , qrUrl]) => {
+        if (qrTimer) {
+            clearInterval(qrTimer)
+            qrTimer = null
+        }
+        if (status === 'qr' && qrUrl) {
+            refreshQrCountdown()
+            qrTimer = window.setInterval(refreshQrCountdown, 1000)
+        } else {
+            qrCountdown.value = 25
+        }
+        if (status !== 'connected') {
+            pingResult.value = null
+        }
+        if (status === 'connected' || status === 'idle') {
+            pendingWaDangerAction.value = null
+        }
+    },
+    { immediate: true }
+)
+
+async function handlePingWa() {
+    pingBusy.value = true
+    try {
+        pingResult.value = await pingWaConnection()
+        if (pingResult.value?.ok) {
+            toast.success(`Koneksi WA aktif (${pingResult.value.latencyMs} ms)`)
+        } else {
+            toast.warn(pingResult.value?.reason || 'Koneksi WA belum merespons')
+        }
+    } catch (error) {
+        pingResult.value = { ok: false, reason: error.message }
+        toast.error(error.message)
+    } finally {
+        pingBusy.value = false
+    }
+}
+
+function requestWaDanger(action) {
+    pendingWaDangerAction.value = action
+}
+
+function confirmWaDanger() {
+    const action = pendingWaDangerAction.value
+    pendingWaDangerAction.value = null
+    if (action === 'logout') emit('logout-wa')
+    else if (action === 'reset') emit('reset-wa-session')
+}
+
+const pairSelections = reactive({})
+const pairedPhones = ref(new Set())
+const showAllUnmatched = ref(false)
+
+watch(
+    () => props.groupMatchResult,
+    res => {
+        pairedPhones.value = new Set()
+        showAllUnmatched.value = false
+        for (const key of Object.keys(pairSelections)) delete pairSelections[key]
+        for (const u of res?.unmatchedParticipants || []) {
+            if (u.suggestedContact?.id) {
+                pairSelections[u.phone] = String(u.suggestedContact.id)
+            }
+        }
+    }
+)
+
+function pairGroupMember(u) {
+    const selection = pairSelections[u.phone] || ''
+    if (!selection) return
+    if (selection === '__new__') {
+        emit('create-contact', {
+            role: 'panitera',
+            sipp_name: u.waName || `Anggota ${u.phone}`,
+            sipp_nip: '',
+            phone: u.phone
+        })
+        pairedPhones.value = new Set([...pairedPhones.value, u.phone])
+        return
+    }
+    const existing = (props.contacts || []).find(c => String(c.id) === String(selection))
+    const fallbackContact = existing || { id: selection, sipp_name: u.waName || u.phone }
+    emit('save-contact', { contact: fallbackContact, phone: u.phone })
+    pairedPhones.value = new Set([...pairedPhones.value, u.phone])
+}
+
+const confirmDeleteId = ref(null)
+const logStatusFilter = ref('all')
+const logSearch = ref('')
+
+const filteredLogs = computed(() => {
+    const needle = logSearch.value.trim().toLowerCase()
+    return (props.logs || []).filter(log => {
+        if (logStatusFilter.value !== 'all' && log.status !== logStatusFilter.value) return false
+        if (!needle) return true
+        return (
+            String(log.slot_label || log.slot_id || '').toLowerCase().includes(needle) ||
+            String(log.target_date || '').toLowerCase().includes(needle) ||
+            String(log.message_text || '').toLowerCase().includes(needle) ||
+            String(log.error || '').toLowerCase().includes(needle)
+        )
+    })
+})
+
+const adminPhonePreview = computed(() => formatWaPhonePreview(localConfig.value?.admin_it_phone || ''))
+const newContactPhonePreview = computed(() => formatWaPhonePreview(newContact.phone))
+const isConfigDirty = computed(() =>
+    Boolean(localConfig.value && props.configDraft && JSON.stringify(localConfig.value) !== JSON.stringify(props.configDraft))
+)
+
+function discardConfigChanges() {
+    if (!props.configDraft) return
+    localConfig.value = JSON.parse(JSON.stringify(props.configDraft))
+    toast.info('Perubahan pengaturan dibatalkan')
+}
+
+function copyCommandChip(item) {
+    void copyText(item.cmd, `cmd-${item.cmd}`)
+    toast.info(`Perintah "${item.cmd}" disalin — ${item.desc}`)
+}
+
+function copyBotGuide() {
+    void copyText(buildBotCommandsGuideText(), 'bot-guide')
+    toast.success('Panduan lengkap Bot !cepu disalin ke clipboard')
+}
 
 const localGroupJid = ref(props.selectedGroupJid || '')
 watch(
@@ -98,7 +314,7 @@ watch(
     () => props.contactFocusRequest,
     async req => {
         if (!req || req.query == null) return
-        subTab.value = 'kontak'
+        setSubTab('kontak')
         contactRoleFilter.value = 'all'
         onlyMissingPhone.value = false
         contactSearch.value = req.query
@@ -107,6 +323,35 @@ watch(
     },
     { immediate: true }
 )
+
+watch(
+    () => props.settingsTabRequest,
+    req => {
+        if (req?.subTab && SUB_TAB_ORDER.includes(req.subTab)) {
+            setSubTab(req.subTab)
+        }
+    },
+    { immediate: true }
+)
+
+watch([subTab, () => props.contacts?.length], () => {
+    void syncSubTabSlider()
+})
+
+onMounted(() => {
+    void syncSubTabSlider()
+    if (typeof ResizeObserver !== 'undefined' && subTabsRef.value) {
+        subTabsResizeObserver = new ResizeObserver(() => { void syncSubTabSlider() })
+        subTabsResizeObserver.observe(subTabsRef.value)
+    }
+})
+
+onBeforeUnmount(() => {
+    subTabsResizeObserver?.disconnect()
+    if (typeof window !== 'undefined') window.clearTimeout(subGlideTimer)
+    if (qrTimer) clearInterval(qrTimer)
+    emit('dirty-change', false)
+})
 const newContact = reactive({ role: 'panitera', sipp_name: '', sipp_nip: '', phone: '' })
 const newSlot = reactive({ time: '15:30', label: 'Pengingat Sore', scope: 'today', enabled: true })
 const expandedLogId = ref(null)
@@ -115,6 +360,58 @@ const missingPhoneCount = computed(() => (props.contacts || []).filter(c => !Str
 
 function isContactDirty(contact) {
     return String(props.contactDrafts?.[contact.id] ?? '').trim() !== String(contact.phone || '').trim()
+}
+
+const dirtyContacts = computed(() => (props.contacts || []).filter(c => isContactDirty(c)))
+
+const isAnySettingsDirty = computed(() =>
+    Boolean(
+        isConfigDirty.value ||
+        dirtyContacts.value.length > 0 ||
+        localGroupJid.value !== (props.selectedGroupJid || '')
+    )
+)
+
+watch(
+    isAnySettingsDirty,
+    dirty => {
+        emit('dirty-change', Boolean(dirty))
+    },
+    { immediate: true }
+)
+
+function normalizePastedPhone(raw) {
+    const stripped = String(raw || '')
+        .replace(/[\u200B-\u200D\uFEFF\u202A-\u202E]/g, '')
+        .replace(/[^\d+]/g, '')
+    if (!stripped) return ''
+    if (stripped.startsWith('+62')) return `0${stripped.slice(3)}`
+    if (stripped.startsWith('62') && stripped.length >= 10) return `0${stripped.slice(2)}`
+    return stripped
+}
+
+function onPasteContactPhone(contactId, event) {
+    const pasted = event?.clipboardData?.getData('text') ?? ''
+    const cleaned = normalizePastedPhone(pasted)
+    if (cleaned) {
+        props.contactDrafts[contactId] = cleaned
+    }
+}
+
+function discardContactChanges() {
+    for (const c of props.contacts || []) {
+        props.contactDrafts[c.id] = c.phone || ''
+    }
+    toast.info('Perubahan nomor kontak dibatalkan')
+}
+
+function submitBatchContacts() {
+    if (!dirtyContacts.value.length) return
+    const updates = dirtyContacts.value.map(c => ({
+        id: c.id,
+        phone: props.contactDrafts?.[c.id] ?? ''
+    }))
+    emit('save-contacts-batch', updates)
 }
 
 const filteredContacts = computed(() => {
@@ -258,55 +555,107 @@ function toggleCategoryAuditRules(categoryId, value) {
             </template>
         </div>
 
-        <!-- 3 Consolidated Admin Sub-Tabs -->
-        <div class="sc-subtabs" role="tablist" aria-label="Submenu Pengaturan WA">
+        <!-- 3 Consolidated Admin Sub-Tabs with sliding indicator -->
+        <div ref="subTabsRef" class="sc-subtabs" role="tablist" aria-label="Submenu Pengaturan WA">
+            <span class="sc-subtab-slider" :class="{ 'is-gliding': subTabSliderGliding }" :style="subTabSliderStyle" aria-hidden="true" />
             <button
                 type="button"
                 role="tab"
-                class="sc-pill"
+                class="sc-pill sc-subtab-btn"
                 :class="{ 'is-active': subTab === 'whatsapp' }"
                 :aria-selected="subTab === 'whatsapp'"
-                @click="subTab = 'whatsapp'"
+                @click="setSubTab('whatsapp')"
             >
+                <span class="sc-subtab-dot" :class="waStatus.connected && overview?.config?.group_jid ? 'is-ok' : 'is-pending'" aria-hidden="true" />
                 WhatsApp &amp; Grup
             </button>
             <button
                 type="button"
                 role="tab"
-                class="sc-pill"
+                class="sc-pill sc-subtab-btn"
                 :class="{ 'is-active': subTab === 'kontak' }"
                 :aria-selected="subTab === 'kontak'"
-                @click="subTab = 'kontak'"
+                @click="setSubTab('kontak')"
             >
+                <span class="sc-subtab-dot" :class="(overview?.contactsReadyCount ?? 0) > 0 ? 'is-ok' : 'is-pending'" aria-hidden="true" />
                 Kontak Pegawai ({{ overview?.contactsReadyCount ?? 0 }}/{{ overview?.contactsCount ?? 0 }})
             </button>
             <button
                 type="button"
                 role="tab"
-                class="sc-pill"
+                class="sc-pill sc-subtab-btn"
                 :class="{ 'is-active': subTab === 'jadwal' }"
                 :aria-selected="subTab === 'jadwal'"
-                @click="subTab = 'jadwal'"
+                @click="setSubTab('jadwal')"
             >
                 Jadwal &amp; Riwayat
+                <span v-if="isConfigDirty" class="sc-dirty-dot" title="Ada perubahan belum disimpan" />
             </button>
         </div>
 
         <!-- SUBTAB 1: WHATSAPP & GRUP -->
-        <Transition name="sc-p3-wipe" mode="out-in">
-        <div v-if="subTab === 'whatsapp'" key="whatsapp" class="sc-two-col">
+        <Transition :name="subTabDir === 'back' ? 'sc-p3-wipe-back' : 'sc-p3-wipe'" mode="out-in">
+        <div v-if="subTab === 'whatsapp'" key="whatsapp" class="sc-panel">
+            <div class="sc-two-col">
             <section class="sc-card">
                 <h2 class="sc-card-title">Koneksi WhatsApp (Self-Hosted)</h2>
                 <div class="sc-wa-box">
                     <div class="sc-wa-meta">
-                        <div>Status: <strong>{{ waBadge.label }}</strong></div>
+                        <div class="sc-wa-meta-row">
+                            <span>Status: <strong>{{ waBadge.label }}</strong></span>
+                            <span v-if="waStatus.connected" class="sc-wa-handshake-pill">✓ Tertaut</span>
+                            <span
+                                v-if="rendererStatus"
+                                class="sc-renderer-pill"
+                                :class="rendererStatus.ready ? 'is-ready' : 'is-fallback'"
+                                :title="rendererStatus.error || 'Engine SVG + @resvg/resvg-wasm'"
+                            >
+                                {{ rendererStatus.ready ? `Renderer PNG: WASM Siap (${rendererStatus.fontsLoaded || 0} font)` : 'Renderer: Fallback Teks' }}
+                            </span>
+                        </div>
                         <div v-if="waStatus.me?.phone">Nomor aktif: <strong>+{{ waStatus.me.phone }}</strong> ({{ waStatus.me.name || 'Bot Si Cepu' }})</div>
-                        <div v-if="waStatus.lastError" class="sc-error-text">{{ waStatus.lastError }}</div>
+                        <div v-if="waStatus.connected && waStatus.connectedAt" class="sc-meta-line">
+                            Terhubung sejak {{ formatTimestamp(waStatus.connectedAt) }}
+                        </div>
+                        <div v-if="pingResult" class="sc-meta-line" :class="pingResult.ok ? 'is-phone-valid' : 'is-phone-invalid'">
+                            {{ pingResult.ok ? `Ping aktif · ${pingResult.latencyMs} ms` : `Ping gagal: ${pingResult.reason}` }}
+                        </div>
+                        <div v-if="waStatus.lastError" class="sc-error-text">{{ humanizeOperationalError(waStatus.lastError) }}</div>
+                    </div>
+
+                    <div
+                        v-if="waStatus.sessionConflict || waStatus.disconnectCode === 440 || waStatus.disconnectCode === 401"
+                        class="sc-wa-conflict-banner"
+                    >
+                        <strong>Sesi WhatsApp Tertimpa / Logout ({{ waStatus.disconnectCode || 'Konflik' }})</strong>
+                        <p class="sc-meta-line">
+                            Sesi lama dihentikan oleh perangkat lain atau server WhatsApp. Reset sesi untuk menghapus kredensial lama dan memunculkan QR baru.
+                        </p>
+                        <button
+                            type="button"
+                            class="sc-btn sc-btn-sm sc-btn-danger"
+                            :disabled="waBusy || adminWriteLocked"
+                            @click="emit('reset-wa-session')"
+                        >
+                            {{ waBusy ? 'Mereset Sesi…' : 'Reset Sesi & Scan QR Ulang' }}
+                        </button>
                     </div>
 
                     <div v-if="waStatus.status === 'qr' && waStatus.qrDataUrl" class="sc-qr-wrap">
-                        <img :src="waStatus.qrDataUrl" alt="QR Code WhatsApp Si Cepu" class="sc-qr-img" />
-                        <p class="sc-meta-line">Buka WhatsApp → Perangkat Tertaut → Tautkan Perangkat.</p>
+                        <div class="sc-qr-viewfinder">
+                            <img :src="waStatus.qrDataUrl" alt="QR Code WhatsApp Si Cepu" class="sc-qr-img" />
+                            <span class="sc-qr-corner is-tl" aria-hidden="true" />
+                            <span class="sc-qr-corner is-tr" aria-hidden="true" />
+                            <span class="sc-qr-corner is-bl" aria-hidden="true" />
+                            <span class="sc-qr-corner is-br" aria-hidden="true" />
+                            <span class="sc-qr-laser" aria-hidden="true" />
+                        </div>
+                        <div class="sc-qr-timer-row">
+                            <span class="sc-meta-line">Rotasi QR ~<strong>{{ qrCountdown }}d</strong> · Perangkat Tertaut</span>
+                            <div class="sc-qr-timer-track">
+                                <div class="sc-qr-timer-fill" :style="{ width: `${Math.round((qrCountdown / 25) * 100)}%` }" />
+                            </div>
+                        </div>
                     </div>
 
                     <div class="sc-btn-row">
@@ -320,76 +669,117 @@ function toggleCategoryAuditRules(categoryId, value) {
                             {{ waBusy ? 'Menyiapkan QR…' : 'Hubungkan / Tampilkan QR' }}
                         </button>
                         <button
+                            v-if="waStatus.connected"
+                            type="button"
+                            class="sc-btn sc-btn-ghost"
+                            :disabled="pingBusy || adminWriteLocked"
+                            @click="handlePingWa"
+                        >
+                            <Icon name="activity" :size="14" :class="{ 'is-spinning': pingBusy }" />
+                            <span>{{ pingBusy ? 'Memeriksa…' : 'Cek Koneksi (Ping)' }}</span>
+                        </button>
+                        <button
+                            v-if="(waStatus.hasSession && !waStatus.connected) && !waStatus.sessionConflict"
+                            type="button"
+                            class="sc-btn sc-btn-ghost"
+                            :disabled="waBusy || adminWriteLocked"
+                            @click="requestWaDanger('reset')"
+                        >
+                            Reset Sesi &amp; Scan QR Ulang
+                        </button>
+                        <button
                             v-if="waStatus.connected || waStatus.hasSession"
                             type="button"
                             class="sc-btn sc-btn-danger"
                             :disabled="waBusy || adminWriteLocked"
-                            @click="emit('logout-wa')"
+                            @click="requestWaDanger('logout')"
                         >
                             Putuskan &amp; Ganti Nomor
                         </button>
                     </div>
+
+                    <Transition name="sc-p3-drawer">
+                        <div v-if="pendingWaDangerAction" class="sc-confirm-inline">
+                            <span>
+                                {{
+                                    pendingWaDangerAction === 'logout'
+                                        ? 'Putuskan koneksi WhatsApp dan hapus perangkat tertaut saat ini?'
+                                        : 'Reset kredensial sesi lama dan buat kode QR baru?'
+                                }}
+                            </span>
+                            <div class="sc-btn-row">
+                                <button type="button" class="sc-btn sc-btn-sm sc-btn-danger" :disabled="waBusy" @click="confirmWaDanger">
+                                    {{ waBusy ? 'Memproses…' : 'Ya, Lanjutkan' }}
+                                </button>
+                                <button type="button" class="sc-btn sc-btn-sm sc-btn-ghost" @click="pendingWaDangerAction = null">
+                                    Batal
+                                </button>
+                            </div>
+                        </div>
+                    </Transition>
                 </div>
             </section>
 
             <section class="sc-card">
                 <h2 class="sc-card-title">Grup Tujuan (SATGAS SIPP)</h2>
                 <div class="sc-form-stack">
-                    <div class="sc-btn-row">
-                        <button
-                            type="button"
-                            class="sc-btn sc-btn-ghost"
-                            :disabled="!waStatus.connected || groupsBusy || adminWriteLocked"
-                            @click="emit('load-groups')"
-                        >
-                            {{ groupsBusy ? 'Memuat Grup…' : 'Muat Daftar Grup WA' }}
-                        </button>
-                    </div>
-
                     <label class="sc-field">
                         <span>Pilih Grup WhatsApp</span>
-                        <select
-                            v-model="localGroupJid"
-                            class="sc-input"
-                            :disabled="adminWriteLocked || (!waStatus.connected && waGroups.length === 0)"
-                        >
-                            <option value="">-- Pilih Grup SATGAS SIPP --</option>
-                            <option
-                                v-if="localGroupJid && !waGroups.some(g => g.jid === localGroupJid)"
-                                :value="localGroupJid"
+                        <div class="sc-inline-form">
+                            <select
+                                v-model="localGroupJid"
+                                class="sc-input sc-grow-select"
+                                :disabled="adminWriteLocked || (!waStatus.connected && waGroups.length === 0)"
                             >
-                                {{ overview?.config?.group_name || localGroupJid }} (tersimpan)
-                            </option>
-                            <option v-for="g in waGroups" :key="g.jid" :value="g.jid">
-                                {{ g.name }} ({{ g.participantCount }} anggota)
-                            </option>
-                        </select>
+                                <option value="">-- Pilih Grup SATGAS SIPP --</option>
+                                <option
+                                    v-if="localGroupJid && !waGroups.some(g => g.jid === localGroupJid)"
+                                    :value="localGroupJid"
+                                >
+                                    {{ overview?.config?.group_name || localGroupJid }} (tersimpan)
+                                </option>
+                                <option v-for="g in waGroups" :key="g.jid" :value="g.jid">
+                                    {{ g.name }} ({{ g.participantCount }} anggota)
+                                </option>
+                            </select>
+                            <button
+                                type="button"
+                                class="sc-btn sc-btn-ghost sc-btn-icon"
+                                :disabled="!waStatus.connected || groupsBusy || adminWriteLocked"
+                                aria-label="Muat daftar grup WA"
+                                title="Muat ulang daftar grup WA"
+                                @click="emit('load-groups')"
+                            >
+                                <Icon name="refresh" :size="15" :class="{ 'is-spinning': groupsBusy }" />
+                            </button>
+                            <button
+                                type="button"
+                                class="sc-btn"
+                                :class="localGroupJid && localGroupJid !== (overview?.config?.group_jid || '') ? 'sc-btn-primary' : 'sc-btn-ghost'"
+                                :disabled="savingConfig || !localGroupJid || localGroupJid === (overview?.config?.group_jid || '') || adminWriteLocked"
+                                @click="emit('save-group', localGroupJid)"
+                            >
+                                {{ localGroupJid && localGroupJid === (overview?.config?.group_jid || '') ? 'Tersimpan' : 'Simpan Grup' }}
+                            </button>
+                        </div>
                     </label>
 
                     <div class="sc-btn-row">
                         <button
                             type="button"
-                            class="sc-btn sc-btn-primary"
-                            :disabled="savingConfig || !localGroupJid || adminWriteLocked"
-                            @click="emit('save-group', localGroupJid)"
-                        >
-                            Simpan Grup Tujuan
-                        </button>
-                        <button
-                            type="button"
-                            class="sc-btn sc-btn-ghost"
-                            :disabled="!waStatus.connected || !overview?.config?.group_jid || sendBusy || adminWriteLocked"
-                            @click="emit('test-send')"
-                        >
-                            {{ sendBusy ? 'Mengirim…' : 'Kirim Pesan Tes' }}
-                        </button>
-                        <button
-                            type="button"
-                            class="sc-btn sc-btn-ghost"
+                            class="sc-btn sc-btn-sm sc-btn-ghost"
                             :disabled="!waStatus.connected || !(localGroupJid || overview?.config?.group_jid) || groupMatchBusy || adminWriteLocked"
                             @click="emit('match-group-members', localGroupJid || overview?.config?.group_jid)"
                         >
                             {{ groupMatchBusy ? 'Mencocokkan…' : 'Cocokkan Anggota Grup' }}
+                        </button>
+                        <button
+                            type="button"
+                            class="sc-btn sc-btn-sm sc-btn-ghost"
+                            :disabled="!waStatus.connected || !overview?.config?.group_jid || sendBusy || adminWriteLocked"
+                            @click="emit('test-send')"
+                        >
+                            {{ sendBusy ? 'Mengirim…' : 'Kirim Pesan Tes' }}
                         </button>
                     </div>
 
@@ -397,15 +787,58 @@ function toggleCategoryAuditRules(categoryId, value) {
                         <div class="sc-meta-line">
                             <strong>Hasil Pencocokan Grup:</strong> {{ groupMatchResult.matchedCount }}/{{ groupMatchResult.totalParticipants }} anggota grup sudah cocok dengan Kontak Pegawai.
                         </div>
-                        <div v-if="groupMatchResult.unmatchedParticipants?.length" class="sc-meta-line sc-mt-xs">
-                            Nomor di grup yang belum terdaftar:
-                            <span v-for="(u, i) in groupMatchResult.unmatchedParticipants.slice(0, 8)" :key="u.phone">
-                                <span class="sc-mono">{{ u.phone }}</span><template v-if="u.waName"> ({{ u.waName }})</template><template v-if="i < Math.min(8, groupMatchResult.unmatchedParticipants.length) - 1">, </template>
-                            </span>
-                            <template v-if="groupMatchResult.unmatchedParticipants.length > 8"> (+{{ groupMatchResult.unmatchedParticipants.length - 8 }} lainnya)</template>
+                        <div v-if="groupMatchResult.unmatchedParticipants?.length" class="sc-pair-list sc-mt-xs">
+                            <div class="sc-meta-line">
+                                Pasangkan anggota grup yang belum terdaftar langsung ke Kontak Pegawai ({{ groupMatchResult.unmatchedParticipants.length }}):
+                            </div>
+                            <div
+                                v-for="u in (showAllUnmatched ? groupMatchResult.unmatchedParticipants : groupMatchResult.unmatchedParticipants.slice(0, 8))"
+                                :key="u.phone"
+                                class="sc-pair-row"
+                            >
+                                <div class="sc-pair-info">
+                                    <strong class="sc-mono">+{{ u.phone }}</strong>
+                                    <span class="sc-meta-line">{{ u.waName || 'Tanpa nama profil' }}</span>
+                                </div>
+                                <div v-if="pairedPhones.has(u.phone)" class="sc-badge is-success">Tersimpan ✓</div>
+                                <div v-else class="sc-pair-actions">
+                                    <select
+                                        v-model="pairSelections[u.phone]"
+                                        class="sc-input sc-pair-select"
+                                        :aria-label="`Pasangkan ${u.phone} ke pegawai`"
+                                        :disabled="adminWriteLocked"
+                                    >
+                                        <option value="">-- Pilih pegawai --</option>
+                                        <option
+                                            v-for="cw in groupMatchResult.contactsWithoutPhone || []"
+                                            :key="cw.id"
+                                            :value="String(cw.id)"
+                                        >
+                                            {{ cw.sipp_name }} ({{ roleLabel(cw.role) }})<template v-if="u.suggestedContact?.id === cw.id"> ★ Cocok nama</template>
+                                        </option>
+                                        <option value="__new__">+ Buat kontak baru ({{ u.waName || u.phone }})</option>
+                                    </select>
+                                    <button
+                                        type="button"
+                                        class="sc-btn sc-btn-sm sc-btn-primary"
+                                        :disabled="adminWriteLocked || !pairSelections[u.phone]"
+                                        @click="pairGroupMember(u)"
+                                    >
+                                        Pasangkan
+                                    </button>
+                                </div>
+                            </div>
+                            <button
+                                v-if="groupMatchResult.unmatchedParticipants.length > 8"
+                                type="button"
+                                class="sc-btn sc-btn-sm sc-btn-ghost"
+                                @click="showAllUnmatched = !showAllUnmatched"
+                            >
+                                {{ showAllUnmatched ? 'Ringkas daftar (8 pertama)' : `Tampilkan semua (${groupMatchResult.unmatchedParticipants.length})` }}
+                            </button>
                         </div>
                         <div v-if="groupMatchResult.contactsWithoutPhone?.length" class="sc-meta-line sc-mt-xs">
-                            Pegawai SIPP tanpa nomor WA: {{ groupMatchResult.contactsWithoutPhone.length }} orang (isi di subtab Kontak Pegawai).
+                            Pegawai SIPP tanpa nomor WA: {{ groupMatchResult.contactsWithoutPhone.length }} orang.
                         </div>
                     </div>
 
@@ -423,8 +856,9 @@ function toggleCategoryAuditRules(categoryId, value) {
                                 :disabled="adminWriteLocked"
                             />
                             <button
+                                v-if="(localConfig.admin_it_phone || '') !== (overview?.config?.admin_it_phone || '')"
                                 type="button"
-                                class="sc-btn sc-btn-ghost"
+                                class="sc-btn sc-btn-sm sc-btn-primary"
                                 :disabled="savingConfig || adminWriteLocked"
                                 @click="emit('save-config', { admin_it_phone: localConfig.admin_it_phone })"
                             >
@@ -432,16 +866,24 @@ function toggleCategoryAuditRules(categoryId, value) {
                             </button>
                             <button
                                 type="button"
-                                class="sc-btn sc-btn-ghost"
+                                class="sc-btn sc-btn-sm sc-btn-ghost"
                                 :disabled="!waStatus.connected || !localConfig.admin_it_phone || sendAdminBusy || adminWriteLocked"
                                 @click="emit('send-admin-test', localConfig.admin_it_phone)"
                             >
-                                {{ sendAdminBusy ? 'Mengirim Tes…' : 'Kirim Tes Screenshot ke Admin' }}
+                                {{ sendAdminBusy ? 'Mengirim Tes…' : 'Tes DM Admin' }}
                             </button>
+                        </div>
+                        <div
+                            v-if="!adminPhonePreview.empty"
+                            class="sc-phone-preview"
+                            :class="adminPhonePreview.valid ? 'is-phone-valid' : 'is-phone-invalid'"
+                        >
+                            {{ adminPhonePreview.valid ? `${adminPhonePreview.formatted} ✓` : 'Format nomor WA harus diawali 08 / 628 (10–15 digit)' }}
                         </div>
                     </div>
                 </div>
             </section>
+            </div>
         </div>
 
         <!-- SUBTAB 2: KONTAK PEGAWAI -->
@@ -454,7 +896,7 @@ function toggleCategoryAuditRules(categoryId, value) {
                         :disabled="syncStaffBusy || adminWriteLocked"
                         @click="emit('sync-staff')"
                     >
-                        <Icon name="sync" :size="15" />
+                        <Icon name="sync" :size="15" :class="{ 'is-spinning': syncStaffBusy }" />
                         <span>{{ syncStaffBusy ? 'Mengambil dari SIPP…' : 'Ambil Pegawai dari SIPP' }}</span>
                     </button>
                     <button
@@ -518,11 +960,18 @@ function toggleCategoryAuditRules(categoryId, value) {
                             Tambah
                         </button>
                     </div>
+                    <div
+                        v-if="!newContactPhonePreview.empty"
+                        class="sc-phone-preview sc-mt-xs"
+                        :class="newContactPhonePreview.valid ? 'is-phone-valid' : 'is-phone-invalid'"
+                    >
+                        {{ newContactPhonePreview.valid ? `${newContactPhonePreview.formatted} ✓` : 'Format nomor WA harus diawali 08 / 628' }}
+                    </div>
                 </div>
             </Transition>
 
             <div class="sc-table-wrap">
-                <table class="sc-table">
+                <table class="sc-table sc-kv-table">
                     <thead>
                         <tr>
                             <th>Peran</th>
@@ -535,20 +984,34 @@ function toggleCategoryAuditRules(categoryId, value) {
                     </thead>
                     <tbody>
                         <tr v-for="c in filteredContacts" :key="c.id">
-                            <td><span class="sc-role-pill">{{ roleLabel(c.role) }}</span></td>
-                            <td><strong>{{ c.sipp_name }}</strong></td>
-                            <td class="sc-mono">{{ c.sipp_nip || '—' }}</td>
-                            <td>
+                            <td data-label="Peran"><span class="sc-role-pill">{{ roleLabel(c.role) }}</span></td>
+                            <td data-label="Nama di SIPP">
+                                <strong class="sc-staff-main">{{ splitPersonNameAndTitles(c.sipp_name).main }}</strong><span v-if="splitPersonNameAndTitles(c.sipp_name).titles" class="sc-staff-titles">, {{ splitPersonNameAndTitles(c.sipp_name).titles }}</span>
+                            </td>
+                            <td data-label="NIP" class="sc-mono">{{ c.sipp_nip || '—' }}</td>
+                            <td data-label="Nomor WhatsApp">
                                 <input
                                     :value="contactDrafts[c.id] ?? ''"
                                     type="text"
                                     class="sc-input sc-phone-input"
                                     placeholder="0812xxxxxxxx"
                                     @input="contactDrafts[c.id] = $event.target.value"
+                                    @paste.prevent="onPasteContactPhone(c.id, $event)"
                                     @keyup.enter="emit('save-contact', { contact: c, phone: contactDrafts[c.id] ?? '' })"
                                 />
+                                <div
+                                    v-if="isContactDirty(c) && !formatWaPhonePreview(contactDrafts[c.id]).empty"
+                                    class="sc-phone-preview"
+                                    :class="formatWaPhonePreview(contactDrafts[c.id]).valid ? 'is-phone-valid' : 'is-phone-invalid'"
+                                >
+                                    {{
+                                        formatWaPhonePreview(contactDrafts[c.id]).valid
+                                            ? `${formatWaPhonePreview(contactDrafts[c.id]).formatted} ✓`
+                                            : 'Format belum valid (08/628)'
+                                    }}
+                                </div>
                             </td>
-                            <td>
+                            <td data-label="Aktif Tag">
                                 <label class="sc-toggle is-sm" :aria-label="`Aktif tag ${c.sipp_name}`">
                                     <input
                                         type="checkbox"
@@ -560,7 +1023,7 @@ function toggleCategoryAuditRules(categoryId, value) {
                                     <span class="sc-toggle-track" aria-hidden="true"><span class="sc-toggle-knob" /></span>
                                 </label>
                             </td>
-                            <td>
+                            <td data-label="Aksi">
                                 <div class="sc-btn-row">
                                     <button
                                         type="button"
@@ -572,11 +1035,29 @@ function toggleCategoryAuditRules(categoryId, value) {
                                         <span v-if="isContactDirty(c)" class="sc-dirty-dot" aria-hidden="true" />
                                         <span>{{ savingContactId === c.id ? 'Menyimpan…' : 'Simpan' }}</span>
                                     </button>
+                                    <template v-if="confirmDeleteId === c.id">
+                                        <button
+                                            type="button"
+                                            class="sc-btn sc-btn-sm sc-btn-danger"
+                                            :disabled="adminWriteLocked"
+                                            @click="emit('delete-contact', c); confirmDeleteId = null"
+                                        >
+                                            Ya, Hapus
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class="sc-btn sc-btn-sm sc-btn-ghost"
+                                            @click="confirmDeleteId = null"
+                                        >
+                                            Batal
+                                        </button>
+                                    </template>
                                     <button
+                                        v-else
                                         type="button"
                                         class="sc-btn sc-btn-sm sc-btn-ghost"
                                         :disabled="adminWriteLocked"
-                                        @click="emit('delete-contact', c)"
+                                        @click="confirmDeleteId = c.id"
                                     >
                                         Hapus
                                     </button>
@@ -586,6 +1067,28 @@ function toggleCategoryAuditRules(categoryId, value) {
                     </tbody>
                 </table>
             </div>
+
+            <Transition name="sc-p3-drawer">
+                <div v-if="dirtyContacts.length > 1" class="sc-sticky-save-bar" role="region" aria-label="Perubahan nomor kontak belum disimpan">
+                    <div class="sc-pin-label">
+                        <span class="sc-dirty-dot" aria-hidden="true" />
+                        <strong>{{ dirtyContacts.length }} nomor kontak diubah</strong>
+                    </div>
+                    <div class="sc-btn-row">
+                        <button type="button" class="sc-btn sc-btn-sm sc-btn-ghost" @click="discardContactChanges">
+                            Batalkan
+                        </button>
+                        <button
+                            type="button"
+                            class="sc-btn sc-btn-sm sc-btn-primary"
+                            :disabled="savingContactId === 'batch' || adminWriteLocked"
+                            @click="submitBatchContacts"
+                        >
+                            {{ savingContactId === 'batch' ? 'Menyimpan…' : `Simpan Semua (${dirtyContacts.length})` }}
+                        </button>
+                    </div>
+                </div>
+            </Transition>
         </div>
 
         <!-- SUBTAB 3: JADWAL & RIWAYAT -->
@@ -653,20 +1156,30 @@ function toggleCategoryAuditRules(categoryId, value) {
                             </label>
                             <label class="sc-toggle-row">
                                 <div class="sc-toggle-text">
-                                    <span>Aktifkan perintah bot WhatsApp</span>
-                                    <div class="sc-cmd-chips">
-                                        <code class="sc-cmd-chip">!cepu</code>
-                                        <code class="sc-cmd-chip">!cepu jadwal</code>
-                                        <code class="sc-cmd-chip">!cepu saya</code>
-                                        <code class="sc-cmd-chip">!cepu bht</code>
-                                        <code class="sc-cmd-chip">!cepu tahanan</code>
-                                        <code class="sc-cmd-chip">!cepu upaya</code>
-                                        <code class="sc-cmd-chip">!cepu sore</code>
-                                        <code class="sc-cmd-chip">!cepu rekap</code>
-                                        <code class="sc-cmd-chip">!cepu 62</code>
-                                        <code class="sc-cmd-chip">!cepu ok 62</code>
-                                        <code class="sc-cmd-chip">!cepu tunda 62 alasan</code>
+                                    <div class="sc-cmd-head">
+                                        <span>Aktifkan perintah bot WhatsApp (klik perintah untuk menyalin)</span>
+                                        <button
+                                            type="button"
+                                            class="sc-btn sc-btn-sm sc-btn-ghost"
+                                            @click.stop.prevent="copyBotGuide"
+                                        >
+                                            {{ copiedKey === 'bot-guide' ? 'Panduan Disalin ✓' : 'Salin Panduan Grup WA' }}
+                                        </button>
                                     </div>
+                                    <div class="sc-cmd-chips">
+                                        <button
+                                            v-for="item in BOT_COMMAND_DOCS"
+                                            :key="item.cmd"
+                                            type="button"
+                                            class="sc-cmd-chip is-interactive"
+                                            :class="{ 'is-copied': copiedKey === `cmd-${item.cmd}` }"
+                                            :title="`${item.desc} — klik untuk salin`"
+                                            @click.stop.prevent="copyCommandChip(item)"
+                                        >
+                                            {{ item.cmd }}
+                                        </button>
+                                    </div>
+                                    <div class="sc-meta-line">Tip: ketik <code>!cepu tunda &lt;nomor&gt; &lt;alasan&gt;</code> di grup untuk menunda pengingat 1 hari.</div>
                                 </div>
                                 <span class="sc-toggle">
                                     <input v-model="localConfig.bot_commands_enabled" type="checkbox" class="sc-toggle-input" />
@@ -806,6 +1319,7 @@ function toggleCategoryAuditRules(categoryId, value) {
                                 <select v-model="slot.scope" class="sc-input sc-slot-scope-select" aria-label="Cakupan alarm">
                                     <option value="morning_schedule">Jadwal Sidang Pagi (07:45)</option>
                                     <option value="bht_morning">BHT &amp; Inzage Pagi (08:00)</option>
+                                    <option value="inzage">Inzage Upaya Hukum (Banding / Kasasi / PK)</option>
                                     <option value="sidang_and_bht">Sidang, BHT &amp; Inzage Sore (15:00 / 16:00)</option>
                                     <option value="weekly_recap">Rekap Kepatuhan Mingguan (Jumat)</option>
                                     <option value="today">Sidang Hari Ini (H+0)</option>
@@ -827,6 +1341,7 @@ function toggleCategoryAuditRules(categoryId, value) {
                             <select v-model="newSlot.scope" class="sc-input sc-slot-scope-select" aria-label="Cakupan slot baru">
                                 <option value="morning_schedule">Jadwal Sidang Pagi (07:45)</option>
                                 <option value="bht_morning">BHT &amp; Inzage Pagi (08:00)</option>
+                                <option value="inzage">Inzage Upaya Hukum (Banding / Kasasi / PK)</option>
                                 <option value="sidang_and_bht">Sidang, BHT &amp; Inzage Sore (15:00 / 16:00)</option>
                                 <option value="weekly_recap">Rekap Kepatuhan Mingguan (Jumat)</option>
                                 <option value="today">Hari Ini (H+0)</option>
@@ -836,17 +1351,6 @@ function toggleCategoryAuditRules(categoryId, value) {
                             </select>
                             <button type="button" class="sc-btn sc-btn-sm sc-btn-ghost" @click="addSlot">+ Tambah Slot</button>
                         </div>
-                    </div>
-
-                    <div class="sc-btn-row sc-mt">
-                        <button
-                            type="button"
-                            class="sc-btn sc-btn-primary"
-                            :disabled="savingConfig || adminWriteLocked"
-                            @click="emit('save-config', localConfig)"
-                        >
-                            {{ savingConfig ? 'Menyimpan…' : 'Simpan Semua Pengaturan' }}
-                        </button>
                     </div>
 
                     <div v-if="pinStatus.source === 'db' && !adminWriteLocked" class="sc-pin-manage sc-mt">
@@ -861,12 +1365,9 @@ function toggleCategoryAuditRules(categoryId, value) {
                 </section>
             </div>
 
-            <section class="sc-card sc-mt">
+            <section v-if="snoozes && snoozes.length > 0" class="sc-card sc-mt">
                 <h2 class="sc-card-title">Perkara Ditunda Hari Ini (Snooze via !cepu tunda)</h2>
-                <div v-if="!snoozes || snoozes.length === 0" class="sc-empty-sm">
-                    Belum ada perkara yang ditunda hari ini. Di grup WA ketik <code>!cepu tunda &lt;nomor&gt; &lt;alasan&gt;</code> untuk menunda pengingat berulang 1 hari.
-                </div>
-                <div v-else class="sc-snooze-list">
+                <div class="sc-snooze-list">
                     <div v-for="sn in snoozes" :key="sn.id" class="sc-snooze-item">
                         <div>
                             <strong class="sc-mono">{{ sn.nomor_perkara }}</strong>
@@ -886,48 +1387,101 @@ function toggleCategoryAuditRules(categoryId, value) {
             </section>
 
             <section class="sc-card sc-mt">
-                <h2 class="sc-card-title">Riwayat Alarm WhatsApp</h2>
+                <div class="sc-rule-group-head">
+                    <h2 class="sc-card-title">Riwayat Alarm WhatsApp</h2>
+                    <div v-if="logs.length > 0" class="sc-filters">
+                        <div class="sc-seg-group" role="group" aria-label="Filter status riwayat alarm">
+                            <button
+                                type="button"
+                                class="sc-seg-btn"
+                                :class="{ 'is-active': logStatusFilter === 'all' }"
+                                @click="logStatusFilter = 'all'"
+                            >
+                                Semua ({{ logs.length }})
+                            </button>
+                            <button
+                                type="button"
+                                class="sc-seg-btn"
+                                :class="{ 'is-active': logStatusFilter === 'sent' }"
+                                @click="logStatusFilter = 'sent'"
+                            >
+                                Terkirim
+                            </button>
+                            <button
+                                type="button"
+                                class="sc-seg-btn"
+                                :class="{ 'is-active': logStatusFilter === 'failed' }"
+                                @click="logStatusFilter = 'failed'"
+                            >
+                                Gagal
+                            </button>
+                        </div>
+                        <input
+                            v-model="logSearch"
+                            type="search"
+                            class="sc-input sc-search"
+                            placeholder="Cari slot, tanggal, error…"
+                            aria-label="Cari riwayat alarm"
+                        />
+                    </div>
+                </div>
                 <div v-if="logs.length === 0" class="sc-empty-sm">Belum ada riwayat pengiriman alarm.</div>
+                <div v-else-if="filteredLogs.length === 0" class="sc-empty-sm">
+                    Tidak ada riwayat alarm yang cocok dengan filter saat ini.
+                </div>
                 <div v-else class="sc-table-wrap">
-                    <table class="sc-table">
+                    <table class="sc-table sc-kv-table">
                         <thead>
                             <tr>
                                 <th>Waktu Kirim</th>
                                 <th>Tanggal</th>
                                 <th>Slot / Pemicu</th>
-                                <th>Status</th>
+                                <th>Status &amp; Mode</th>
                                 <th>Temuan</th>
-                                <th>Pesan</th>
+                                <th>Aksi</th>
                             </tr>
                         </thead>
                         <tbody>
-                            <template v-for="log in logs" :key="log.id">
+                            <template v-for="log in filteredLogs" :key="log.id">
                                 <tr>
-                                    <td>{{ formatTimestamp(log.sent_at) }}</td>
-                                    <td class="sc-mono">{{ log.target_date }}</td>
-                                    <td>{{ log.slot_label || log.slot_id }} ({{ log.trigger_type }})</td>
-                                    <td>
-                                        <span
-                                            class="sc-badge"
-                                            :class="log.status === 'sent' ? 'is-success' : log.status === 'failed' ? 'is-danger' : 'is-muted'"
-                                        >
-                                            {{ log.status }}
-                                        </span>
+                                    <td data-label="Waktu Kirim">{{ formatTimestamp(log.sent_at) }}</td>
+                                    <td data-label="Tanggal" class="sc-mono">{{ log.target_date }}</td>
+                                    <td data-label="Slot / Pemicu">
+                                        {{ log.slot_label || log.slot_id }}
+                                        <span class="sc-meta-line">({{ formatLogStatusMeta(log).triggerLabel }})</span>
                                     </td>
-                                    <td>{{ log.case_count }} perkara / {{ log.finding_count }} temuan</td>
-                                    <td>
-                                        <button
-                                            type="button"
-                                            class="sc-btn sc-btn-sm sc-btn-ghost"
-                                            @click="expandedLogId = expandedLogId === log.id ? null : log.id"
-                                        >
-                                            {{ expandedLogId === log.id ? 'Tutup' : 'Lihat Pesan' }}
-                                        </button>
+                                    <td data-label="Status & Mode">
+                                        <div class="sc-btn-row">
+                                            <span class="sc-badge" :class="`is-${formatLogStatusMeta(log).tone}`">
+                                                {{ formatLogStatusMeta(log).label }}
+                                            </span>
+                                            <span class="sc-mode-pill">{{ formatLogStatusMeta(log).deliveryMode }}</span>
+                                        </div>
+                                    </td>
+                                    <td data-label="Temuan">{{ log.case_count }} perkara / {{ log.finding_count }} temuan</td>
+                                    <td data-label="Aksi">
+                                        <div class="sc-btn-row">
+                                            <button
+                                                type="button"
+                                                class="sc-btn sc-btn-sm sc-btn-ghost"
+                                                @click="expandedLogId = expandedLogId === log.id ? null : log.id"
+                                            >
+                                                {{ expandedLogId === log.id ? 'Tutup' : 'Lihat Pesan' }}
+                                            </button>
+                                            <button
+                                                v-if="log.status === 'failed'"
+                                                type="button"
+                                                class="sc-btn sc-btn-sm sc-btn-primary"
+                                                @click="emit('retry-log', log)"
+                                            >
+                                                Kirim Ulang
+                                            </button>
+                                        </div>
                                     </td>
                                 </tr>
-                                <tr v-if="expandedLogId === log.id">
+                                <tr v-if="expandedLogId === log.id" class="sc-log-expand-row">
                                     <td colspan="6">
-                                        <pre class="sc-preview-pre">{{ log.message_text || log.error || '—' }}</pre>
+                                        <pre class="sc-preview-pre">{{ log.message_text || humanizeOperationalError(log.error) || '—' }}</pre>
                                     </td>
                                 </tr>
                             </template>
@@ -935,6 +1489,28 @@ function toggleCategoryAuditRules(categoryId, value) {
                     </table>
                 </div>
             </section>
+
+            <Transition name="sc-p3-drawer">
+                <div v-if="isConfigDirty" class="sc-sticky-save-bar" role="region" aria-label="Perubahan pengaturan belum disimpan">
+                    <div class="sc-pin-label">
+                        <span class="sc-dirty-dot" aria-hidden="true" />
+                        <strong>Ada perubahan pengaturan yang belum disimpan</strong>
+                    </div>
+                    <div class="sc-btn-row">
+                        <button type="button" class="sc-btn sc-btn-sm sc-btn-ghost" @click="discardConfigChanges">
+                            Batalkan
+                        </button>
+                        <button
+                            type="button"
+                            class="sc-btn sc-btn-sm sc-btn-primary"
+                            :disabled="savingConfig || adminWriteLocked"
+                            @click="emit('save-config', localConfig)"
+                        >
+                            {{ savingConfig ? 'Menyimpan…' : 'Simpan Pengaturan' }}
+                        </button>
+                    </div>
+                </div>
+            </Transition>
         </div>
         </Transition>
     </div>

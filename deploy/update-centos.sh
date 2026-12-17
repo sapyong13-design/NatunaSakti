@@ -35,4 +35,20 @@ if ! load_better_sqlite3 2>/dev/null; then
         exit 1
     fi
 fi
+
+# Verifikasi renderer kartu WA (@resvg/resvg-wasm + font TTF, tanpa Chromium)
+node -e 'const r=require("./backend/lib/sicepuCardRenderer"); r.renderSiCepuCardPng({title:"TEST",subtitle:"OK",findingCount:0,caseCount:0,sections:[]}).then(res=>{if(!Buffer.isBuffer(res.buffer)||res.buffer.length<100) throw new Error("Buffer PNG kosong"); console.log("Renderer WASM siap:", res.width+"x"+res.height, res.buffer.length+"B");}).catch(e=>{console.error("Peringatan renderer WASM:", e.message);})'
+
+# Sinkronkan skrip MIS terbaru jika direktori runner sipp-auto-sinkron ada (jangan sentuh config/mis-admin.json)
+if [ -d /opt/sipp-auto-sinkron/mis ] && [ -f "$root/app/deploy/sync-nightly/auto-sinkron.mjs" ]; then
+    cp "$root/app/deploy/sync-nightly/auto-sinkron.mjs" /opt/sipp-auto-sinkron/mis/auto-sinkron.mjs
+    if id sipp-sync >/dev/null 2>&1; then
+        chown sipp-sync:sipp-sync /opt/sipp-auto-sinkron/mis/auto-sinkron.mjs || true
+    fi
+fi
+
 systemctl restart natunasakti.service
+
+if systemctl is-active --quiet natunasakti-sync-runner.service 2>/dev/null || systemctl is-enabled --quiet natunasakti-sync-runner.service 2>/dev/null; then
+    systemctl restart natunasakti-sync-runner.service || true
+fi

@@ -137,6 +137,19 @@ function getBarLabel(bar) {
                 </g>
             </g>
 
+            <!-- Hover Crosshair & Peak Cap Highlight -->
+            <line
+                v-if="hovered"
+                :x1="hovered.x + barWidth / 2"
+                :x2="hovered.x + barWidth / 2"
+                y1="4"
+                :y2="height"
+                stroke="var(--p3-cyan, #38bdf8)"
+                stroke-width="1.25"
+                stroke-dasharray="3 3"
+                opacity="0.78"
+                pointer-events="none"
+            />
             <!-- Peak indicator background -->
             <rect
                 v-if="peakBar"
@@ -151,7 +164,7 @@ function getBarLabel(bar) {
             <!-- Bars -->
             <g
                 v-for="b in bars"
-                :key="b.index"
+                :key="`${data.length}-${b.index}-${b.label}`"
                 class="ns-bar-group"
                 :class="{ 'is-hovered': hovered?.index === b.index, 'is-peak': b.isPeak }"
                 tabindex="0"
@@ -278,8 +291,8 @@ function getBarLabel(bar) {
 .ns-bar-stack {
     transform-box: fill-box;
     transform-origin: center bottom;
-    animation: ns-chart-rise 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
-    animation-delay: calc(var(--bar-idx, 0) * 28ms);
+    animation: ns-chart-rise 300ms cubic-bezier(0.16, 1, 0.3, 1) both;
+    animation-delay: calc(var(--bar-idx, 0) * 25ms);
 }
 
 @keyframes ns-chart-rise {

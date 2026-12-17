@@ -36,15 +36,19 @@ function normalizePhoneToJid(phoneOrJid) {
 }
 
 class WhatsAppService {
-    constructor({ authDir, logger = console } = {}) {
+    constructor({ authDir, logger = console, sendDelayMs = 1200 } = {}) {
         if (!authDir) throw new Error('authDir wajib diisi untuk WhatsAppService');
         this.authDir = authDir;
         this.logger = logger;
+        this.sendDelayMs = Math.max(0, Number(sendDelayMs) || 0);
         this.sock = null;
         this.status = 'idle';
         this.qrDataUrl = null;
+        this.qrGeneratedAt = null;
         this.me = null;
         this.lastError = null;
+        this.disconnectCode = null;
+        this.sessionConflict = false;
         this.connectedAt = null;
         this.updatedAt = null;
         this.reconnectTimer = null;
@@ -55,6 +59,73 @@ class WhatsAppService {
         this.connectingPromise = null;
         this.incomingMessageHandler = null;
         this.connectionEventHandler = null;
+        this._sendQueue = Promise.resolve();
+        this._lastSendAt = 0;
+        this.lidToPhoneMap = new Map();
+    }
+
+    _rememberParticipantMapping(primaryJid, altOrPhoneJid) {
+        const cleanDigits = jid => {
+            if (!jid) return null;
+            const raw = String(jid).split('@')[0].split(':')[0];
+            if (!/^\d{8,16}$/.test(raw)) return null;
+            if (raw.startsWith('0')) return `62${raw.slice(1)}`;
+            if (raw.startsWith('8')) return `62${raw}`;
+            return raw;
+        };
+        const baseOf = jid => (jid ? String(jid).split('@')[0].split(':')[0].trim() : '');
+        const isLid = jid => /@lid$/i.test(String(jid || '').trim());
+
+        let lidKey = null;
+        let phoneDigits = null;
+        if (isLid(primaryJid) && !isLid(altOrPhoneJid)) {
+            lidKey = baseOf(primaryJid);
+            phoneDigits = cleanDigits(altOrPhoneJid);
+        } else if (isLid(altOrPhoneJid) && !isLid(primaryJid)) {
+            lidKey = baseOf(altOrPhoneJid);
+            phoneDigits = cleanDigits(primaryJid);
+        } else if (isLid(primaryJid) && isLid(altOrPhoneJid)) {
+            return;
+        }
+        if (!lidKey || !phoneDigits) return;
+        if (this.lidToPhoneMap.has(lidKey)) {
+            this.lidToPhoneMap.delete(lidKey);
+        }
+        this.lidToPhoneMap.set(lidKey, phoneDigits);
+        while (this.lidToPhoneMap.size > 2000) {
+            const oldestKey = this.lidToPhoneMap.keys().next().value;
+            this.lidToPhoneMap.delete(oldestKey);
+        }
+    }
+
+    resolveSenderPhone(senderJid, senderAltJid = null) {
+        const altPhone = phoneFromJid(senderAltJid);
+        const primaryStr = String(senderJid || '').trim();
+        const primaryBase = primaryStr.split('@')[0].split(':')[0].trim();
+        if (primaryStr.endsWith('@lid')) {
+            if (altPhone) {
+                this._rememberParticipantMapping(primaryStr, senderAltJid);
+                return altPhone;
+            }
+            return this.lidToPhoneMap.get(primaryBase) || null;
+        }
+        return phoneFromJid(primaryStr) || altPhone || (primaryBase ? this.lidToPhoneMap.get(primaryBase) || null : null);
+    }
+
+    _enqueueSend(fn) {
+        const task = this._sendQueue.then(async () => {
+            if (this.sendDelayMs > 0 && this._lastSendAt > 0) {
+                const elapsed = Date.now() - this._lastSendAt;
+                if (elapsed < this.sendDelayMs) {
+                    await new Promise(resolve => setTimeout(resolve, this.sendDelayMs - elapsed));
+                }
+            }
+            const res = await fn();
+            this._lastSendAt = Date.now();
+            return res;
+        });
+        this._sendQueue = task.catch(() => {});
+        return task;
     }
 
     setIncomingMessageHandler(handler) {
@@ -132,8 +203,11 @@ class WhatsAppService {
             connected: this.isConnected(),
             hasSession: this.hasStoredSession(),
             qrDataUrl: this.status === 'qr' ? this.qrDataUrl : null,
+            qrGeneratedAt: this.status === 'qr' ? this.qrGeneratedAt : null,
             me: this.me,
             lastError: this.lastError,
+            disconnectCode: this.disconnectCode,
+            sessionConflict: Boolean(this.sessionConflict || this.disconnectCode === 440 || this.disconnectCode === 401),
             connectedAt: this.connectedAt,
             updatedAt: this.updatedAt
         };
@@ -149,7 +223,7 @@ class WhatsAppService {
         this.connectingPromise = (async () => {
             try {
                 fs.mkdirSync(this.authDir, { recursive: true });
-                this._touch('connecting', { lastError: null, qrDataUrl: null });
+                this._touch('connecting', { lastError: null, qrDataUrl: null, qrGeneratedAt: null });
 
                 const baileys = await import('@whiskeysockets/baileys');
                 const makeWASocket = baileys.makeWASocket || baileys.default;
@@ -206,6 +280,7 @@ class WhatsAppService {
                         const remoteJid = msg.key?.remoteJid || '';
                         const senderJid = msg.key?.participant || remoteJid;
                         const senderAltJid = msg.key?.participantAlt || null;
+                        this._rememberParticipantMapping(senderJid, senderAltJid);
                         Promise.resolve(
                             this.incomingMessageHandler({
                                 remoteJid,
@@ -228,7 +303,11 @@ class WhatsAppService {
                     if (qr) {
                         try {
                             const qrDataUrl = await QRCode.toDataURL(qr, { width: 280, margin: 2 });
-                            this._touch('qr', { qrDataUrl, lastError: null });
+                            this._touch('qr', {
+                                qrDataUrl,
+                                qrGeneratedAt: new Date().toISOString(),
+                                lastError: null
+                            });
                         } catch (err) {
                             this._touch('error', { lastError: `Gagal membuat QR: ${err.message}` });
                         }
@@ -239,11 +318,14 @@ class WhatsAppService {
                         const isReconnect = this.hadConnectedBefore || prevAttempts > 0;
                         this.hadConnectedBefore = true;
                         this.reconnectAttempts = 0;
+                        this.disconnectCode = null;
+                        this.sessionConflict = false;
                         this._startWatchdog();
                         const user = sock.user || state?.creds?.me || {};
                         const jid = user.id || null;
                         this._touch('connected', {
                             qrDataUrl: null,
+                            qrGeneratedAt: null,
                             lastError: null,
                             connectedAt: new Date().toISOString(),
                             me: jid
@@ -265,17 +347,27 @@ class WhatsAppService {
                             lastDisconnect?.error?.statusCode ??
                             null;
                         const reasonMsg = lastDisconnect?.error?.message || null;
-                        const loggedOut = statusCode === DisconnectReason.loggedOut;
+                        const loggedOut = statusCode === DisconnectReason.loggedOut || statusCode === 401;
+                        const isConflict = statusCode === 440 || /conflict/i.test(String(reasonMsg || ''));
+                        this.disconnectCode = statusCode;
+                        this.sessionConflict = isConflict;
 
-                        if (this.manualClose || loggedOut) {
+                        if (this.manualClose || loggedOut || isConflict) {
                             this._clearWatchdog();
+                            const errMsg = loggedOut
+                                ? 'Sesi WhatsApp logout (kode 401). Silakan Reset Sesi & scan QR ulang.'
+                                : isConflict
+                                    ? 'Sesi WA digantikan perangkat lain (kode 440). Klik Reset Sesi & Scan QR Ulang.'
+                                    : null;
                             this._touch('disconnected', {
                                 qrDataUrl: null,
+                                qrGeneratedAt: null,
                                 me: loggedOut ? null : this.me,
-                                lastError: loggedOut ? 'Sesi WhatsApp logout. Silakan scan QR ulang.' : null
+                                lastError: errMsg
                             });
                             this._emitConnectionEvent({
-                                type: loggedOut ? 'logged_out' : 'manual_disconnect',
+                                type: loggedOut ? 'logged_out' : isConflict ? 'conflict' : 'manual_disconnect',
+                                statusCode,
                                 reason: reasonMsg
                             });
                             return;
@@ -285,6 +377,7 @@ class WhatsAppService {
                         this.reconnectAttempts += 1;
                         this._touch('disconnected', {
                             qrDataUrl: null,
+                            qrGeneratedAt: null,
                             lastError: reasonMsg ? `Koneksi terputus (${reasonMsg}); menyambung ulang...` : 'Koneksi terputus; menyambung ulang...'
                         });
                         this._emitConnectionEvent({
@@ -357,8 +450,15 @@ class WhatsAppService {
         }
         this.reconnectAttempts = 0;
         this.hadConnectedBefore = false;
+        this.disconnectCode = null;
+        this.sessionConflict = false;
         this._touch('idle', { qrDataUrl: null, me: null, connectedAt: null, lastError: null });
         return this.getStatus();
+    }
+
+    async resetSessionAndReconnect() {
+        await this.logout();
+        return this.connect();
     }
 
     async listGroups() {
@@ -366,6 +466,12 @@ class WhatsAppService {
             throw new Error('WhatsApp belum terhubung. Silakan scan QR terlebih dahulu.');
         }
         const groups = await this.sock.groupFetchAllParticipating();
+        for (const g of Object.values(groups || {})) {
+            for (const p of g?.participants || []) {
+                this._rememberParticipantMapping(p?.id, p?.phoneNumber || p?.jid);
+                this._rememberParticipantMapping(p?.lid, p?.phoneNumber || p?.id);
+            }
+        }
         return Object.values(groups || {})
             .map(group => ({
                 jid: group.id,
@@ -387,10 +493,13 @@ class WhatsAppService {
         const participants = Array.isArray(metadata?.participants) ? metadata.participants : [];
         return participants
             .map(item => {
+                this._rememberParticipantMapping(item?.id, item?.phoneNumber || item?.jid);
+                this._rememberParticipantMapping(item?.lid, item?.phoneNumber || item?.id);
                 const rawPhoneJid = item?.phoneNumber || item?.id || '';
                 const phone = phoneFromJid(rawPhoneJid) || phoneFromJid(item?.id) || null;
                 return {
                     id: item?.id || null,
+                    lid: item?.lid || null,
                     jid: item?.phoneNumber || item?.id || null,
                     phone,
                     admin: item?.admin || null,
@@ -429,8 +538,11 @@ class WhatsAppService {
             payload.mentions = cleanMentions;
         }
         const sendOpts = options?.quoted ? { quoted: options.quoted } : undefined;
-        const result = await this.sock.sendMessage(groupJid, payload, sendOpts);
-        return { messageId: result?.key?.id || null };
+        return this._enqueueSend(async () => {
+            if (!this.isConnected()) throw new Error('WhatsApp terputus saat mengantre kirim.');
+            const result = await this.sock.sendMessage(groupJid, payload, sendOpts);
+            return { messageId: result?.key?.id || null, rawMessage: result || null };
+        });
     }
 
     async sendGroupImage(groupJid, imageBuffer, caption = '', mentions = [], options = {}) {
@@ -453,8 +565,11 @@ class WhatsAppService {
             payload.mentions = cleanMentions;
         }
         const sendOpts = options?.quoted ? { quoted: options.quoted } : undefined;
-        const result = await this.sock.sendMessage(groupJid, payload, sendOpts);
-        return { messageId: result?.key?.id || null };
+        return this._enqueueSend(async () => {
+            if (!this.isConnected()) throw new Error('WhatsApp terputus saat mengantre kirim.');
+            const result = await this.sock.sendMessage(groupJid, payload, sendOpts);
+            return { messageId: result?.key?.id || null, rawMessage: result || null };
+        });
     }
 
     async sendDirectMessage(phoneOrJid, text) {
@@ -465,8 +580,11 @@ class WhatsAppService {
         if (!jid) {
             throw new Error('Nomor tujuan DM WhatsApp tidak valid.');
         }
-        const result = await this.sock.sendMessage(jid, { text: String(text || '') });
-        return { messageId: result?.key?.id || null, jid };
+        return this._enqueueSend(async () => {
+            if (!this.isConnected()) throw new Error('WhatsApp terputus saat mengantre kirim.');
+            const result = await this.sock.sendMessage(jid, { text: String(text || '') });
+            return { messageId: result?.key?.id || null, jid };
+        });
     }
 
     async sendDirectImage(phoneOrJid, imageBuffer, caption = '') {
@@ -480,12 +598,55 @@ class WhatsAppService {
         if (!Buffer.isBuffer(imageBuffer) || imageBuffer.length === 0) {
             throw new Error('Gambar pratinjau tidak valid.');
         }
-        const result = await this.sock.sendMessage(jid, {
-            image: imageBuffer,
-            mimetype: 'image/png',
-            caption: String(caption || '')
+        return this._enqueueSend(async () => {
+            if (!this.isConnected()) throw new Error('WhatsApp terputus saat mengantre kirim.');
+            const result = await this.sock.sendMessage(jid, {
+                image: imageBuffer,
+                mimetype: 'image/png',
+                caption: String(caption || '')
+            });
+            return { messageId: result?.key?.id || null, jid };
         });
-        return { messageId: result?.key?.id || null, jid };
+    }
+
+    async ping() {
+        const checkedAt = new Date().toISOString();
+        if (!this.isConnected()) {
+            return {
+                ok: false,
+                connected: false,
+                latencyMs: null,
+                checkedAt,
+                reason: 'WhatsApp belum terhubung'
+            };
+        }
+        const t0 = Date.now();
+        try {
+            const wsOpen = !this.sock?.ws || this.sock.ws.isOpen !== false;
+            if (wsOpen && typeof this.sock?.sendPresenceUpdate === 'function') {
+                await Promise.race([
+                    this.sock.sendPresenceUpdate('available'),
+                    new Promise((_, reject) =>
+                        setTimeout(() => reject(new Error('Batas waktu ping WA habis (6d)')), 6000)
+                    )
+                ]);
+            }
+            return {
+                ok: wsOpen,
+                connected: true,
+                latencyMs: Math.max(1, Date.now() - t0),
+                checkedAt,
+                me: this.me
+            };
+        } catch (err) {
+            return {
+                ok: false,
+                connected: this.isConnected(),
+                latencyMs: Date.now() - t0,
+                checkedAt,
+                reason: err.message
+            };
+        }
     }
 }
 

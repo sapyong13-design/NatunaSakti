@@ -6,12 +6,17 @@ import { resolve } from 'node:path'
 const root = resolve(import.meta.dirname, '../..')
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 
-test('brand logo assets used by the app exist and are valid PNGs', () => {
-    const icon = resolve(root, 'public/brand-logo-icon.png')
-    const horizontalLight = resolve(root, 'public/brand-logo-horizontal-light.png')
-    const horizontalDark = resolve(root, 'public/brand-logo-horizontal-dark.png')
+test('brand logo and tactical hero art assets exist and are valid PNGs', () => {
+    const files = [
+        resolve(root, 'public/brand-logo-icon.png'),
+        resolve(root, 'public/brand-logo-horizontal-light.png'),
+        resolve(root, 'public/brand-logo-horizontal-dark.png'),
+        resolve(root, 'public/art/hero-judicial-cutout.png'),
+        resolve(root, 'public/art/victory-clear-banner.png'),
+        resolve(root, 'public/art/empty-radar-dossier.png')
+    ]
 
-    for (const file of [icon, horizontalLight, horizontalDark]) {
+    for (const file of files) {
         assert.equal(existsSync(file), true, `${file} exists`)
         const header = readFileSync(file).subarray(0, 8)
         assert.equal(header.equals(PNG_MAGIC), true, `${file} has PNG signature`)

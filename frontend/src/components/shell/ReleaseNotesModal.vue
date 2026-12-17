@@ -9,9 +9,11 @@ const props = defineProps({
 
 const emit = defineEmits(['close'])
 const activeTab = ref('history')
+const rnTabDir = computed(() => (activeTab.value === 'quick' ? 'forward' : 'back'))
 const selectedVersion = ref('all')
 const expandedVersions = ref(new Set([CURRENT_VERSION]))
 const brandLogoSrc = `${import.meta.env.BASE_URL}brand-logo-horizontal-dark.png?v=brand-2026b`
+const heroArtSrc = `${import.meta.env.BASE_URL}art/hero-judicial-cutout.png`
 
 const visibleReleases = computed(() => {
     if (selectedVersion.value === 'all') return RELEASE_HISTORY
@@ -80,6 +82,8 @@ onBeforeUnmount(() => {
             >
                 <section class="ns-rn-modal">
                     <header class="ns-rn-hero">
+                        <img :src="heroArtSrc" alt="" class="ns-rn-hero-art" aria-hidden="true" decoding="async" />
+                        <span class="ns-rn-ver-watermark" aria-hidden="true">{{ CURRENT_VERSION }}</span>
                         <div class="ns-rn-hero-brand">
                             <img :src="brandLogoSrc" alt="Natuna SAKTI" class="ns-rn-brand-logo" width="900" height="372" />
                             <div class="ns-rn-hero-copy">
@@ -125,7 +129,7 @@ onBeforeUnmount(() => {
                     </div>
 
                     <div class="ns-rn-body">
-                        <Transition name="ns-rn-wipe" mode="out-in">
+                        <Transition :name="rnTabDir === 'back' ? 'ns-rn-wipe-back' : 'ns-rn-wipe'" mode="out-in">
                             <div v-if="activeTab === 'history'" key="history" class="ns-rn-pane">
                                 <div class="ns-rn-filter-bar" role="group" aria-label="Filter versi rilis">
                                     <button
@@ -258,16 +262,31 @@ onBeforeUnmount(() => {
 }
 
 .ns-rn-modal {
+    position: relative;
     width: min(760px, 100%);
     max-height: min(86vh, 800px);
     display: flex;
     flex-direction: column;
     border-radius: 12px;
-    border: 1px solid var(--border);
+    border: 1px solid color-mix(in srgb, var(--p3-cyan, var(--accent)) 38%, var(--border));
     background: var(--bg-2, #0e192d);
     color: var(--text);
     box-shadow: 0 26px 72px -18px rgba(2, 12, 32, 0.58);
     overflow: hidden;
+}
+
+.ns-rn-modal::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 2px;
+    z-index: 5;
+    background: linear-gradient(90deg, var(--p3-cyan, #38bdf8), #2563eb, transparent);
+    transform-origin: left center;
+    animation: ns-hud-laser-x 230ms cubic-bezier(0.16, 1, 0.3, 1) both;
+    pointer-events: none;
 }
 
 .ns-rn-hero {
@@ -281,6 +300,35 @@ onBeforeUnmount(() => {
     background: linear-gradient(125deg, #091529 0%, #0E2346 60%, #15386E 100%);
     color: #F8FAFC;
     border-bottom: 2px solid #0284C7;
+}
+
+.ns-rn-hero-art {
+    position: absolute;
+    right: -14px;
+    top: 50%;
+    transform: translateY(-50%);
+    height: 150%;
+    width: min(320px, 50%);
+    object-fit: cover;
+    opacity: 0.24;
+    pointer-events: none;
+    -webkit-mask-image: linear-gradient(110deg, transparent 10%, rgba(0, 0, 0, 0.85) 58%, #000 100%);
+    mask-image: linear-gradient(110deg, transparent 10%, rgba(0, 0, 0, 0.85) 58%, #000 100%);
+}
+
+.ns-rn-ver-watermark {
+    position: absolute;
+    right: 52px;
+    top: 50%;
+    transform: translateY(-50%) skewX(-12deg);
+    font-family: var(--font-display);
+    font-size: 3.6rem;
+    font-weight: 900;
+    letter-spacing: -0.04em;
+    color: rgba(125, 211, 252, 0.09);
+    pointer-events: none;
+    user-select: none;
+    line-height: 1;
 }
 
 .ns-rn-hero::after {
@@ -352,6 +400,8 @@ onBeforeUnmount(() => {
 }
 
 .ns-rn-ver-pill {
+    position: relative;
+    overflow: hidden;
     padding: 2px 12px;
     clip-path: polygon(6px 0, 100% 0, calc(100% - 6px) 100%, 0 100%);
     font-family: var(--font-mono);
@@ -359,6 +409,17 @@ onBeforeUnmount(() => {
     font-weight: 700;
     background: linear-gradient(125deg, #0EA5E9 0%, #2563EB 100%);
     color: #FFFFFF;
+}
+
+.ns-rn-ver-pill::after {
+    content: "";
+    position: absolute;
+    inset: 0 auto 0 -45%;
+    width: 38%;
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.36), transparent);
+    transform: translateX(-140%) skewX(-24deg);
+    animation: ns-p3-sheen 520ms 160ms cubic-bezier(0.16, 1, 0.3, 1) both;
+    pointer-events: none;
 }
 
 .ns-rn-close {
@@ -412,8 +473,21 @@ onBeforeUnmount(() => {
 }
 
 .ns-rn-tab.is-active {
+    position: relative;
+    overflow: hidden;
     background: var(--p3-slash-grad, var(--accent));
     color: #FFFFFF;
+    animation: ns-cyan-edge-flash 260ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both;
+}
+.ns-rn-tab.is-active::before {
+    content: "";
+    position: absolute;
+    inset: 0 auto 0 -45%;
+    width: 36%;
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.36), transparent);
+    transform: translateX(-140%) skewX(-24deg);
+    animation: ns-slash-lock 240ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both;
+    pointer-events: none;
 }
 
 .ns-rn-body {
@@ -478,6 +552,13 @@ onBeforeUnmount(() => {
     width: 2px;
     background: linear-gradient(180deg, var(--p3-cyan, var(--accent)) 0%, var(--border) 100%);
     border-radius: 2px;
+    transform-origin: top center;
+    animation: ns-rn-spine-in 320ms 50ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes ns-rn-spine-in {
+    from { transform: scaleY(0); opacity: 0.4; }
+    to { transform: scaleY(1); opacity: 1; }
 }
 
 .ns-rn-item {
@@ -657,9 +738,8 @@ onBeforeUnmount(() => {
 .ns-rn-quick-banner {
     padding: 14px 16px;
     border-radius: 12px;
-    border: 1px solid var(--border);
-    border-left: 3px solid var(--p3-cyan, var(--accent));
-    background: var(--surface-2);
+    border: 1px solid color-mix(in srgb, var(--p3-cyan, var(--accent)) 36%, var(--border));
+    background: var(--p3-cobalt-soft, var(--surface-2));
 }
 
 .ns-rn-quick-banner strong {
@@ -822,19 +902,29 @@ onBeforeUnmount(() => {
     background: var(--p3-cobalt-soft, var(--accent-soft));
 }
 
-.ns-rn-wipe-enter-active {
-    transition: opacity 170ms var(--p3-ease, ease), transform 170ms var(--p3-ease, ease);
+.ns-rn-wipe-enter-active,
+.ns-rn-wipe-back-enter-active {
+    transition: opacity 175ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)), transform 175ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1));
 }
-.ns-rn-wipe-leave-active {
+.ns-rn-wipe-leave-active,
+.ns-rn-wipe-back-leave-active {
     transition: opacity 90ms ease-in, transform 90ms ease-in;
 }
 .ns-rn-wipe-enter-from {
     opacity: 0;
-    transform: translateX(10px);
+    transform: translateX(12px);
+}
+.ns-rn-wipe-back-enter-from {
+    opacity: 0;
+    transform: translateX(-12px);
 }
 .ns-rn-wipe-leave-to {
     opacity: 0;
     transform: translateX(-8px);
+}
+.ns-rn-wipe-back-leave-to {
+    opacity: 0;
+    transform: translateX(8px);
 }
 
 .ns-rn-drawer-enter-active {
@@ -850,16 +940,18 @@ onBeforeUnmount(() => {
 }
 
 .ns-rn-fade-enter-active {
-    transition: opacity 210ms cubic-bezier(0.22, 1, 0.36, 1);
+    transition: opacity 190ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 .ns-rn-fade-leave-active {
-    transition: opacity 150ms ease-in;
+    transition: opacity 130ms ease-in;
 }
 .ns-rn-fade-enter-active .ns-rn-modal {
-    transition: transform 230ms cubic-bezier(0.22, 1, 0.36, 1), opacity 210ms cubic-bezier(0.22, 1, 0.36, 1);
+    transform-origin: center top;
+    transition: transform 195ms cubic-bezier(0.16, 1, 0.3, 1), opacity 180ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 .ns-rn-fade-leave-active .ns-rn-modal {
-    transition: transform 150ms ease-in, opacity 150ms ease-in;
+    transform-origin: center top;
+    transition: transform 130ms ease-in, opacity 130ms ease-in;
 }
 .ns-rn-fade-enter-from,
 .ns-rn-fade-leave-to {
@@ -867,11 +959,11 @@ onBeforeUnmount(() => {
 }
 .ns-rn-fade-enter-from .ns-rn-modal {
     opacity: 0;
-    transform: translateY(12px) scale(0.975);
+    transform: scaleY(0.08) translateY(-10px);
 }
 .ns-rn-fade-leave-to .ns-rn-modal {
     opacity: 0;
-    transform: translateY(8px) scale(0.975);
+    transform: scaleY(0.92) translateY(5px);
 }
 
 @media (max-width: 640px) {
@@ -928,13 +1020,23 @@ onBeforeUnmount(() => {
 
 @media (prefers-reduced-motion: reduce) {
     .ns-rn-item,
-    .ns-rn-item.is-latest .ns-rn-node {
+    .ns-rn-item.is-latest .ns-rn-node,
+    .ns-rn-timeline::before,
+    .ns-rn-ver-pill::after,
+    .ns-rn-modal::before,
+    .ns-rn-tab.is-active,
+    .ns-rn-tab.is-active::before {
         animation: none;
     }
 }
 
 :global(html.ns-reduced-motion) .ns-rn-item,
-:global(html.ns-reduced-motion) .ns-rn-item.is-latest .ns-rn-node {
+:global(html.ns-reduced-motion) .ns-rn-item.is-latest .ns-rn-node,
+:global(html.ns-reduced-motion) .ns-rn-timeline::before,
+:global(html.ns-reduced-motion) .ns-rn-ver-pill::after,
+:global(html.ns-reduced-motion) .ns-rn-modal::before,
+:global(html.ns-reduced-motion) .ns-rn-tab.is-active,
+:global(html.ns-reduced-motion) .ns-rn-tab.is-active::before {
     animation: none;
 }
 </style>

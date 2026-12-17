@@ -7,7 +7,7 @@ const { once } = require('node:events');
 const basePath = '/mis/Sinkronisasi/';
 const endpoints = new Set(['data', 'tampilmodalparsial', 'kirimparsial', 'resetparsial'].map(name => basePath + name));
 
-module.exports = async function startMisLoopback({ key, cert, readOnly, upstreamPort = 80 }) {
+module.exports = async function startMisLoopback({ key, cert, readOnly, upstreamPort = 80, upstreamTimeoutMs = 310000 }) {
     const tokenPath = `/${randomBytes(24).toString('hex')}`;
     const server = https.createServer({ key: fs.readFileSync(key), cert: fs.readFileSync(cert) }, (req, res) => {
         const upstreamPath = req.url.startsWith(`${tokenPath}/`) ? req.url.slice(tokenPath.length) : '';
@@ -27,10 +27,14 @@ module.exports = async function startMisLoopback({ key, cert, readOnly, upstream
             incoming.once('error', () => res.destroy());
             incoming.pipe(res);
         });
+        upstream.setTimeout(upstreamTimeoutMs, () => {
+            upstream.destroy(Object.assign(new Error('Upstream timeout'), { code: 'ETIMEDOUT' }));
+        });
         upstream.once('error', () => {
             if (res.headersSent) res.destroy();
             else res.writeHead(502).end();
         });
+        req.once('aborted', () => upstream.destroy());
         res.once('close', () => {
             if (!res.writableFinished) upstream.destroy();
         });

@@ -169,8 +169,8 @@ function fmtDisplay(iso) {
     font-size: 0.8125rem;
     position: relative;
     overflow: hidden;
-    /* Notary Stamp Reveal Animation */
-    animation: notaryStampReveal 0.5s cubic-bezier(0.34, 1.56, 0.64, 1) backwards;
+    /* Stamp Reveal Animation */
+    animation: notaryStampReveal 0.42s var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) backwards;
 }
 
 /* 1. Notary Stamp Reveal Animation */

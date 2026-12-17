@@ -107,3 +107,27 @@ test('failed detail write rolls back names and schedule cache; failed source rea
     assert.equal(db.prepare('SELECT COUNT(*) AS n FROM perkara').get().n, 1);
   } finally { db.close(); }
 });
+
+test('readSource retries once on transient connection errors and throws directly on non-transient errors', async () => {
+  const db = database();
+  try {
+    const service = new SIPPSyncService(db);
+    let attempts = 0;
+    service._readSourceOnce = async () => {
+      attempts++;
+      if (attempts === 1) throw new Error('SIPP DB read failed (OperationalError)');
+      return source();
+    };
+    const res = await service.readSource(null, { retryDelayMs: 5 });
+    assert.equal(attempts, 2);
+    assert.equal(res.perkara.length, 1);
+
+    let fatalAttempts = 0;
+    service._readSourceOnce = async () => {
+      fatalAttempts++;
+      throw new Error('Respons DB SIPP tidak valid');
+    };
+    await assert.rejects(() => service.readSource(null, { retryDelayMs: 5 }), /tidak valid/);
+    assert.equal(fatalAttempts, 1);
+  } finally { db.close(); }
+});

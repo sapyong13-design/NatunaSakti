@@ -296,3 +296,201 @@ test('buildSiCepuCardHtml & buildImageAlertCaption support schedule, detention, 
     assert.ok(html.includes('92%'));
     assert.ok(html.includes('Inspeksi Perkara'));
 });
+
+test('SVG + @resvg/resvg-wasm renderer renders valid PNG bytes without Puppeteer and renders inzage_monitoring', async () => {
+    const {
+        getRendererStatus,
+        buildSiCepuCardSvg,
+        renderSiCepuCardPng,
+        renderSiCepuCardPages
+    } = require('./sicepuCardRenderer');
+
+    const status = getRendererStatus();
+    assert.equal(status.ready, true);
+    assert.equal(status.engine, 'resvg-wasm');
+    assert.ok(status.fontsLoaded >= 4);
+
+    const payload = {
+        title: 'SI CEPU · INZAGE UPAYA HUKUM',
+        subtitle: 'Sel, 15 Des 2026 · Pengingat Inzage',
+        findingCount: 2,
+        caseCount: 2,
+        checkedAt: '08:00 WIB',
+        sections: [
+            {
+                kind: 'inzage',
+                title: 'Pengingat Inzage Upaya Hukum (Banding / Kasasi / PK)',
+                rows: [
+                    {
+                        nomor_perkara: '49/Pid.B/2026/PN Ntn',
+                        appealLevel: 'Kasasi',
+                        permohonanDate: '2026-12-10',
+                        dueCountdownLabel: 'Sisa 4 hari kerja',
+                        stage: 'inzage_pending',
+                        tasks: ['Beritahukan Inzage Kasasi kepada para pihak (batas 7 hk).'],
+                        staff: { panitera: ['Ari Putra'], jurusita: ['Hadry B'] }
+                    }
+                ]
+            },
+            {
+                kind: 'inzage_monitoring',
+                title: 'Sedang Masa / Sudah Inzage',
+                rows: [
+                    {
+                        nomor_perkara: '10/Pdt.G/2026/PN Ntn',
+                        appealLevel: 'Banding',
+                        statusText: 'Masa baca inzage (sisa 9 hari)'
+                    }
+                ]
+            }
+        ]
+    };
+
+    const svg = buildSiCepuCardSvg(payload);
+    assert.ok(svg.includes('<svg'));
+    assert.ok(svg.includes('Kasasi'));
+    assert.ok(svg.includes('49/Pid.B/2026/PN Ntn'));
+    assert.ok(svg.includes('SEDANG MASA / SUDAH INZAGE'));
+
+    const rendered = await renderSiCepuCardPng(payload);
+    assert.ok(Buffer.isBuffer(rendered.buffer));
+    assert.ok(rendered.buffer.length > 5000);
+    // Check PNG magic bytes: 89 50 4E 47
+    assert.equal(rendered.buffer[0], 0x89);
+    assert.equal(rendered.buffer[1], 0x50);
+    assert.equal(rendered.buffer[2], 0x4e);
+    assert.equal(rendered.buffer[3], 0x47);
+    assert.ok(rendered.width >= 860);
+    assert.ok(rendered.height > 200);
+
+    const paged = await renderSiCepuCardPages(payload);
+    assert.equal(paged.pages.length, 1);
+    assert.equal(paged.pages[0].totalPages, 1);
+});
+
+test('compactHearingFindingsForCard and formatPersonCompact condense duplicate findings and normalize titles', () => {
+    const { compactHearingFindingsForCard, formatPersonCompact } = require('./sicepuCardRenderer');
+    assert.equal(formatPersonCompact('ARI PUTRA UTAMA, A.Md., A.B.'), 'Ari Putra Utama, A.Md., A.B.');
+    assert.equal(formatPersonCompact('BUDI SANTOSO, S.H., M.H.'), 'Budi Santoso, S.H., M.H.');
+
+    const compact = compactHearingFindingsForCard([
+        { ruleLabel: 'Putusan', severity: 'error', detail: 'Agenda putusan/penetapan, tetapi putusan akhir belum diinput di SIPP.', urgent24h: true },
+        { ruleLabel: 'Putusan', severity: 'warning', detail: 'E-Doc putusan akhir belum diunggah di SIPP.', urgent24h: false },
+        { ruleLabel: 'E-Doc BAS', severity: 'error', detail: 'Dokumen Elektronik BAS belum diunggah di SIPP.' }
+    ]);
+    assert.equal(compact.length, 2);
+    assert.equal(compact[0].ruleLabel, 'Putusan');
+    assert.equal(compact[0].detail, 'Amar & E-Doc belum diunggah');
+    assert.equal(compact[0].urgent24h, true);
+    assert.equal(compact[1].detail, 'Belum diunggah di SIPP');
+});
+
+test('sicepuCardRenderer supports appeal steps, delegations section, urgent24h, inzage_done ppName, resolvedSinceMorning, and height-budget pagination', async () => {
+    const {
+        paginateCardPayload,
+        buildSiCepuCardHtml,
+        buildSiCepuCardSvg,
+        renderSiCepuCardPng
+    } = require('./sicepuCardRenderer');
+
+    const tallAuditRows = Array.from({ length: 8 }, (_, idx) => ({
+        nomor_perkara: `${idx + 1}/Pid.B/2026/PN Ntn`,
+        highestSeverity: 'critical',
+        totalFindings: 6,
+        urgent24h: idx === 0,
+        findings: Array.from({ length: 6 }, (__, fi) => ({
+            ruleLabel: `Aturan ${fi + 1}`,
+            severity: 'critical',
+            detail: 'Belum dilengkapi di SIPP'
+        })),
+        staff: { panitera: ['PP Test'], jurusita: [] }
+    }));
+
+    const heightPaged = paginateCardPayload({
+        sections: [{ kind: 'audit', title: 'Audit', rows: tallAuditRows }]
+    });
+    assert.ok(heightPaged.length >= 2);
+    assert.ok(heightPaged[0].sections[0].rows.length < 7);
+
+    const payload = {
+        title: 'SI CEPU · SORE',
+        subtitle: 'Kam, 17 Des 2026',
+        findingCount: 2,
+        caseCount: 2,
+        resolvedSinceMorning: ['10/Pid.B/2026/PN Ntn', '11/Pid.B/2026/PN Ntn'],
+        sections: [
+            {
+                kind: 'audit',
+                title: 'Temuan EIS',
+                rows: [tallAuditRows[0]]
+            },
+            {
+                kind: 'appeals',
+                title: 'Upaya Hukum & Kasasi / PK',
+                rows: [
+                    {
+                        nomor_perkara: '14/Pdt.G/2026/PN Ntn',
+                        eventDate: '2026-12-10',
+                        typeLabel: 'Memori Banding',
+                        dueLabel: 'Terlambat 3h',
+                        severity: 'critical',
+                        steps: [
+                            { label: 'Akta', done: true },
+                            { label: 'Memori', done: false },
+                            { label: 'Inzage', done: false },
+                            { label: 'Kirim', done: false }
+                        ],
+                        detail: 'Memori belum diserahkan',
+                        staff: { panitera: ['PP Banding'], jurusita: [] }
+                    }
+                ]
+            },
+            {
+                kind: 'delegations',
+                title: 'Delegasi Masuk',
+                rows: [
+                    {
+                        nomor_perkara: '99/Pdt.G/2026/PN Tpi',
+                        eventDate: '2026-12-10',
+                        pnAsal: 'PN Tanjungpinang',
+                        typeLabel: 'Delegasi Masuk',
+                        dueLabel: 'Belum Upload',
+                        severity: 'warning',
+                        detail: 'E-doc relaas delegasi belum diunggah.',
+                        staff: { panitera: [], jurusita: ['JS Delegasi'] }
+                    }
+                ]
+            },
+            {
+                kind: 'inzage_monitoring',
+                title: 'Pemantauan Inzage',
+                rows: [
+                    {
+                        nomor_perkara: '11/Pdt.G/2026/PN Ntn',
+                        appealLevel: 'Banding',
+                        stage: 'inzage_done',
+                        ppName: 'PP Banding',
+                        statusText: 'Sudah Inzage (Siap Kirim)'
+                    }
+                ]
+            }
+        ]
+    };
+
+    const html = buildSiCepuCardHtml(payload);
+    assert.ok(html.includes('SIDANG &lt; 24J'));
+    assert.ok(html.includes('Selesai sejak pagi (2): 10/Pid.B/2026/PN Ntn, 11/Pid.B/2026/PN Ntn'));
+    assert.ok(html.includes('sc-step-chip is-done'));
+    assert.ok(html.includes('Dari PN Tanjungpinang'));
+    assert.ok(html.includes('sc-up-pill is-done'));
+    assert.ok(html.includes('PP: PP Banding'));
+
+    const svg = buildSiCepuCardSvg(payload);
+    assert.ok(svg.includes('URGEN 24J'));
+    assert.ok(svg.includes('Selesai sejak pagi (2)'));
+    assert.ok(svg.includes('DELEGASI MASUK'));
+    assert.ok(svg.includes('PP: PP Banding'));
+
+    const png = await renderSiCepuCardPng(payload);
+    assert.equal(png.buffer[0], 0x89);
+});

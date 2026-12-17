@@ -157,24 +157,23 @@ onMounted(() => {
             />
         </div>
 
-        <!-- Stats Footer -->
+        <!-- Compact Inline Chart Legend Footer -->
         <div class="ns-trend-footer">
-            <div class="ns-trend-stat">
-                <span class="ns-trend-stat-value">{{ totalStats.total.toLocaleString('id-ID') }}</span>
-                <span class="ns-trend-stat-label">Total</span>
-            </div>
-            <div class="ns-trend-stat ns-trend-stat-pidana">
-                <span class="ns-trend-stat-value">{{ totalStats.pidana.toLocaleString('id-ID') }}</span>
-                <span class="ns-trend-stat-label">Pidana</span>
-            </div>
-            <div class="ns-trend-stat ns-trend-stat-perdata">
-                <span class="ns-trend-stat-value">{{ totalStats.perdata.toLocaleString('id-ID') }}</span>
-                <span class="ns-trend-stat-label">Perdata</span>
-            </div>
-            <div class="ns-trend-stat ns-trend-stat-perikanan">
-                <span class="ns-trend-stat-value">{{ totalStats.perikanan.toLocaleString('id-ID') }}</span>
-                <span class="ns-trend-stat-label">Perikanan</span>
-            </div>
+            <span class="ns-trend-summary">
+                {{ yearOrPeriodLabel }}: <strong>{{ totalStats.total.toLocaleString('id-ID') }}</strong> perkara
+            </span>
+            <span class="ns-trend-legend-item is-pidana">
+                <span class="ns-trend-dot" aria-hidden="true" />
+                Pidana <strong>{{ totalStats.pidana.toLocaleString('id-ID') }}</strong>
+            </span>
+            <span class="ns-trend-legend-item is-perdata">
+                <span class="ns-trend-dot" aria-hidden="true" />
+                Perdata <strong>{{ totalStats.perdata.toLocaleString('id-ID') }}</strong>
+            </span>
+            <span class="ns-trend-legend-item is-perikanan">
+                <span class="ns-trend-dot" aria-hidden="true" />
+                Perikanan <strong>{{ totalStats.perikanan.toLocaleString('id-ID') }}</strong>
+            </span>
             <div class="ns-trend-stat-spacer"></div>
             <div
                 v-if="totalStats.trend !== null"
@@ -298,44 +297,43 @@ onMounted(() => {
 .ns-trend-footer {
     display: flex;
     align-items: center;
-    gap: 16px;
-    padding-top: 12px;
-    border-top: 1px solid var(--border);
+    flex-wrap: wrap;
+    gap: 6px 14px;
+    padding-top: 11px;
+    border-top: 1px solid var(--border-soft, var(--border));
+    font-size: 0.8rem;
+    color: var(--text-2);
+    font-variant-numeric: tabular-nums;
 }
 
-.ns-trend-stat {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
+.ns-trend-summary strong {
+    color: var(--text);
+    font-weight: 700;
 }
 
-.ns-trend-stat-value {
-    font-family: var(--font-display);
-    font-size: 1.35rem;
+.ns-trend-legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+}
+
+.ns-trend-legend-item strong {
+    font-family: var(--font-mono);
     font-weight: 700;
     color: var(--text);
-    line-height: 1;
 }
 
-.ns-trend-stat-label {
-    font-size: 0.78rem;
-    font-weight: 600;
-    color: var(--text-3);
-    text-transform: uppercase;
-    letter-spacing: 0.03em;
+.ns-trend-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    flex-shrink: 0;
 }
 
-.ns-trend-stat-pidana .ns-trend-stat-value {
-    color: var(--danger);
-}
-
-.ns-trend-stat-perdata .ns-trend-stat-value {
-    color: var(--success);
-}
-
-.ns-trend-stat-perikanan .ns-trend-stat-value {
-    color: var(--p3-text-accent, #0369a1);
-}
+.ns-trend-legend-item.is-pidana .ns-trend-dot { background: var(--danger); }
+.ns-trend-legend-item.is-perdata .ns-trend-dot { background: var(--success); }
+.ns-trend-legend-item.is-perikanan .ns-trend-dot { background: var(--p3-cyan, #0369a1); }
 
 .ns-trend-stat-spacer {
     flex: 1;

@@ -66,6 +66,7 @@ const iconName = computed(() => {
         @mouseenter="pauseTimer"
         @mouseleave="resumeTimer"
     >
+        <span class="ns-toast-accent-ribbon" aria-hidden="true" />
         <span class="ns-toast-icon" aria-hidden="true">
             <Icon :name="iconName" :size="15" />
         </span>
@@ -116,6 +117,17 @@ const iconName = computed(() => {
     height: 100%;
     background: linear-gradient(155deg, color-mix(in srgb, var(--p3-cyan, #38bdf8) 12%, transparent), transparent 72%);
     clip-path: polygon(38% 0, 100% 0, 62% 100%, 0% 100%);
+    pointer-events: none;
+}
+
+.ns-toast-accent-ribbon {
+    position: absolute;
+    left: -14px;
+    top: 0;
+    bottom: 0;
+    width: 34px;
+    background: linear-gradient(125deg, color-mix(in srgb, var(--p3-cyan, #38bdf8) 18%, transparent), transparent);
+    clip-path: polygon(34% 0, 100% 0, 66% 100%, 0% 100%);
     pointer-events: none;
 }
 
@@ -183,19 +195,19 @@ const iconName = computed(() => {
 
 /* Type variants */
 .ns-toast-info .ns-toast-icon { background: rgba(56, 189, 248, 0.16); color: var(--p3-cyan, #0284c7); }
-.ns-toast-info { border-left: 3px solid var(--p3-cyan, #0284c7); }
+.ns-toast-info { border-color: color-mix(in srgb, var(--p3-cyan, #0284c7) 42%, var(--border)); }
 .ns-toast-info .ns-toast-progress { background: var(--p3-cyan, #0284c7); }
 
 .ns-toast-success .ns-toast-icon { background: rgba(16, 185, 129, 0.16); color: var(--success, #10b981); }
-.ns-toast-success { border-left: 3px solid var(--success, #10b981); }
+.ns-toast-success { border-color: color-mix(in srgb, var(--success, #10b981) 42%, var(--border)); }
 .ns-toast-success .ns-toast-progress { background: var(--success, #10b981); }
 
 .ns-toast-warning .ns-toast-icon { background: rgba(245, 158, 11, 0.16); color: var(--warn, #d97706); }
-.ns-toast-warning { border-left: 3px solid var(--warn, #d97706); }
+.ns-toast-warning { border-color: color-mix(in srgb, var(--warn, #d97706) 44%, var(--border)); }
 .ns-toast-warning .ns-toast-progress { background: var(--warn, #d97706); }
 
 .ns-toast-error .ns-toast-icon { background: rgba(239, 68, 68, 0.16); color: var(--danger, #dc2626); }
-.ns-toast-error { border-left: 3px solid var(--danger, #dc2626); }
+.ns-toast-error { border-color: color-mix(in srgb, var(--danger, #dc2626) 44%, var(--border)); }
 .ns-toast-error .ns-toast-progress { background: var(--danger, #dc2626); }
 
 @media (prefers-reduced-motion: reduce) {

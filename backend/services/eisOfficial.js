@@ -281,9 +281,14 @@ function createOfficialEis(db, { clock = () => new Date(), fetcher = fetch, read
             status TEXT NOT NULL DEFAULT 'empty',
             attempted_at TEXT,
             error TEXT,
-            snapshot_json TEXT
+            snapshot_json TEXT,
+            prev_snapshot_json TEXT
         )
     `);
+    const existingCols = db.prepare('PRAGMA table_info(eis_official_monthly)').all().map(c => c.name);
+    if (!existingCols.includes('prev_snapshot_json')) {
+        db.exec('ALTER TABLE eis_official_monthly ADD COLUMN prev_snapshot_json TEXT');
+    }
     const read = db.prepare('SELECT * FROM eis_official_monthly WHERE period = ?');
     const readReady = db.prepare(`
         SELECT period, status, attempted_at, snapshot_json
@@ -299,7 +304,8 @@ function createOfficialEis(db, { clock = () => new Date(), fetcher = fetch, read
     const finish = db.prepare(`
         UPDATE eis_official_monthly
         SET status = @status, attempted_at = @attemptedAt, error = @error,
-            snapshot_json = COALESCE(@snapshot, snapshot_json)
+            snapshot_json = COALESCE(@snapshot, snapshot_json),
+            prev_snapshot_json = COALESCE(@prevSnapshot, prev_snapshot_json)
         WHERE period = @period
     `);
     const inFlight = new Map();
@@ -337,7 +343,22 @@ function createOfficialEis(db, { clock = () => new Date(), fetcher = fetch, read
                 throw new TypeError('Pembaca EIS mengembalikan status yang tidak dikenal.');
             }
             const error = result.status === 'unavailable' ? text(result.error ?? 'EIS resmi tidak tersedia.') : null;
-            finish.run({ period, status: result.status, attemptedAt, error, snapshot });
+            let prevSnapshot = null;
+            if (snapshot !== null) {
+                const prior = read.get(period);
+                if (prior?.snapshot_json) {
+                    try {
+                        const oldTabs = JSON.parse(prior.snapshot_json)?.tabs;
+                        const newTabs = JSON.parse(snapshot)?.tabs;
+                        if (JSON.stringify(oldTabs) !== JSON.stringify(newTabs)) {
+                            prevSnapshot = prior.snapshot_json;
+                        }
+                    } catch {
+                        // Preserve prior prev_snapshot_json if existing snapshot cannot be compared.
+                    }
+                }
+            }
+            finish.run({ period, status: result.status, attemptedAt, error, snapshot, prevSnapshot });
             return get(period);
         });
         inFlight.set(period, work);
@@ -357,7 +378,18 @@ function createOfficialEis(db, { clock = () => new Date(), fetcher = fetch, read
         }));
     }
 
-    return { get, list, refresh };
+    function getPreviousSnapshot(period) {
+        parseEisPeriod(period);
+        const row = read.get(period);
+        if (!row?.prev_snapshot_json) return null;
+        try {
+            return JSON.parse(row.prev_snapshot_json);
+        } catch {
+            return null;
+        }
+    }
+
+    return { get, list, refresh, getPreviousSnapshot };
 }
 
 module.exports = { createOfficialEis };

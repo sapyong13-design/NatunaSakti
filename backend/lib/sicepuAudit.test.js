@@ -824,7 +824,7 @@ test('evaluateComprehensiveAudit populates inzageReminders and formatBhtMorningW
     });
     assert.equal(alert.caseCount, 1);
     assert.equal(alert.findingCount, 1);
-    assert.ok(alert.text.includes('INZAGE BANDING'));
+    assert.ok(alert.text.includes('INZAGE UPAYA HUKUM'));
     assert.ok(alert.text.includes('10/Pdt.G/2026/PN Ntn'));
     assert.deepEqual(alert.mentions, ['6281211112222@s.whatsapp.net']);
 });
@@ -903,4 +903,254 @@ test('evaluateComprehensiveAudit builds detentionReminders, minutasiReminders, a
     assert.equal(personal.myMinutasi.length, 1);
     assert.ok(personal.text.includes('PENAHANAN KRITIS'));
     assert.ok(personal.text.includes('MINUTASI TENGGAT'));
+});
+
+test('evaluateComprehensiveAudit tracks multi-level Inzage (Banding, Kasasi, PK) & inzageMonitoring stages', () => {
+    const rawAudit = {
+        groups: {
+            appeals_banding: [
+                {
+                    // Already notified 5 calendar days ago -> inside 14-day inzage reading period (monitoring)
+                    perkara_id: 501,
+                    nomor_perkara: '10/Pdt.G/2026/PN Ntn',
+                    permohonan_banding: '2026-12-01',
+                    pemberitahuan_inzage_pembanding: '2026-12-10',
+                    pengiriman_berkas_banding: null,
+                    detil_missing_inzage_count: 0,
+                    panitera_nama: 'Ari Putra',
+                    jurusita_nama: 'Hadry B'
+                },
+                {
+                    // Notified 20 calendar days ago & not sent yet -> siap kirim (monitoring)
+                    perkara_id: 502,
+                    nomor_perkara: '11/Pdt.G/2026/PN Ntn',
+                    permohonan_banding: '2026-11-15',
+                    pemberitahuan_inzage: '2026-11-25',
+                    pengiriman_berkas_banding: null,
+                    detil_missing_inzage_count: 0,
+                    panitera_nama: 'Ari Putra',
+                    jurusita_nama: 'Hadry B'
+                }
+            ],
+            appeals_kasasi: [
+                {
+                    // Real-world Kasasi with missing inzage notice within 7-workday window
+                    perkara_id: 503,
+                    nomor_perkara: '49/Pid.B/2026/PN Ntn',
+                    permohonan_kasasi: '2026-12-10',
+                    pemberitahuan_inzage_kasasi: null,
+                    pengiriman_berkas_kasasi: null,
+                    detil_inzage_date: null,
+                    panitera_nama: 'Yulisman Erika',
+                    jurusita_nama: 'Hadry B'
+                },
+                {
+                    // Kasasi where header col null but detil_inzage_date IS filled -> should go to monitoring, not overdue!
+                    perkara_id: 504,
+                    nomor_perkara: '51/Pid.Sus/2026/PN Ntn',
+                    permohonan_kasasi: '2026-12-01',
+                    pemberitahuan_inzage_kasasi: null,
+                    detil_inzage_date: '2026-12-12',
+                    pengiriman_berkas_kasasi: null,
+                    panitera_nama: 'Yulisman Erika',
+                    jurusita_nama: 'Hadry B'
+                }
+            ],
+            appeals_pk: [
+                {
+                    // PK overdue > 7 workdays
+                    perkara_id: 505,
+                    nomor_perkara: '1/Pid.Sus/2026/PN Ntn',
+                    permohonan_pk: '2026-11-25',
+                    pemberitahuan_inzage_pk: null,
+                    pengiriman_berkas_pk: null,
+                    panitera_nama: 'Ari Putra',
+                    jurusita_nama: 'Hadry B'
+                }
+            ]
+        }
+    };
+
+    const evaluated = evaluateComprehensiveAudit(rawAudit, DEFAULT_AUDIT_RULES, {
+        today: '2026-12-15',
+        currentTime: '08:00'
+    });
+
+    assert.equal(evaluated.inzageReminders.length, 2);
+    const kasasiReminder = evaluated.inzageReminders.find(r => r.nomor_perkara === '49/Pid.B/2026/PN Ntn');
+    assert.ok(kasasiReminder);
+    assert.equal(kasasiReminder.appealLevel, 'Kasasi');
+    assert.ok(kasasiReminder.dueCountdownLabel.includes('hk') || kasasiReminder.dueCountdownLabel.includes('Tenggat'));
+
+    const pkReminder = evaluated.inzageReminders.find(r => r.nomor_perkara === '1/Pid.Sus/2026/PN Ntn');
+    assert.ok(pkReminder);
+    assert.equal(pkReminder.appealLevel, 'PK');
+    assert.equal(pkReminder.stage, 'inzage_overdue');
+    assert.ok(pkReminder.dueCountdownLabel.includes('Lewat'));
+
+    assert.equal(evaluated.inzageMonitoring.length, 3);
+    const periodItem = evaluated.inzageMonitoring.find(m => m.nomor_perkara === '10/Pdt.G/2026/PN Ntn');
+    assert.equal(periodItem.stage, 'inzage_period');
+    assert.ok(periodItem.statusText.includes('Masa Inzage'));
+
+    const doneItem = evaluated.inzageMonitoring.find(m => m.nomor_perkara === '11/Pdt.G/2026/PN Ntn');
+    assert.equal(doneItem.stage, 'inzage_done');
+    assert.ok(/Siap Kirim/i.test(doneItem.statusText));
+
+    const detilFilledKasasi = evaluated.inzageMonitoring.find(m => m.nomor_perkara === '51/Pid.Sus/2026/PN Ntn');
+    assert.ok(detilFilledKasasi);
+    assert.equal(detilFilledKasasi.appealLevel, 'Kasasi');
+
+    assert.equal(evaluated.summary.inzageMonitoringCount, 3);
+    assert.equal(evaluated.summary.activeAppealsCount, 5);
+});
+
+test('evaluateComprehensiveAudit covers appeal steps, Kasasi H-4/SK TMS, dual-party Inzage, cancelled suppression, Verstek PBT, Perdata relaas=0, delegation Jurusita, 24h urgent, and stats inclusion', () => {
+    const rawAudit = {
+        today: '2026-12-17',
+        current_time: '10:00',
+        month_start: '2026-12-01',
+        groups: {
+            first_hearing_docs_month: [
+                {
+                    perkara_id: 901,
+                    nomor_perkara: '28/Pdt.P/2026/PN Ntn',
+                    alur_perkara_id: 2,
+                    tanggal_sidang: '2026-12-21',
+                    relaas_total: 0,
+                    relaas_missing_doc: 0
+                }
+            ],
+            post_decision: [
+                {
+                    perkara_id: 902,
+                    nomor_perkara: '12/Pdt.G/2026/PN Ntn',
+                    alur_perkara_id: 1,
+                    tanggal_putusan: '2026-12-10',
+                    putusan_verstek: 1,
+                    minutasi_date: '2026-12-15',
+                    pbt_date: null,
+                    tanggal_bht: null
+                }
+            ],
+            appeals_banding: [
+                {
+                    perkara_id: 903,
+                    nomor_perkara: '14/Pdt.G/2026/PN Ntn',
+                    alur_perkara_id: 1,
+                    permohonan_banding: '2026-12-08',
+                    penerimaan_memori_banding: '2026-12-10',
+                    penyerahan_memori_banding: null,
+                    pemberitahuan_inzage_pembanding: '2026-12-11',
+                    pemberitahuan_inzage_terbanding: null,
+                    detil_missing_inzage_count: 1,
+                    panitera_pembuat_akta_banding: 'PP Banding'
+                },
+                {
+                    perkara_id: 904,
+                    nomor_perkara: '15/Pdt.G/2026/PN Ntn',
+                    alur_perkara_id: 1,
+                    permohonan_banding: '2026-12-01',
+                    tanggal_cabut: '2026-12-05',
+                    panitera_pembuat_akta_banding: 'PP Cabut'
+                }
+            ],
+            appeals_kasasi: [
+                {
+                    perkara_id: 905,
+                    nomor_perkara: '50/Pid.B/2026/PN Ntn',
+                    alur_perkara_id: 111,
+                    permohonan_kasasi: '2026-12-07', // H+10 -> H-4
+                    penerimaan_memori_kasasi: null
+                },
+                {
+                    perkara_id: 906,
+                    nomor_perkara: '51/Pid.B/2026/PN Ntn',
+                    alur_perkara_id: 111,
+                    permohonan_kasasi: '2026-11-28', // >14 days without memori
+                    penerimaan_memori_kasasi: null
+                },
+                {
+                    perkara_id: 907,
+                    nomor_perkara: '52/Pid.B/2026/PN Ntn',
+                    alur_perkara_id: 111,
+                    permohonan_kasasi: '2026-11-20',
+                    tidak_memenuhi_syarat: 'Y'
+                }
+            ],
+            delegations: [
+                {
+                    perkara_id: 908,
+                    nomor_perkara: '99/Pdt.G/2026/PN Tpi',
+                    pn_asal_text: 'PN Tanjungpinang',
+                    tgl_surat: '2026-12-01',
+                    tgl_relaas: '2026-12-10',
+                    document: null,
+                    relaas_doc: null,
+                    tgl_pengiriman_relaas: null,
+                    jurusita_nama: 'JS Delegasi'
+                }
+            ]
+        },
+        staff_by_perkara: {
+            '901': { panitera: [], jurusita: [{ jurusita_nama: 'JS Relaas' }] },
+            '902': { panitera: [{ panitera_nama: 'PP Verstek' }], jurusita: [{ jurusita_nama: 'JS Verstek' }] },
+            '905': { panitera: [{ panitera_nama: 'PP Kasasi' }], jurusita: [] },
+            '906': { panitera: [{ panitera_nama: 'PP Kasasi TMS' }], jurusita: [] }
+        }
+    };
+
+    const evaluated = evaluateComprehensiveAudit(rawAudit, DEFAULT_AUDIT_RULES, {
+        today: '2026-12-17',
+        currentTime: '10:00'
+    });
+
+    // 1. Perdata current-month relaas = 0 flagged
+    const perdataCase = evaluated.byCase.find(c => c.nomor_perkara === '28/Pdt.P/2026/PN Ntn');
+    assert.ok(perdataCase);
+    assert.ok(perdataCase.findings.some(f => f.ruleId === 'relaas_sidang_pertama' && f.detail.includes('belum memiliki entri')));
+
+    // 2. Verstek waiting PBT
+    const verstekBht = evaluated.bhtReminders.find(b => b.nomor_perkara === '12/Pdt.G/2026/PN Ntn');
+    assert.ok(verstekBht);
+    assert.equal(verstekBht.stage, 'bht_waiting_pbt');
+
+    // 3. Cancelled / TMS suppression
+    assert.equal(evaluated.appealReminders.some(r => r.nomor_perkara === '15/Pdt.G/2026/PN Ntn'), false);
+    assert.equal(evaluated.appealReminders.some(r => r.nomor_perkara === '52/Pid.B/2026/PN Ntn'), false);
+    assert.equal(evaluated.inzageReminders.some(r => r.nomor_perkara === '15/Pdt.G/2026/PN Ntn'), false);
+
+    // 4. Banding partial Inzage side + Memori steps
+    const bandingInz = evaluated.inzageReminders.find(r => r.nomor_perkara === '14/Pdt.G/2026/PN Ntn');
+    assert.ok(bandingInz);
+    assert.equal(bandingInz.slaKind, 'Wajib EIS 7 HK');
+    assert.ok(/Terbanding/i.test(bandingInz.tasks[0]));
+    assert.ok(evaluated.items.some(it => it.nomor_perkara === '14/Pdt.G/2026/PN Ntn' && /Terbanding/i.test(it.detail)));
+    const bandingMem = evaluated.appealReminders.find(r => r.nomor_perkara === '14/Pdt.G/2026/PN Ntn' && r.kind === 'banding_memori');
+    assert.ok(bandingMem);
+    assert.equal(Array.isArray(bandingMem.steps), true);
+    assert.equal(bandingMem.steps.length, 4);
+
+    // 5. Kasasi H-4 vs >14d SK TMS + Kontrol Pra-Kirim Inzage
+    const kasH4 = evaluated.appealReminders.find(r => r.nomor_perkara === '50/Pid.B/2026/PN Ntn' && r.kind === 'kasasi_memori');
+    assert.ok(kasH4);
+    assert.equal(kasH4.dueLabel, 'H-4 Memori');
+    const kasInz = evaluated.inzageReminders.find(r => r.nomor_perkara === '50/Pid.B/2026/PN Ntn');
+    assert.ok(kasInz);
+    assert.equal(kasInz.slaKind, 'Kontrol Pra-Kirim');
+    const kasTms = evaluated.appealReminders.find(r => r.nomor_perkara === '51/Pid.B/2026/PN Ntn' && r.typeLabel === 'Cek Memori / SK TMS');
+    assert.ok(kasTms);
+
+    // 6. Delegation Jurusita attribution + missing document
+    const delRem = evaluated.appealReminders.find(r => r.nomor_perkara === '99/Pdt.G/2026/PN Tpi' && r.kind === 'delegasi');
+    assert.ok(delRem);
+    assert.equal(delRem.typeLabel, 'E-Doc Delegasi');
+    assert.equal(delRem.pnAsal, 'PN Tanjungpinang');
+    assert.ok(delRem.staff.jurusita.some(j => j.jurusita_nama === 'JS Delegasi'));
+
+    // 7. Staff compliance stats include appeal & delegation staff
+    const stats = computeStaffComplianceStats(rawAudit, evaluated);
+    assert.equal(Array.isArray(stats), true);
+    assert.ok(stats.some(p => p.name === 'PP Banding' && p.activeFindings >= 1));
+    assert.ok(stats.some(p => p.name === 'JS Delegasi' && p.activeFindings >= 1));
 });

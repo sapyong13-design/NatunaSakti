@@ -8,10 +8,12 @@ const props = defineProps({
     activePath: { type: String, required: true },
     expandedGroups: { type: Object, required: true },
     showLabels: { type: Boolean, required: true },
+    badges: { type: Object, default: () => ({}) },
     nested: Boolean
 })
 const emit = defineEmits(['toggle-group', 'navigate'])
 const expanded = computed(() => props.showLabels && !!props.expandedGroups[props.item.id])
+const badge = computed(() => props.badges?.[props.item.id] || null)
 
 function containsRoute(item, path) {
     return item.children ? item.children.some(child => containsRoute(child, path)) : item.to === path
@@ -46,23 +48,33 @@ const active = computed(() => containsRoute(props.item, props.activePath))
             :aria-expanded="expanded"
             @click="emit('toggle-group', item.id)"
         >
-            <span class="ns-nav-icon" aria-hidden="true"><Icon :name="item.icon" :size="nested ? 17 : 20" /></span>
-            <span v-if="showLabels" class="ns-nav-label">{{ item.label }}</span>
+            <span class="ns-nav-icon" aria-hidden="true">
+                <Icon :name="item.icon" :size="nested ? 17 : 20" />
+                <span v-if="!showLabels && badge?.dot" class="ns-nav-icon-dot" :class="`is-${badge.dot}`" />
+            </span>
+            <span v-if="showLabels" class="ns-nav-label">
+                <span>{{ item.label }}</span>
+                <span v-if="badge?.dot && !expanded" class="ns-nav-live-dot" :class="`is-${badge.dot}`" :title="badge.title" />
+            </span>
             <span v-if="showLabels" class="ns-nav-chevron" :class="{ 'is-open': expanded }" aria-hidden="true">
                 <Icon name="chevronRight" :size="15" />
             </span>
-            <span v-if="!showLabels" class="ns-nav-tooltip" role="tooltip">{{ item.label }}</span>
+            <span v-if="!showLabels" class="ns-nav-tooltip" role="tooltip">
+                {{ item.label }}<template v-if="badge?.title"> · {{ badge.title }}</template>
+            </span>
         </button>
         <Transition name="ns-subnav">
             <div v-if="expanded" class="ns-nav-children">
                 <SidebarEntry
-                    v-for="child in item.children"
+                    v-for="(child, idx) in item.children"
                     :key="child.id"
                     :item="child"
                     :active-path="activePath"
                     :expanded-groups="expandedGroups"
                     :show-labels="showLabels"
+                    :badges="badges"
                     nested
+                    :style="{ '--sub-idx': idx }"
                     @toggle-group="emit('toggle-group', $event)"
                     @navigate="emit('navigate')"
                 />
@@ -74,12 +86,32 @@ const active = computed(() => containsRoute(props.item, props.activePath))
         :to="item.to"
         class="ns-nav-item"
         :class="{ 'is-active': active, 'ns-nav-nested': nested, 'is-icon-only': !showLabels }"
-        :aria-label="item.label"
+        :aria-label="badge?.title ? `${item.label} — ${badge.title}` : item.label"
+        :title="badge?.title || undefined"
         @click="emit('navigate')"
     >
-        <span class="ns-nav-icon" aria-hidden="true"><Icon :name="item.icon" :size="nested ? 17 : 20" /></span>
-        <span v-if="showLabels" class="ns-nav-label">{{ item.label }}</span>
-        <span v-if="!showLabels" class="ns-nav-tooltip" role="tooltip">{{ item.label }}</span>
+        <span class="ns-nav-icon" aria-hidden="true">
+            <Icon :name="item.icon" :size="nested ? 17 : 20" />
+            <span
+                v-if="!showLabels && (badge?.text || badge?.dot)"
+                class="ns-nav-icon-dot"
+                :class="`is-${badge.tone || badge.dot || 'warn'}`"
+            />
+        </span>
+        <span v-if="showLabels" class="ns-nav-label ns-nav-label-row">
+            <span class="ns-nav-text-wrap">
+                <svg v-if="active" class="ns-shard-arrow" viewBox="0 0 8 10" width="7" height="9" aria-hidden="true">
+                    <polygon points="0,0.5 8,5 0,9.5 2,5" fill="#7DD3FC" />
+                </svg>
+                <span>{{ item.label }}</span>
+            </span>
+            <span v-if="badge?.text" class="ns-nav-live-badge" :class="`is-${badge.tone || 'warn'}`">
+                {{ badge.text }}
+            </span>
+        </span>
+        <span v-if="!showLabels" class="ns-nav-tooltip" role="tooltip">
+            {{ item.label }}<template v-if="badge?.text"> ({{ badge.text }})</template>
+        </span>
     </RouterLink>
 </template>
 
@@ -88,6 +120,76 @@ const active = computed(() => containsRoute(props.item, props.activePath))
 .ns-nav-nested { min-height: 36px; padding-block: 6px; font-size: 0.87rem; }
 .ns-nav-children { margin-inline-start: 4px; }
 .ns-nav-item.is-icon-only { justify-content: center; padding: 10px 8px; }
+.ns-nav-icon { position: relative; display: inline-flex; align-items: center; justify-content: center; }
+.ns-nav-label-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    flex: 1;
+    min-width: 0;
+}
+.ns-nav-text-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+.ns-shard-arrow {
+    flex-shrink: 0;
+    animation: ns-shard-snap 140ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both,
+               ns-shard-breathe 2.4s 260ms ease-in-out infinite;
+    filter: drop-shadow(0 0 4px rgba(125, 211, 252, 0.75));
+}
+.ns-nav-live-badge {
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 20px;
+    height: 18px;
+    padding: 0 6px;
+    border-radius: 999px;
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+}
+.ns-nav-live-badge.is-danger {
+    background: #DC2626;
+    color: #FFFFFF;
+}
+.ns-nav-live-badge.is-warn {
+    background: rgba(245, 158, 11, 0.22);
+    color: #FCD34D;
+    border: 1px solid rgba(245, 158, 11, 0.45);
+}
+.ns-nav-live-dot {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    margin-left: 6px;
+    vertical-align: middle;
+}
+.ns-nav-live-dot.is-danger,
+.ns-nav-icon-dot.is-danger {
+    background: #EF4444;
+    box-shadow: 0 0 6px rgba(239, 68, 68, 0.7);
+}
+.ns-nav-live-dot.is-warn,
+.ns-nav-icon-dot.is-warn {
+    background: #F59E0B;
+}
+.ns-nav-icon-dot {
+    position: absolute;
+    top: -3px;
+    right: -4px;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    border: 1.5px solid #0C1B33;
+}
 .ns-nav-disabled, .ns-nav-disabled:hover {
     background: transparent;
     color: #7D95B5;
@@ -141,6 +243,18 @@ const active = computed(() => containsRoute(props.item, props.activePath))
     opacity: 0;
     transform: translateY(-4px);
 }
+.ns-nav-children > .ns-nav-nested {
+    animation: ns-p3-row-in 170ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both;
+    animation-delay: calc(var(--sub-idx, 0) * 18ms);
+}
+@media (prefers-reduced-motion: reduce) {
+    .ns-nav-children > .ns-nav-nested {
+        animation: none !important;
+    }
+}
+:global(html.ns-reduced-motion) .ns-nav-children > .ns-nav-nested {
+    animation: none !important;
+}
 
 .ns-nav-item.is-icon-only {
     position: relative;
@@ -160,7 +274,6 @@ const active = computed(() => containsRoute(props.item, props.activePath))
     font-weight: 600;
     white-space: nowrap;
     border: 1px solid rgba(56, 189, 248, 0.45);
-    border-left: 3px solid #38BDF8;
     box-shadow: 0 10px 26px -4px rgba(2, 12, 32, 0.55);
     opacity: 0;
     pointer-events: none;

@@ -1,5 +1,26 @@
 const round2 = (value) => Math.round((value + Number.EPSILON) * 100) / 100;
 
+const HISTORICAL_PREFIXES = [
+    /^penginputan\b/i,
+    /^penetapan\b/i,
+    /^penyelesaian perkara tepat waktu$/i,
+    /^jangka waktu\b/i,
+    /^pengiriman berkas\b/i,
+    /^kepatuhan penundaan jadwal sidang$/i,
+    /^pemberitahuan putusan/i,
+    /^unggah putusan akhir$/i,
+    /^pelaksanaan minutasi$/i,
+    /^pelaksanaan mediasi$/i,
+    /^tanda tangan elektronik\b/i
+]
+
+export function isIndicatorFixable(tabId, label) {
+    const clean = String(label || '').trim()
+    if (!clean) return false
+    if (HISTORICAL_PREFIXES.some(re => re.test(clean))) return false
+    return true
+}
+
 export function opportunityKey(tabId, label) {
     return `${tabId}|${label}`;
 }
@@ -49,6 +70,7 @@ export function buildLostOpportunities(computedScore) {
             const newPeroleh = Math.min(comp.maks, round2(comp.peroleh + lostPoints));
             const aspectAfter = round2(100 * newPeroleh / comp.maks);
             const totalImpactPp = round2((aspectAfter - aspectBefore) / componentCount);
+            const fixable = isIndicatorFixable(comp.id, el.label)
             items.push({
                 key: opportunityKey(comp.id, el.label),
                 tabId: comp.id,
@@ -58,7 +80,9 @@ export function buildLostOpportunities(computedScore) {
                 lostPoints,
                 aspectBefore,
                 aspectAfter,
-                totalImpactPp
+                totalImpactPp,
+                fixable,
+                fixLabel: fixable ? 'Bisa Diperbaiki' : 'Terlambat Historis'
             });
         }
     }
@@ -105,4 +129,35 @@ export function simulateEisScore(computedScore, selectedKeys = []) {
         deltaPp,
         byComponent
     };
+}
+
+export function buildMonevSummaryText({ periodLabel = '', totalScoreText = '', aspectSummaries = [], lostOpportunities = [], reconcile = null } = {}) {
+    const lines = [
+        `RINGKASAN MONEV EIS BADILUM — PENGADILAN NEGERI NATUNA`,
+        `Periode: ${periodLabel} | Skor Implementasi SIPP: ${totalScoreText || '—'}`
+    ];
+    if (aspectSummaries.length) {
+        lines.push(`Rincian Aspek: ${aspectSummaries.map(a => `${a.label} ${a.pctText}`).join(' · ')}`);
+    }
+    if (reconcile?.summary) {
+        lines.push(
+            `Pemindaian SIPP Lokal: ${reconcile.summary.totalFindings} temuan (${reconcile.summary.uniqueCases} perkara) · ` +
+            `${reconcile.summary.fixableCount} bisa diperbaiki · ${reconcile.summary.fixedWaitingEisCount} sudah diperbaiki pasca-snapshot.`
+        );
+    }
+    if (lostOpportunities.length) {
+        lines.push('', 'Prioritas Indikator Kehilangan Poin:');
+        for (const item of lostOpportunities.slice(0, 8)) {
+            const tag = item.fixable ? '[Bisa Diperbaiki]' : '[Historis]';
+            lines.push(`• ${item.label} (${item.tabId}): −${item.lostPoints} poin (+${item.totalImpactPp} pp) ${tag}`);
+        }
+    }
+    const actionable = (reconcile?.allFindings || []).filter(f => f.state === 'review' && f.fixable).slice(0, 15);
+    if (actionable.length) {
+        lines.push('', 'Daftar Perkara yang Masih Bisa Dilengkapi:');
+        for (const f of actionable) {
+            lines.push(`• ${f.nomorPerkara || 'Satker'} [${f.label}]${f.pp ? ` — PP: ${f.pp}` : ''}: ${f.note}`);
+        }
+    }
+    return lines.join('\n');
 }

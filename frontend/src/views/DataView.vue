@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch, nextTick, provide } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import PageHeader from '../components/shell/PageHeader.vue'
 import StatsStrip from '../components/dashboard/StatsStrip.vue'
@@ -39,6 +39,11 @@ const viewMode = ref('table') // table, kanban
 const route = useRoute()
 const router = useRouter()
 const globalToast = useToast()
+
+const dashboardTab = ref(route.query.tab === 'leaderboard' ? 'leaderboard' : 'data')
+const leaderboardRole = ref(route.query.role === 'panitera' ? 'panitera' : 'hakim')
+provide('nsDashboardActiveTab', dashboardTab)
+provide('nsLeaderboardRole', leaderboardRole)
 
 const defaultFilters = createDefaultFilters()
 const search = ref(defaultFilters.search)
@@ -102,6 +107,8 @@ function applyRouteState() {
     viewMode.value = state.viewMode
     density.value = state.density
     currentPage.value = state.page
+    dashboardTab.value = route.query.tab === 'leaderboard' ? 'leaderboard' : 'data'
+    leaderboardRole.value = route.query.role === 'panitera' ? 'panitera' : 'hakim'
     nextTick(() => {
         syncingRouteState = false
     })
@@ -118,9 +125,17 @@ function syncRouteState() {
         density: density.value,
         page: currentPage.value
     })
+    if (dashboardTab.value === 'leaderboard') {
+        query.tab = 'leaderboard'
+        if (leaderboardRole.value === 'panitera') query.role = 'panitera'
+    }
     if (typeof route.query.perkara === 'string') query.perkara = route.query.perkara
     router.replace({ query })
 }
+
+watch([dashboardTab, leaderboardRole], () => {
+    syncRouteState()
+})
 
 const todayWibIso = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Asia/Jakarta',
@@ -422,6 +437,22 @@ function handleRefresh() {
     window.dispatchEvent(new CustomEvent('sipp-synced', { detail: { source: 'dashboard' } }))
 }
 
+const selectedRowIndex = computed(() => {
+    if (!selectedRow.value) return -1
+    const selId = selectedRow.value.id
+    const selNum = selectedRow.value.nomor_perkara
+    return paginatedRows.value.findIndex(r => (selId && r.id === selId) || (selNum && r.nomor_perkara === selNum))
+})
+
+function navigateSelectedRow(delta) {
+    const idx = selectedRowIndex.value
+    if (idx === -1) return
+    const nextIdx = idx + delta
+    if (nextIdx >= 0 && nextIdx < paginatedRows.value.length) {
+        selectedRow.value = paginatedRows.value[nextIdx]
+    }
+}
+
 // Save scroll position before opening detail panel
 function handleRowClick(row) {
     scrollPosition.value = window.pageYOffset || document.documentElement.scrollTop
@@ -495,7 +526,7 @@ onUnmounted(() => {
     <div class="ns-dashboard-view">
         <PageHeader
             title="Dashboard Perkara"
-            sub="Register perkara PN Natuna (auto-sinkron SIPP tiap 10 menit)"
+            sub="Register Perkara Pengadilan Negeri Natuna"
         >
             <StatsStrip :stats="stats" />
         </PageHeader>
@@ -525,49 +556,51 @@ onUnmounted(() => {
             </button>
         </template>
         <template #data>
-        <Transition name="ns-pop">
-        <div v-if="showAnalytics" class="ns-c-cards-row">
-            <div class="ns-c-trend-wrapper">
-                <TrendCard
-                    :data="trendData"
-                    :mode="filterTahun ? 'monthly' : 'yearly'"
-                    :year="Number(filterTahun) || new Date().getFullYear()"
-                    @period-click="onMonthClick"
-                />
-            </div>
-            <div class="ns-c-side-cards">
-                <div class="ns-c-avg-card" :class="{ 'is-dark': isDark }">
-                    <div class="ns-c-avg-head">
-                        <span class="ns-stat-label">Rata-Rata Minutasi</span>
-                        <span class="ns-c-avg-tag">3 Tahun</span>
+        <div class="ns-analytics-accordion" :class="{ 'is-open': showAnalytics }" :aria-hidden="!showAnalytics">
+            <div class="ns-analytics-accordion-inner">
+                <div class="ns-c-cards-row">
+                    <div class="ns-c-trend-wrapper">
+                        <TrendCard
+                            :data="trendData"
+                            :mode="filterTahun ? 'monthly' : 'yearly'"
+                            :year="Number(filterTahun) || new Date().getFullYear()"
+                            @period-click="onMonthClick"
+                        />
                     </div>
-                    <div class="ns-c-avg-rows">
-                        <div v-for="item in avgBars" :key="item.key" class="ns-c-avg-row" :class="`ns-c-avg-${item.key}`">
-                            <span class="ns-c-avg-dot" aria-hidden="true"></span>
-                            <span class="ns-c-avg-type">{{ item.label }}</span>
-                            <div class="ns-c-avg-track" aria-hidden="true">
-                                <div class="ns-c-avg-fill" :style="{ width: `${item.pct}%` }"></div>
+                    <div class="ns-c-side-cards">
+                        <div class="ns-c-avg-card" :class="{ 'is-dark': isDark }">
+                            <div class="ns-c-avg-head">
+                                <span class="ns-stat-label">Rata-Rata Minutasi</span>
+                                <span class="ns-c-avg-tag">3 Tahun</span>
                             </div>
-                            <span class="ns-c-avg-value">
-                                <template v-if="item.num > 0">{{ item.num }} <span class="ns-unit-soft">{{ item.unit }}</span></template>
-                                <template v-else>—</template>
-                            </span>
+                            <div class="ns-c-avg-rows">
+                                <div v-for="item in avgBars" :key="item.key" class="ns-c-avg-row" :class="`ns-c-avg-${item.key}`">
+                                    <span class="ns-c-avg-dot" aria-hidden="true"></span>
+                                    <span class="ns-c-avg-type">{{ item.label }}</span>
+                                    <div class="ns-c-avg-track" aria-hidden="true">
+                                        <div class="ns-c-avg-fill ns-telemetry-fill" :style="{ width: `${item.pct}%` }"></div>
+                                    </div>
+                                    <span class="ns-c-avg-value">
+                                        <template v-if="item.num > 0">{{ item.num }} <span class="ns-unit-soft">{{ item.unit }}</span></template>
+                                        <template v-else>—</template>
+                                    </span>
+                                </div>
+                            </div>
                         </div>
+                        <MiniStatCard
+                            label="Rasio Minutasi"
+                            :value="minutasiRatio.rate"
+                            unit="%"
+                            :delta-text="minutasiRatio.deltaText"
+                            delta-trend="up"
+                            delta-icon="fileCheck"
+                        />
                     </div>
                 </div>
-                <MiniStatCard
-                    label="Rasio Minutasi"
-                    :value="minutasiRatio.rate"
-                    unit="%"
-                    :delta-text="minutasiRatio.deltaText"
-                    delta-trend="up"
-                    delta-icon="fileCheck"
-                />
             </div>
         </div>
-        </Transition>
 
-        <div class="ns-toolbar" :class="{ 'is-mobile-filters-collapsed': !mobileFiltersOpen }">
+        <div class="ns-toolbar" :class="{ 'is-mobile-filters-collapsed': !mobileFiltersOpen, 'ns-radar-scan-active': loading }">
             <div class="ns-toolbar-top-mobile">
                 <ToolbarFilters
                     v-model:search="search"
@@ -597,17 +630,23 @@ onUnmounted(() => {
                         :class="{ 'is-open': viewMenuOpen }"
                         :aria-expanded="viewMenuOpen"
                         aria-haspopup="dialog"
+                        aria-label="Pengaturan tampilan dan kerapatan tabel"
+                        title="Tampilan & kerapatan tabel"
                         @click.stop="viewMenuOpen = !viewMenuOpen"
                     >
-                        <Icon :name="viewMode === 'kanban' ? 'layoutGrid' : 'table'" :size="14" />
-                        <span>Tampilan</span>
-                        <Icon name="chevronDown" :size="13" />
+                        <Icon :name="viewMode === 'kanban' ? 'layoutGrid' : 'table'" :size="15" />
+                        <Icon name="chevronDown" :size="12" />
                     </button>
                     <Transition name="ns-pop">
                         <div v-if="viewMenuOpen" class="ns-view-popover" role="dialog" aria-label="Pengaturan tampilan tabel">
                             <div class="ns-view-pop-section">
                                 <span class="ns-view-pop-label">Mode</span>
-                                <div class="ns-view-pop-seg">
+                                <div class="ns-view-pop-seg is-two">
+                                    <span
+                                        class="ns-view-pop-glider"
+                                        :style="{ transform: viewMode === 'kanban' ? 'translateX(calc(100% + 4px))' : 'translateX(0)' }"
+                                        aria-hidden="true"
+                                    />
                                     <button
                                         type="button"
                                         class="ns-view-pop-btn"
@@ -630,7 +669,12 @@ onUnmounted(() => {
                             </div>
                             <div class="ns-view-pop-section">
                                 <span class="ns-view-pop-label">Kerapatan</span>
-                                <div class="ns-view-pop-seg">
+                                <div class="ns-view-pop-seg is-three">
+                                    <span
+                                        class="ns-view-pop-glider"
+                                        :style="{ transform: density === 'compact' ? 'translateX(0)' : density === 'spacious' ? 'translateX(calc(200% + 8px))' : 'translateX(calc(100% + 4px))' }"
+                                        aria-hidden="true"
+                                    />
                                     <button
                                         type="button"
                                         class="ns-view-pop-btn"
@@ -669,7 +713,7 @@ onUnmounted(() => {
             <div class="ns-filter-summary-main">
                 <span class="ns-filter-summary-label">Filter</span>
                 <strong>{{ activeFilterSummary }}</strong>
-                <div v-if="activeFilterChips.length" class="ns-filter-chip-list">
+                <TransitionGroup v-if="activeFilterChips.length" name="ns-chip-anim" tag="div" class="ns-filter-chip-list">
                     <button
                         v-for="chip in activeFilterChips"
                         :key="chip.key"
@@ -681,7 +725,7 @@ onUnmounted(() => {
                         {{ chip.label }}
                         <span aria-hidden="true">x</span>
                     </button>
-                </div>
+                </TransitionGroup>
             </div>
             <div class="ns-filter-summary-meta">
                 <span>{{ filtered.length }} dari {{ rows.length }}</span>
@@ -695,7 +739,12 @@ onUnmounted(() => {
             </div>
         </div>
 
-        <div v-if="attentionStats.length" class="ns-attention-strip" aria-label="Peringatan operasional dashboard">
+        <div
+            v-if="attentionStats.length"
+            class="ns-attention-strip"
+            :class="{ 'is-table-attached': viewMode === 'table' && !loading && filtered.length > 0 }"
+            aria-label="Peringatan operasional dashboard"
+        >
             <component
                 :is="item.clickable ? 'button' : 'div'"
                 v-for="item in attentionStats"
@@ -743,26 +792,31 @@ onUnmounted(() => {
             @action="handleEmptyAction"
         />
         <template v-else>
-            <!-- Table View -->
-            <PerkaraTable
-                v-if="viewMode === 'table'"
-                :rows="paginatedRows"
-                :start-index="(currentPage - 1) * itemsPerPage"
-                :upcoming-perkara-numbers="upcomingPerkaraNumbers"
-                :selected-id="selectedRow?.id ?? selectedRow?.nomor_perkara ?? null"
-                :density="density"
-                :sort-by="sortBy"
-                :sort-dir="sortDir"
-                @row-click="handleRowClick"
-                @menu-action="handleMenuAction"
-                @sort="toggleSort"
-            />
-            <!-- Kanban View -->
-            <KanbanBoard
-                v-else
-                :rows="filtered"
-                @row-click="handleRowClick"
-            />
+            <Transition :name="viewMode === 'kanban' ? 'ns-view-wipe' : 'ns-view-wipe-back'" mode="out-in">
+                <!-- Table View -->
+                <PerkaraTable
+                    v-if="viewMode === 'table'"
+                    key="table"
+                    :rows="paginatedRows"
+                    :total-count="filtered.length"
+                    :start-index="(currentPage - 1) * itemsPerPage"
+                    :upcoming-perkara-numbers="upcomingPerkaraNumbers"
+                    :selected-id="selectedRow?.id ?? selectedRow?.nomor_perkara ?? null"
+                    :density="density"
+                    :sort-by="sortBy"
+                    :sort-dir="sortDir"
+                    @row-click="handleRowClick"
+                    @menu-action="handleMenuAction"
+                    @sort="toggleSort"
+                />
+                <!-- Kanban View -->
+                <KanbanBoard
+                    v-else
+                    key="kanban"
+                    :rows="filtered"
+                    @row-click="handleRowClick"
+                />
+            </Transition>
 
             <!-- Pagination (only for table view) -->
             <div v-if="viewMode === 'table' && totalPages > 1" class="ns-pagination">
@@ -833,7 +887,11 @@ onUnmounted(() => {
         <DetailPanel
             :row="selectedRow"
             :open="!!selectedRow"
+            :has-prev="selectedRowIndex > 0"
+            :has-next="selectedRowIndex >= 0 && selectedRowIndex < paginatedRows.length - 1"
+            :position-label="selectedRowIndex >= 0 ? `${(currentPage - 1) * itemsPerPage + selectedRowIndex + 1}/${filtered.length}` : ''"
             @close="closeCaseDetail"
+            @navigate="navigateSelectedRow"
             @deleted="onRowDeleted"
         />
     </div>
@@ -895,6 +953,67 @@ onUnmounted(() => {
     border-color: var(--p3-cyan, var(--accent));
     color: var(--accent);
     background: var(--control-hover, var(--surface-2));
+}
+
+.ns-analytics-accordion {
+    display: grid;
+    grid-template-rows: 0fr;
+    opacity: 0;
+    pointer-events: none;
+    margin-bottom: 0;
+    transition: grid-template-rows 250ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)), opacity 190ms var(--p3-ease, ease), margin-bottom 250ms var(--p3-ease, ease);
+}
+
+.ns-analytics-accordion.is-open {
+    grid-template-rows: 1fr;
+    opacity: 1;
+    pointer-events: auto;
+    margin-bottom: 14px;
+}
+
+.ns-analytics-accordion-inner {
+    overflow: hidden;
+    min-height: 0;
+}
+
+.ns-view-wipe-enter-active,
+.ns-view-wipe-back-enter-active {
+    transition: opacity 180ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)), transform 180ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)), clip-path 180ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1));
+}
+.ns-view-wipe-leave-active,
+.ns-view-wipe-back-leave-active {
+    transition: opacity 90ms ease-in, transform 90ms ease-in;
+}
+.ns-view-wipe-enter-from {
+    opacity: 0;
+    transform: translateX(10px);
+    clip-path: polygon(3% 0, 100% 0, 100% 100%, 0 100%);
+}
+.ns-view-wipe-back-enter-from {
+    opacity: 0;
+    transform: translateX(-10px);
+    clip-path: polygon(0 0, 97% 0, 100% 100%, 0 100%);
+}
+.ns-view-wipe-enter-to,
+.ns-view-wipe-back-enter-to {
+    opacity: 1;
+    transform: translateX(0);
+    clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%);
+}
+.ns-view-wipe-leave-to { opacity: 0; transform: translateX(-6px); }
+.ns-view-wipe-back-leave-to { opacity: 0; transform: translateX(6px); }
+
+.ns-chip-anim-enter-active,
+.ns-chip-anim-move {
+    transition: opacity 160ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)), transform 160ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1));
+}
+.ns-chip-anim-leave-active {
+    transition: opacity 110ms ease-in, transform 110ms ease-in;
+}
+.ns-chip-anim-enter-from,
+.ns-chip-anim-leave-to {
+    opacity: 0;
+    transform: translateY(-3px) scale(0.92);
 }
 
 .ns-c-avg-card {
@@ -1179,6 +1298,19 @@ onUnmounted(() => {
     margin-bottom: 12px;
 }
 
+.ns-attention-strip.is-table-attached {
+    margin-bottom: 0;
+    border-bottom: 0;
+    border-bottom-left-radius: 0;
+    border-bottom-right-radius: 0;
+}
+
+.ns-attention-strip.is-table-attached + :deep(.ns-register) {
+    border-top-left-radius: 0;
+    border-top-right-radius: 0;
+    border-top: 1px solid var(--border-soft, var(--border));
+}
+
 .ns-attention-item {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;
@@ -1454,6 +1586,7 @@ onUnmounted(() => {
 }
 
 .ns-view-pop-seg {
+    position: relative;
     display: grid;
     grid-auto-flow: column;
     grid-auto-columns: 1fr;
@@ -1464,7 +1597,30 @@ onUnmounted(() => {
     border: 1px solid var(--border);
 }
 
+.ns-view-pop-glider {
+    position: absolute;
+    top: 3px;
+    bottom: 3px;
+    left: 3px;
+    border-radius: 6px;
+    background: var(--bg-2);
+    box-shadow: 0 1px 3px rgba(12, 27, 51, 0.14);
+    pointer-events: none;
+    z-index: 0;
+    transition: transform 180ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1));
+}
+
+.ns-view-pop-seg.is-two .ns-view-pop-glider {
+    width: calc(50% - 5px);
+}
+
+.ns-view-pop-seg.is-three .ns-view-pop-glider {
+    width: calc((100% - 14px) / 3);
+}
+
 .ns-view-pop-btn {
+    position: relative;
+    z-index: 1;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -1480,13 +1636,11 @@ onUnmounted(() => {
     font-size: 0.8rem;
     font-weight: 600;
     cursor: pointer;
-    transition: background 140ms ease, color 140ms ease;
+    transition: color 140ms ease;
 }
 
 .ns-view-pop-btn.is-active {
-    background: var(--bg-2);
     color: var(--accent);
-    box-shadow: 0 1px 3px rgba(12, 27, 51, 0.14);
 }
 
 .ns-dashboard-view {
@@ -1732,6 +1886,67 @@ onUnmounted(() => {
     background: var(--control-hover, var(--surface-2));
 }
 
+.ns-analytics-accordion {
+    display: grid;
+    grid-template-rows: 0fr;
+    opacity: 0;
+    pointer-events: none;
+    margin-bottom: 0;
+    transition: grid-template-rows 250ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)), opacity 190ms var(--p3-ease, ease), margin-bottom 250ms var(--p3-ease, ease);
+}
+
+.ns-analytics-accordion.is-open {
+    grid-template-rows: 1fr;
+    opacity: 1;
+    pointer-events: auto;
+    margin-bottom: 14px;
+}
+
+.ns-analytics-accordion-inner {
+    overflow: hidden;
+    min-height: 0;
+}
+
+.ns-view-wipe-enter-active,
+.ns-view-wipe-back-enter-active {
+    transition: opacity 180ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)), transform 180ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)), clip-path 180ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1));
+}
+.ns-view-wipe-leave-active,
+.ns-view-wipe-back-leave-active {
+    transition: opacity 90ms ease-in, transform 90ms ease-in;
+}
+.ns-view-wipe-enter-from {
+    opacity: 0;
+    transform: translateX(10px);
+    clip-path: polygon(3% 0, 100% 0, 100% 100%, 0 100%);
+}
+.ns-view-wipe-back-enter-from {
+    opacity: 0;
+    transform: translateX(-10px);
+    clip-path: polygon(0 0, 97% 0, 100% 100%, 0 100%);
+}
+.ns-view-wipe-enter-to,
+.ns-view-wipe-back-enter-to {
+    opacity: 1;
+    transform: translateX(0);
+    clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%);
+}
+.ns-view-wipe-leave-to { opacity: 0; transform: translateX(-6px); }
+.ns-view-wipe-back-leave-to { opacity: 0; transform: translateX(6px); }
+
+.ns-chip-anim-enter-active,
+.ns-chip-anim-move {
+    transition: opacity 160ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)), transform 160ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1));
+}
+.ns-chip-anim-leave-active {
+    transition: opacity 110ms ease-in, transform 110ms ease-in;
+}
+.ns-chip-anim-enter-from,
+.ns-chip-anim-leave-to {
+    opacity: 0;
+    transform: translateY(-3px) scale(0.92);
+}
+
 @media (max-width: 1024px) {
     .ns-c-cards-row {
         grid-template-columns: 1fr;
@@ -1788,21 +2003,22 @@ onUnmounted(() => {
         min-width: 0;
     }
 
-    .ns-toolbar :deep(.ns-filter-chip) {
-        max-height: 48px;
+    .ns-toolbar :deep(.ns-connected-filters) {
+        max-height: 120px;
         opacity: 1;
         transition: max-height 180ms ease, opacity 160ms ease, margin 180ms ease;
     }
 
-    .ns-toolbar.is-mobile-filters-collapsed :deep(.ns-filter-chip) {
+    .ns-toolbar.is-mobile-filters-collapsed :deep(.ns-connected-filters) {
         max-height: 0;
         opacity: 0;
         overflow: hidden;
         pointer-events: none;
         margin: -4px 0;
+        border-width: 0;
     }
 
-    .ns-toolbar:not(.is-mobile-filters-collapsed) .ns-toolbar-top-mobile :deep(.ns-filter-chip) {
+    .ns-toolbar:not(.is-mobile-filters-collapsed) .ns-toolbar-top-mobile :deep(.ns-connected-filters) {
         grid-column: 1 / -1;
     }
 

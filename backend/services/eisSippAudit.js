@@ -1,6 +1,7 @@
 const { execFile } = require('node:child_process');
 const path = require('node:path');
 const { currentEisDay } = require('../lib/eisPeriod');
+const { buildLocalCaseLookup } = require('../lib/eisHelpers');
 
 const readerPath = path.join(__dirname, '../scripts/read-sipp-db.py');
 const witnessChecks = [
@@ -13,9 +14,10 @@ const witnessChecks = [
     ['Alamat terisi', row => !!row.has_address]
 ];
 
-function readMonthlyAudit(kind, period) {
+function execMonthlyAuditOnce(kind, period) {
+    const pyBin = process.env.NATUNASAKTI_PYTHON || 'python';
     return new Promise((resolve, reject) => {
-        execFile('python', [readerPath, '--eis-audit', kind, period], {
+        execFile(pyBin, [readerPath, '--eis-audit', kind, period], {
             encoding: 'utf8', windowsHide: true, timeout: 30000, maxBuffer: 4 * 1024 * 1024
         }, (error, stdout) => {
             if (error) return reject(Object.assign(new Error('Pembacaan audit SIPP lokal gagal.'), { code: 'SIPP_AUDIT_READ' }));
@@ -32,6 +34,16 @@ function readMonthlyAudit(kind, period) {
     });
 }
 
+async function readMonthlyAudit(kind, period) {
+    try {
+        return await execMonthlyAuditOnce(kind, period);
+    } catch (firstErr) {
+        if (firstErr?.code !== 'SIPP_AUDIT_READ') throw firstErr;
+        await new Promise(resolve => setTimeout(resolve, 600));
+        return execMonthlyAuditOnce(kind, period);
+    }
+}
+
 // Nama berkas BAS SIPP berakhir dengan epoch unix waktu berkas dibuat, dan SIPP tidak
 // menyimpan kolom unggahan terpisah. Dipakai sebagai waktu unggah: jumlah BAS per bulan
 // dengan aturan ini cocok dengan Jumlah EIS pada 12 bulan 2026.
@@ -41,18 +53,38 @@ function basUploadedAt(docPath) {
     return Number.isFinite(seconds) && seconds >= 1_000_000_000 ? new Date(seconds * 1000).toISOString() : null;
 }
 
-async function getMonthlySippAudit(db, kind, period, { read = readMonthlyAudit, now = new Date(), snapshotAt = null } = {}) {
-    const source = await read(kind, period);
+function evaluateMonthlySippAuditData(db, kind, source, { now = new Date(), snapshotAt = null, staffMap = null } = {}) {
     const today = currentEisDay(now);
     const snapshotDay = snapshotAt ? currentEisDay(new Date(snapshotAt)) : null;
-    const local = db.prepare('SELECT id FROM perkara WHERE nomor_perkara = ? AND sipp_synced = 1');
-    const caseLink = row => ({ sourceId: row.id, id: local.get(row.nomor_perkara)?.id ?? null, nomorPerkara: row.nomor_perkara });
+    const resolveCaseMeta = buildLocalCaseLookup(db);
+    const sharedStaff = staffMap || source?.staff || {};
+    const caseLink = row => {
+        const meta = resolveCaseMeta(row.nomor_perkara, row.staff || sharedStaff[row.nomor_perkara] || null);
+        return {
+            sourceId: row.id,
+            id: meta.id,
+            nomorPerkara: row.nomor_perkara,
+            track: meta.track,
+            hakim: meta.hakim,
+            pp: meta.pp,
+            js: meta.js,
+            hasWaContact: meta.hasWaContact
+        };
+    };
     const rows = (kind === 'witness' ? source.entries : source).map(row => {
         const common = caseLink(row);
         if (kind === 'witness') {
             const missing = witnessChecks.filter(([, check]) => !check(row)).map(([label]) => label);
-            return { ...common, nama: row.nama, jenisSaksi: row.jenis_saksi, tanggalInput: row.diinput_tanggal,
-                missing, qaCount: Number(row.qa_count), qaComplete: Number(row.qa_complete) };
+            return {
+                ...common,
+                nama: row.nama,
+                jenisSaksi: row.jenis_saksi,
+                tanggalInput: row.diinput_tanggal,
+                missing,
+                qaCount: Number(row.qa_count),
+                qaComplete: Number(row.qa_complete),
+                fixable: missing.length > 0
+            };
         }
         const tanggal = row.tanggal_sidang.slice(0, 10);
         const trimmedPath = typeof row.doc_path === 'string' ? row.doc_path.trim() : '';
@@ -66,47 +98,98 @@ async function getMonthlySippAudit(db, kind, period, { read = readMonthlyAudit, 
         const countedByEis = uploadedAt && snapshotAt ? uploadedAt <= snapshotAt : null;
         const futureSession = countedByEis === true && snapshotDay !== null && tanggal > snapshotDay;
         const earlyUpload = row.upload_state === 'registered' && !futureSession && uploadDay !== null && uploadDay < tanggal;
-        return { ...common, tanggal, agenda: row.agenda, uploadState: row.upload_state, docExt, docName, nonPdf,
-            uploadedAt, uploadDay, countedByEis,
+        const uploadedAfterSnapshot = row.upload_state === 'registered' && countedByEis === false && !nonPdf && !earlyUpload && !futureSession;
+        const missingPast = tanggal < today && row.upload_state !== 'registered';
+        const fixable = Boolean(earlyUpload || nonPdf || missingPast || (futureSession && tanggal <= today));
+        return {
+            ...common,
+            tanggal,
+            agenda: row.agenda,
+            uploadState: row.upload_state,
+            docExt,
+            docName,
+            nonPdf,
+            uploadedAt,
+            uploadDay,
+            countedByEis,
+            uploadedAfterSnapshot,
             // BAS untuk sidang yang belum terlaksana, diunggah sebelum hari sidang, atau bukan PDF dinilai Tidak.
-            futureSession, earlyUpload,
+            futureSession,
+            earlyUpload,
+            fixable,
             scheduleState: tanggal > today ? 'future' : tanggal === today ? 'today' : 'past',
-            hasTemplateContent: !!row.has_template_content, hasHearingDetail: !!row.has_hearing_detail,
-            hasTemplateQa: !!row.has_template_qa, hasTemplateClosing: !!row.has_template_closing };
+            hasTemplateContent: !!row.has_template_content,
+            hasHearingDetail: !!row.has_hearing_detail,
+            hasTemplateQa: !!row.has_template_qa,
+            hasTemplateClosing: !!row.has_template_closing
+        };
     });
+
+    const incompleteByCase = new Map();
+    if (kind === 'witness') {
+        for (const r of rows) {
+            if (!r.missing?.length) continue;
+            if (!incompleteByCase.has(r.nomorPerkara)) incompleteByCase.set(r.nomorPerkara, new Set());
+            for (const f of r.missing) incompleteByCase.get(r.nomorPerkara).add(f);
+        }
+    }
+
     const summary = kind === 'witness' ? {
-        total: rows.length, cases: new Set(rows.map(row => row.nomorPerkara)).size,
+        total: rows.length,
+        cases: new Set(rows.map(row => row.nomorPerkara)).size,
         incomplete: rows.filter(row => row.missing.length).length,
         noQa: rows.filter(row => row.qaCount === 0).length,
         incompleteQa: rows.filter(row => row.qaCount > row.qaComplete).length
     } : {
-        total: rows.length, registered: rows.filter(row => row.uploadState === 'registered').length,
+        total: rows.length,
+        registered: rows.filter(row => row.uploadState === 'registered').length,
         nonPdf: rows.filter(row => row.nonPdf).length,
         empty: rows.filter(row => row.uploadState === 'empty').length,
         unknown: rows.filter(row => row.uploadState === 'unknown').length,
         content: rows.filter(row => row.hasTemplateContent || row.hasHearingDetail || row.hasTemplateQa || row.hasTemplateClosing).length,
         counted: rows.filter(row => row.countedByEis === true).length,
+        uploadedAfterSnapshot: rows.filter(row => row.uploadedAfterSnapshot).length,
         futureSessions: rows.filter(row => row.futureSession).length,
         earlyUploads: rows.filter(row => row.earlyUpload).length,
         invalidCounted: rows.filter(row => row.countedByEis === true && (row.futureSession || row.earlyUpload || Boolean(row.nonPdf))).length,
         uploadUnknown: rows.filter(row => row.uploadState === 'registered' && row.countedByEis === null).length
     };
-    const hearings = kind === 'witness' ? source.hearings.map(row => ({
-        ...caseLink(row), tanggal: row.tanggal_sidang.slice(0, 10), agenda: row.agenda,
-        witnessCount: Number(row.witness_count), recorded: Number(row.named_count) > 0,
-        upcoming: row.tanggal_sidang.slice(0, 10) > today
-    })) : null;
+    const hearings = kind === 'witness' ? source.hearings.map(row => {
+        const missingFields = Array.from(incompleteByCase.get(row.nomor_perkara) || []);
+        const recorded = Number(row.named_count) > 0;
+        const tanggal = row.tanggal_sidang.slice(0, 10);
+        const upcoming = tanggal > today;
+        return {
+            ...caseLink(row),
+            tanggal,
+            agenda: row.agenda,
+            witnessCount: Number(row.witness_count),
+            recorded,
+            missingFields,
+            fixable: (!recorded && tanggal <= today) || missingFields.length > 0,
+            upcoming
+        };
+    }) : null;
     const cohort = hearings && {
-        rows: hearings.sort((a, b) => Number(a.recorded) - Number(b.recorded)), total: hearings.length,
-        recorded: hearings.filter(row => row.recorded).length
+        rows: hearings.sort((a, b) => Number(a.recorded) - Number(b.recorded) || b.missingFields.length - a.missingFields.length),
+        total: hearings.length,
+        recorded: hearings.filter(row => row.recorded).length,
+        sesuai: hearings.filter(row => row.recorded && row.missingFields.length === 0).length,
+        tidak: hearings.filter(row => (!row.recorded && !row.upcoming) || row.missingFields.length > 0).length
     };
     return {
-        status: 'partial', findings: [],
+        status: 'partial',
+        findings: [],
         reason: kind === 'witness'
-            ? 'Pembanding lokal memakai jadwal dengan agenda yang menyebut saksi dan memeriksa apakah perkaranya punya catatan saksi bernama. Ini bukan daftar resmi Badilum.'
+            ? 'Pembanding lokal memakai jadwal dengan agenda yang menyebut saksi dan memeriksa apakah perkaranya punya catatan saksi bernama serta kelengkapan kolomnya.'
             : `Berdasarkan tanggal sidang. Unggahan tercatat jika SIPP lokal menyimpan rujukan berkas BAS; keberadaan fisik berkas dan penerimaan oleh MIS tidak diperiksa.${snapshotDay ? ` Jumlah lokal menghitung BAS yang diunggah sampai ${snapshotDay} (waktu snapshot EIS).` : ''}`,
-        context: { kind, rows, summary, cohort, snapshotAt, checkedAt: new Date().toISOString() }
+        context: { kind, rows, summary, cohort, snapshotAt, checkedAt: now.toISOString() }
     };
 }
 
-module.exports = { getMonthlySippAudit };
+async function getMonthlySippAudit(db, kind, period, { read = readMonthlyAudit, now = new Date(), snapshotAt = null } = {}) {
+    const source = await read(kind, period);
+    return evaluateMonthlySippAuditData(db, kind, source, { now, snapshotAt });
+}
+
+module.exports = { getMonthlySippAudit, evaluateMonthlySippAuditData };

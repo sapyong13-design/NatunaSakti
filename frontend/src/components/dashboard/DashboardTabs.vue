@@ -1,15 +1,30 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
-const activeTab = ref('data')
+const activeTab = inject('nsDashboardActiveTab', null) || ref('data')
+const tabDir = ref('forward')
 const tabButtons = ref([])
 const tabListRef = ref(null)
 const tabSlider = ref({ left: 0, width: 0, visible: false })
+const sliderGliding = ref(false)
+let glideTimer = null
 let tabResizeObserver = null
 const tabs = [
     { key: 'data', label: 'Data Perkara' },
     { key: 'leaderboard', label: 'Leaderboard' }
 ]
+
+function triggerGlide() {
+    if (typeof window === 'undefined') return
+    sliderGliding.value = false
+    window.clearTimeout(glideTimer)
+    window.requestAnimationFrame?.(() => {
+        sliderGliding.value = true
+        glideTimer = window.setTimeout(() => {
+            sliderGliding.value = false
+        }, 230)
+    })
+}
 
 async function syncTabSlider() {
     await nextTick()
@@ -20,11 +35,15 @@ async function syncTabSlider() {
         return
     }
     const slantOffset = 9
+    const nextLeft = Number(btn.offsetLeft) || 0
+    const nextWidth = Math.max(0, (Number(btn.offsetWidth) || 0) - slantOffset)
+    const moved = Math.abs(tabSlider.value.left - nextLeft) > 2
     tabSlider.value = {
-        left: btn.offsetLeft,
-        width: Math.max(0, btn.offsetWidth - slantOffset),
+        left: nextLeft,
+        width: nextWidth,
         visible: true
     }
+    if (moved) triggerGlide()
 }
 
 const tabSliderStyle = computed(() => ({
@@ -33,7 +52,14 @@ const tabSliderStyle = computed(() => ({
     opacity: tabSlider.value.visible ? 1 : 0
 }))
 
-watch(activeTab, () => { void syncTabSlider() })
+watch(activeTab, (nextKey, prevKey) => {
+    const nextIdx = tabs.findIndex(t => t.key === nextKey)
+    const prevIdx = tabs.findIndex(t => t.key === prevKey)
+    if (nextIdx !== -1 && prevIdx !== -1 && nextIdx !== prevIdx) {
+        tabDir.value = nextIdx < prevIdx ? 'back' : 'forward'
+    }
+    void syncTabSlider()
+})
 
 onMounted(() => {
     void syncTabSlider()
@@ -48,6 +74,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
     tabResizeObserver?.disconnect()
+    if (typeof window !== 'undefined') window.clearTimeout(glideTimer)
 })
 
 async function onTabKeydown(event, index) {
@@ -68,7 +95,7 @@ async function onTabKeydown(event, index) {
     <div class="dashboard-tabs">
         <div class="dashboard-tabs-bar">
             <div ref="tabListRef" class="dashboard-tab-list" role="tablist" aria-label="Tampilan dashboard">
-                <span class="dashboard-tab-slider" :style="tabSliderStyle" aria-hidden="true" />
+                <span class="dashboard-tab-slider" :class="{ 'is-gliding': sliderGliding }" :style="tabSliderStyle" aria-hidden="true" />
                 <button v-for="(tab, index) in tabs" :id="`dashboard-tab-${tab.key}`" :key="tab.key" :ref="el => tabButtons[index] = el"
                     type="button" role="tab" :aria-selected="activeTab === tab.key"
                     :aria-controls="`dashboard-panel-${tab.key}`" :tabindex="activeTab === tab.key ? 0 : -1"
@@ -79,7 +106,7 @@ async function onTabKeydown(event, index) {
             </div>
         </div>
         <section v-for="tab in tabs" :id="`dashboard-panel-${tab.key}`" :key="tab.key"
-            role="tabpanel" :aria-labelledby="`dashboard-tab-${tab.key}`" :hidden="activeTab !== tab.key" tabindex="0">
+            role="tabpanel" :aria-labelledby="`dashboard-tab-${tab.key}`" :hidden="activeTab !== tab.key" :data-dir="tabDir" tabindex="0">
             <slot :name="tab.key" />
         </section>
     </div>
@@ -107,11 +134,47 @@ async function onTabKeydown(event, index) {
     box-shadow: 0 -1px 8px color-mix(in srgb, var(--p3-cyan, #38bdf8) 45%, transparent);
     pointer-events: none;
     z-index: 2;
-    transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), width 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease;
+    transition: transform 240ms cubic-bezier(0.16, 1, 0.3, 1), width 240ms cubic-bezier(0.16, 1, 0.3, 1), opacity 160ms ease;
+}
+
+.dashboard-tab-slider::before {
+    content: "";
+    position: absolute;
+    left: -1px;
+    right: -8px;
+    bottom: 1px;
+    height: 37px;
+    background: linear-gradient(125deg, transparent 58%, color-mix(in srgb, var(--p3-cyan, #38bdf8) 28%, transparent) 100%);
+    border-top: 1px solid color-mix(in srgb, var(--p3-cyan, #38bdf8) 65%, transparent);
+    border-right: 1px solid color-mix(in srgb, var(--p3-cyan, #38bdf8) 72%, transparent);
+    clip-path: polygon(9px 0, 100% 0, calc(100% - 9px) 100%, 0 100%);
+    transform: translate(4px, 3px);
+    opacity: 0.85;
+    pointer-events: none;
+}
+
+.dashboard-tab-slider::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: inherit;
+    clip-path: inherit;
+    pointer-events: none;
+    transform-origin: center center;
+}
+
+.dashboard-tab-slider.is-gliding::before {
+    animation: ns-ghost-frame-lock 210ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.dashboard-tab-slider.is-gliding::after {
+    background: linear-gradient(90deg, var(--p3-cyan, #38bdf8), #ffffff 85%);
+    animation: ns-slider-smear-x 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 .dashboard-tab-list button {
     position: relative;
     z-index: 1;
+    overflow: hidden;
     font-family: var(--font-display);
     font-size: 0.96rem;
     font-weight: 700;
@@ -123,6 +186,16 @@ async function onTabKeydown(event, index) {
     cursor: pointer;
     clip-path: polygon(9px 0, 100% 0, calc(100% - 9px) 100%, 0 100%);
     transition: background 170ms var(--p3-ease, ease), color 170ms var(--p3-ease, ease), transform 140ms var(--p3-ease, ease);
+}
+.dashboard-tab-list button::before {
+    content: '';
+    position: absolute;
+    inset: 0 auto 0 -45%;
+    width: 36%;
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.34), transparent);
+    transform: translateX(-140%) skewX(-24deg);
+    pointer-events: none;
+    opacity: 0;
 }
 .dashboard-tab-list button::after {
     content: '';
@@ -143,12 +216,42 @@ async function onTabKeydown(event, index) {
 .dashboard-tab-list button[aria-selected="true"] {
     background: var(--p3-slash-grad, var(--accent));
     color: #fff;
+    animation: ns-cyan-edge-flash 260ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both;
+}
+.dashboard-tab-list button[aria-selected="true"]::before {
+    opacity: 1;
+    animation: ns-slash-lock 240ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both;
 }
 .dashboard-tab-list button[aria-selected="true"]::after {
     display: none;
 }
+@media (prefers-reduced-motion: reduce) {
+    .dashboard-tab-list button[aria-selected="true"],
+    .dashboard-tab-list button[aria-selected="true"]::before {
+        animation: none !important;
+    }
+}
+:global(html.ns-reduced-motion) .dashboard-tab-list button[aria-selected="true"],
+:global(html.ns-reduced-motion) .dashboard-tab-list button[aria-selected="true"]::before {
+    animation: none !important;
+}
 [role="tabpanel"]:not([hidden]) {
     animation: ns-p3-tab-in 200ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both;
+}
+[role="tabpanel"][data-dir="back"]:not([hidden]) {
+    animation: ns-dash-tab-back 200ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both;
+}
+@keyframes ns-dash-tab-back {
+    from {
+        opacity: 0;
+        transform: translateX(-10px);
+        clip-path: polygon(0 0, 97% 0, 100% 100%, 0 100%);
+    }
+    to {
+        opacity: 1;
+        transform: translateX(0);
+        clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%);
+    }
 }
 .dashboard-tab-list button:focus-visible, [role="tabpanel"]:focus-visible { outline: 2px solid var(--p3-cyan, var(--accent)); outline-offset: 3px; }
 [hidden] { display: none !important; }

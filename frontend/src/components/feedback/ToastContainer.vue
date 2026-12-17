@@ -47,20 +47,27 @@ function remove(id) {
 }
 
 .ns-toast-container :deep(.nsToast-enter-active) {
-    transition: opacity 240ms cubic-bezier(0.22, 1, 0.36, 1), transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+    transition: opacity 220ms cubic-bezier(0.16, 1, 0.3, 1), transform 220ms cubic-bezier(0.16, 1, 0.3, 1), clip-path 220ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .ns-toast-container :deep(.nsToast-leave-active) {
-    transition: opacity 160ms ease-in, transform 160ms ease-in;
+    transition: opacity 150ms ease-in, transform 150ms ease-in;
 }
 
 .ns-toast-container :deep(.nsToast-move) {
-    transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+    transition: transform 220ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .ns-toast-container :deep(.nsToast-enter-from) {
     opacity: 0;
-    transform: translateX(36px) skewX(-3deg) scale(0.97);
+    transform: translateX(30px) skewX(-4deg);
+    clip-path: polygon(12% 0, 100% 0, 100% 100%, 0 100%);
+}
+
+.ns-toast-container :deep(.nsToast-enter-to) {
+    opacity: 1;
+    transform: translateX(0) skewX(0);
+    clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%);
 }
 
 .ns-toast-container :deep(.nsToast-leave-to) {

@@ -3,6 +3,10 @@ import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 import Icon from '../Icon.vue'
 
+defineProps({
+    badges: { type: Object, default: () => ({}) }
+})
+
 const emit = defineEmits(['open-menu'])
 
 const route = useRoute()
@@ -40,7 +44,16 @@ const activeIndex = computed(() => NAV_ITEMS.findIndex(item => isActive(item.to)
             class="ns-mobile-bnav-item"
             :class="{ 'is-active': isActive(item.to) }"
         >
-            <Icon :name="item.icon" :size="18" />
+            <span class="ns-bnav-icon-wrap">
+                <Icon :name="item.icon" :size="18" />
+                <span
+                    v-if="badges?.[item.id]?.text"
+                    class="ns-bnav-badge"
+                    :class="`is-${badges[item.id].tone || 'warn'}`"
+                >
+                    {{ badges[item.id].text }}
+                </span>
+            </span>
             <span class="ns-mobile-bnav-label">{{ item.label }}</span>
         </router-link>
 
@@ -146,6 +159,39 @@ const activeIndex = computed(() => NAV_ITEMS.findIndex(item => isActive(item.to)
         overflow: hidden;
         text-overflow: ellipsis;
         max-width: 100%;
+    }
+
+    .ns-bnav-icon-wrap {
+        position: relative;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+    }
+
+    .ns-bnav-badge {
+        position: absolute;
+        top: -5px;
+        right: -11px;
+        min-width: 15px;
+        height: 15px;
+        padding: 0 4px;
+        border-radius: 999px;
+        font-family: var(--font-mono);
+        font-size: 9px;
+        font-weight: 700;
+        line-height: 15px;
+        text-align: center;
+        font-variant-numeric: tabular-nums;
+    }
+
+    .ns-bnav-badge.is-danger {
+        background: #DC2626;
+        color: #FFFFFF;
+    }
+
+    .ns-bnav-badge.is-warn {
+        background: #F59E0B;
+        color: #0F172A;
     }
 }
 

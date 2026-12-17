@@ -1,7 +1,8 @@
 <script setup>
+import { ref, watch } from 'vue'
 import Icon from '../Icon.vue'
 
-defineProps({
+const props = defineProps({
     show: { type: Boolean, default: false },
     items: { type: Array, default: () => [] },
     loading: { type: Boolean, default: false },
@@ -9,6 +10,16 @@ defineProps({
 })
 
 const emit = defineEmits(['close', 'delete'])
+const confirmingId = ref(null)
+
+watch(() => props.show, open => {
+    if (!open) confirmingId.value = null
+})
+
+function confirmRemove(item) {
+    confirmingId.value = null
+    emit('delete', item)
+}
 
 function formatGeneratedAt(value) {
     if (!value) return '-'
@@ -53,11 +64,28 @@ function formatGeneratedAt(value) {
                                 </div>
                                 <div class="ns-history-time">Generate: {{ formatGeneratedAt(item.generated_at) }}</div>
                             </div>
+                            <div v-if="confirmingId === item.id" class="ns-history-confirm">
+                                <button
+                                    type="button"
+                                    class="ns-btn ns-btn-sm ns-btn-danger"
+                                    @click="confirmRemove(item)"
+                                >
+                                    Ya, Hapus
+                                </button>
+                                <button
+                                    type="button"
+                                    class="ns-btn ns-btn-sm ns-btn-ghost"
+                                    @click="confirmingId = null"
+                                >
+                                    Batal
+                                </button>
+                            </div>
                             <button
+                                v-else
                                 type="button"
-                                class="ns-delete-btn"
+                                class="ns-btn ns-btn-sm ns-btn-danger"
                                 aria-label="Hapus riwayat generate"
-                                @click="emit('delete', item)"
+                                @click="confirmingId = item.id"
                             >
                                 <Icon name="trash" :size="14" />
                                 <span>Hapus</span>
@@ -132,7 +160,7 @@ function formatGeneratedAt(value) {
     border: 1px solid var(--border);
     border-radius: 8px;
     background: var(--surface);
-    color: var(--text2);
+    color: var(--text-2);
     cursor: pointer;
 }
 
@@ -147,7 +175,7 @@ function formatGeneratedAt(value) {
 .ns-history-empty {
     padding: 36px 16px;
     text-align: center;
-    color: var(--text3);
+    color: var(--text-3);
     font-weight: 600;
 }
 
@@ -159,11 +187,7 @@ function formatGeneratedAt(value) {
     padding: 12px;
     border: 1px solid var(--border);
     border-radius: 10px;
-    background: var(--bg3);
-}
-
-[data-mode="dark"] .ns-history-item {
-    background: #111827;
+    background: var(--surface-2);
 }
 
 .ns-history-main {
@@ -189,31 +213,22 @@ function formatGeneratedAt(value) {
 .ns-history-meta span {
     padding: 3px 7px;
     border-radius: 999px;
-    background: var(--surface-2);
-    color: var(--text2);
+    background: var(--bg-2);
+    color: var(--text-2);
     font-size: 11px;
     font-weight: 700;
 }
 
 .ns-history-time {
     margin-top: 7px;
-    color: var(--text3);
+    color: var(--text-3);
     font-size: 11px;
 }
 
-.ns-delete-btn {
-    display: inline-flex;
+.ns-history-confirm {
+    display: flex;
     align-items: center;
     gap: 6px;
-    height: 34px;
-    padding: 0 10px;
-    border: 1px solid color-mix(in srgb, var(--danger, #C75B4A) 35%, var(--border));
-    border-radius: 8px;
-    background: color-mix(in srgb, var(--danger, #C75B4A) 8%, var(--surface));
-    color: var(--danger, #C75B4A);
-    cursor: pointer;
-    font-size: 12px;
-    font-weight: 700;
 }
 
 .ns-history-modal-enter-active,

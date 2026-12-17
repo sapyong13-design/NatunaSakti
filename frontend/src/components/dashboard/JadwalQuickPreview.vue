@@ -319,9 +319,9 @@ const paraPihakPreview = computed(() => {
     min-width: min(320px, calc(100vw - 24px));
     max-width: calc(100vw - 24px);
     background: var(--surface);
-    border: 1px solid var(--border);
+    border: 1px solid color-mix(in srgb, var(--status-border, var(--accent)) 42%, var(--border));
+    border-top-color: var(--status-border, var(--accent));
     border-radius: 10px;
-    border-left: 4px solid var(--status-border, var(--accent));
     box-shadow: 0 18px 44px rgba(0, 0, 0, 0.18);
     z-index: var(--z-dropdown, 1200);
     overflow: hidden;
@@ -349,7 +349,7 @@ const paraPihakPreview = computed(() => {
     flex: 0 0 26px;
     display: grid;
     place-items: center;
-    background: var(--accentSoft);
+    background: var(--accent-soft);
     color: var(--accent);
 }
 

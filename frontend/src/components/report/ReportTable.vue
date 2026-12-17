@@ -1,5 +1,6 @@
 <script setup>
 import { formatDateIndo } from '../../lib/date'
+import TacticalEmptyArt from '../art/TacticalEmptyArt.vue'
 
 defineProps({
     rows: { type: Array, required: true },
@@ -78,8 +79,11 @@ function getSidangDates(row) {
                     </tr>
                     <tr v-else-if="!rows.length">
                         <td colspan="11" class="ns-empty">
-                            <div class="ns-empty-icon">Data</div>
-                            <div>Tidak ada perkara di periode ini</div>
+                            <TacticalEmptyArt
+                                compact
+                                title="Tidak ada perkara di periode ini"
+                                subtitle="Pilih bulan atau rentang tanggal lain untuk memuat data."
+                            />
                         </td>
                     </tr>
                     <tr v-else v-for="(row, idx) in rows" :key="row.id" class="ns-row">

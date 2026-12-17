@@ -61,17 +61,43 @@ RULES = {
         WHERE p.alur_perkara_id=8 AND p.tanggal_pendaftaran >= %s AND p.tanggal_pendaftaran < %s
         ORDER BY p.tanggal_pendaftaran,p.perkara_id""",
         'Perkara gugatan sederhana (alur 8) terdaftar pada bulan terpilih; memeriksa nilai_sengketa > 0.'),
-    'relaas-pertama': presence("""SELECT p.nomor_perkara,f.first_date AS event_at,
-        CASE WHEN TRIM(COALESCE(r.doc_relaas,'')) NOT IN ('','0','-') THEN 1 ELSE 0 END AS present,
-        NULLIF(TRIM(COALESCE(r.doc_relaas,'')),'') AS doc_path,
-        'Tanggal sidang pertama' AS event_label
-        FROM perkara_pelaksanaan_relaas r JOIN perkara p USING(perkara_id)
-        JOIN perkara_jadwal_sidang j ON j.id=r.sidang_id
-        JOIN (SELECT perkara_id,MIN(tanggal_sidang) first_date FROM perkara_jadwal_sidang GROUP BY perkara_id) f
-          ON f.perkara_id=j.perkara_id AND f.first_date=j.tanggal_sidang
-        WHERE f.first_date >= %s AND f.first_date < %s
-        ORDER BY f.first_date,p.perkara_id,r.id""",
-        'Relaas yang terhubung ke jadwal sidang pertama pada bulan terpilih; memeriksa rujukan doc_relaas.'),
+    'relaas-pertama': presence("""SELECT u.nomor_perkara,u.event_at,u.present,u.doc_path,u.event_label
+        FROM (
+            SELECT p.perkara_id,p.nomor_perkara,f.first_date AS event_at,
+                CASE WHEN TRIM(COALESCE(r.doc_relaas,'')) NOT IN ('','0','-') THEN 1 ELSE 0 END AS present,
+                NULLIF(TRIM(COALESCE(r.doc_relaas,'')),'') AS doc_path,
+                'Tanggal sidang pertama' AS event_label,
+                r.id AS sort_id
+            FROM perkara_pelaksanaan_relaas r JOIN perkara p USING(perkara_id)
+            JOIN perkara_jadwal_sidang j ON j.id=r.sidang_id
+            JOIN (SELECT perkara_id,MIN(tanggal_sidang) first_date FROM perkara_jadwal_sidang GROUP BY perkara_id) f
+              ON f.perkara_id=j.perkara_id AND f.first_date=j.tanggal_sidang
+            UNION ALL
+            SELECT p.perkara_id,p.nomor_perkara,f.first_date AS event_at,
+                0 AS present,
+                NULL AS doc_path,
+                CONCAT('Sidang I (belum input relaas',
+                    CASE WHEN TRIM(COALESCE(pt.nama,'')) <> '' THEN CONCAT(': ', TRIM(pt.nama)) ELSE '' END,
+                ')') AS event_label,
+                COALESCE(pt.sort_id, 0) AS sort_id
+            FROM perkara p
+            JOIN (SELECT perkara_id,MIN(tanggal_sidang) first_date FROM perkara_jadwal_sidang GROUP BY perkara_id) f
+              ON f.perkara_id=p.perkara_id
+            LEFT JOIN (
+                SELECT perkara_id,id AS sort_id,nama FROM perkara_pihak1
+                UNION ALL SELECT perkara_id,1000000+id,nama FROM perkara_pihak2
+                UNION ALL SELECT perkara_id,2000000+id,nama FROM perkara_pihak4
+            ) pt ON pt.perkara_id=p.perkara_id
+            WHERE p.nomor_perkara REGEXP '/Pdt[.]|/Pdt/'
+              AND NOT EXISTS (
+                  SELECT 1 FROM perkara_pelaksanaan_relaas r0
+                  JOIN perkara_jadwal_sidang j0 ON j0.id=r0.sidang_id
+                  WHERE r0.perkara_id=p.perkara_id AND j0.tanggal_sidang=f.first_date
+              )
+        ) u
+        WHERE u.event_at >= %s AND u.event_at < %s
+        ORDER BY u.event_at,u.perkara_id,u.sort_id""",
+        'Relaas yang terhubung ke jadwal sidang pertama pada bulan terpilih, termasuk perkara perdata yang jadwal sidang pertamanya belum memiliki entri relaas di SIPP.'),
     'court-calendar': presence("""SELECT p.nomor_perkara,
         COALESCE((SELECT MAX(ph.tanggal_sidang) FROM perkara_penetapan_hari_sidang ph WHERE ph.perkara_id=p.perkara_id AND ph.tahapan_id=12), MIN(c.rencana_tanggal)) AS event_at,
         CASE WHEN EXISTS (SELECT 1 FROM perkara_edoc_calendar e WHERE e.perkara_id=p.perkara_id AND TRIM(COALESCE(e.edoc_calender,'')) <> '')

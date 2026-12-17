@@ -105,58 +105,60 @@ onUnmounted(() => {
             </button>
         </div>
 
-        <div class="ns-filter-chip">
-            <button
-                type="button"
-                class="ns-chip-btn"
-                data-menu="jenis"
-                :class="{ 'is-open': openMenu === 'jenis' }"
-                aria-haspopup="listbox"
-                :aria-expanded="openMenu === 'jenis'"
-                aria-controls="filter-menu-jenis"
-                @click.stop="toggleMenu('jenis', $event)"
-                @keydown.escape="openMenu = null"
-            >
-                <span class="ns-chip-label">Jenis:</span>
-                <span class="ns-chip-value">{{ jenis }}</span>
-                <Icon name="chevronDown" :size="12" />
-            </button>
-        </div>
+        <div class="ns-connected-filters">
+            <div class="ns-filter-chip">
+                <button
+                    type="button"
+                    class="ns-chip-btn"
+                    data-menu="jenis"
+                    :class="{ 'is-open': openMenu === 'jenis' }"
+                    aria-haspopup="listbox"
+                    :aria-expanded="openMenu === 'jenis'"
+                    aria-controls="filter-menu-jenis"
+                    @click.stop="toggleMenu('jenis', $event)"
+                    @keydown.escape="openMenu = null"
+                >
+                    <span class="ns-chip-label">Jenis:</span>
+                    <span class="ns-chip-value">{{ jenis }}</span>
+                    <Icon name="chevronDown" :size="12" />
+                </button>
+            </div>
 
-        <div v-if="tahunOptions.length" class="ns-filter-chip">
-            <button
-                type="button"
-                class="ns-chip-btn"
-                data-menu="tahun"
-                :class="{ 'is-open': openMenu === 'tahun' }"
-                aria-haspopup="listbox"
-                :aria-expanded="openMenu === 'tahun'"
-                aria-controls="filter-menu-tahun"
-                @click.stop="toggleMenu('tahun', $event)"
-                @keydown.escape="openMenu = null"
-            >
-                <span class="ns-chip-label">Tahun:</span>
-                <span class="ns-chip-value">{{ tahun || 'Semua' }}</span>
-                <Icon name="chevronDown" :size="12" />
-            </button>
-        </div>
+            <div v-if="tahunOptions.length" class="ns-filter-chip">
+                <button
+                    type="button"
+                    class="ns-chip-btn"
+                    data-menu="tahun"
+                    :class="{ 'is-open': openMenu === 'tahun' }"
+                    aria-haspopup="listbox"
+                    :aria-expanded="openMenu === 'tahun'"
+                    aria-controls="filter-menu-tahun"
+                    @click.stop="toggleMenu('tahun', $event)"
+                    @keydown.escape="openMenu = null"
+                >
+                    <span class="ns-chip-label">Tahun:</span>
+                    <span class="ns-chip-value">{{ tahun || 'Semua' }}</span>
+                    <Icon name="chevronDown" :size="12" />
+                </button>
+            </div>
 
-        <div class="ns-filter-chip">
-            <button
-                type="button"
-                class="ns-chip-btn"
-                data-menu="status"
-                :class="{ 'is-open': openMenu === 'status' }"
-                aria-haspopup="listbox"
-                :aria-expanded="openMenu === 'status'"
-                aria-controls="filter-menu-status"
-                @click.stop="toggleMenu('status', $event)"
-                @keydown.escape="openMenu = null"
-            >
-                <span class="ns-chip-label">Status:</span>
-                <span class="ns-chip-value">{{ status === 'Semua' ? 'Semua' : status === 'Bersidang' ? 'Sedang Bersidang' : status }}</span>
-                <Icon name="chevronDown" :size="12" />
-            </button>
+            <div class="ns-filter-chip">
+                <button
+                    type="button"
+                    class="ns-chip-btn"
+                    data-menu="status"
+                    :class="{ 'is-open': openMenu === 'status' }"
+                    aria-haspopup="listbox"
+                    :aria-expanded="openMenu === 'status'"
+                    aria-controls="filter-menu-status"
+                    @click.stop="toggleMenu('status', $event)"
+                    @keydown.escape="openMenu = null"
+                >
+                    <span class="ns-chip-label">Status:</span>
+                    <span class="ns-chip-value">{{ status === 'Semua' ? 'Semua' : status === 'Bersidang' ? 'Sedang Bersidang' : status }}</span>
+                    <Icon name="chevronDown" :size="12" />
+                </button>
+            </div>
         </div>
     </div>
 
@@ -348,37 +350,52 @@ onUnmounted(() => {
     outline: 0;
 }
 
+.ns-connected-filters {
+    display: inline-flex;
+    align-items: stretch;
+    border: 1px solid var(--control-border, var(--border));
+    border-radius: 7px;
+    background: var(--control-bg, var(--surface));
+    box-shadow: var(--control-shadow, none);
+    overflow: hidden;
+    flex: 0 0 auto;
+}
+
 .ns-filter-chip {
     position: relative;
     flex: 0 0 auto;
-    min-width: 118px;
+    min-width: 110px;
+}
+
+.ns-connected-filters .ns-filter-chip + .ns-filter-chip {
+    border-inline-start: 1px solid var(--border-soft, var(--border));
 }
 
 .ns-chip-btn {
     display: flex;
     align-items: center;
     gap: 6px;
-    min-height: 38px;
+    min-height: 36px;
     width: 100%;
     max-width: 165px;
-    padding: 7px 11px;
-    border: 1px solid var(--control-border, var(--border));
-    border-radius: 6px;
-    background: var(--control-bg, var(--surface));
-    box-shadow: var(--control-shadow, none);
+    padding: 6px 11px;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
     color: var(--text);
     cursor: pointer;
-    transition: background-color 150ms ease, border-color 150ms ease, box-shadow 150ms ease, color 150ms ease;
+    transition: background-color 150ms ease, color 150ms ease;
 }
 
 .ns-chip-btn:hover {
-    background: var(--control-hover, var(--surface));
-    border-color: var(--p3-cyan, var(--accent));
+    background: var(--control-hover, var(--surface-2));
+    color: var(--accent);
 }
 
 .ns-chip-btn.is-open {
-    border-color: var(--p3-cyan, var(--accent));
-    box-shadow: 0 0 0 3px var(--accent-soft);
+    background: var(--p3-cobalt-soft, var(--accent-soft));
+    color: var(--p3-text-accent, var(--accent));
 }
 
 .ns-chip-label {
@@ -426,13 +443,23 @@ onUnmounted(() => {
     }
 
     .ns-search-wrap,
-    .ns-filter-chip,
-    .ns-chip-btn {
+    .ns-connected-filters {
         width: 100%;
         max-width: none;
     }
 
+    .ns-connected-filters {
+        flex-wrap: wrap;
+    }
+
+    .ns-filter-chip {
+        flex: 1 1 110px;
+        max-width: none;
+    }
+
     .ns-chip-btn {
+        width: 100%;
+        max-width: none;
         justify-content: space-between;
     }
 }

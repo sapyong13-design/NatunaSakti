@@ -1,12 +1,15 @@
 <script setup>
-import { ref, watch, computed } from 'vue'
+import { ref, watch, computed, inject } from 'vue'
 import { getJudgeLeaderboard, getPaniteraLeaderboard } from '../../lib/api'
 import { formatPersonName } from '../../lib/sicepuFormat'
 import AnimatedNumber from '../sicepu/AnimatedNumber.vue'
 
+const heroArtUrl = `${import.meta.env.BASE_URL}art/hero-judicial-cutout.png`
+
 const props = defineProps({ refreshKey: { type: String, default: null } })
 const now = new Date()
-const roleTab = ref('hakim')
+const roleTab = inject('nsLeaderboardRole', null) || ref('hakim')
+const lbDir = ref('forward')
 const period = ref('monthly')
 const year = ref(now.getFullYear())
 const month = ref(now.getMonth() + 1)
@@ -15,9 +18,14 @@ const loading = ref(false)
 const error = ref('')
 const months = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember']
 const unknownCount = computed(() => result.value?.coverage?.unknown_roles?.reduce((n, r) => n + r.rows, 0) || 0)
+const maxRoleTotal = computed(() => Math.max(1, ...(result.value?.data || []).map(r => Number(r.total || 0))))
+function totalCellStyle(total) {
+    const pct = Math.min(100, Math.max(6, Math.round((Number(total || 0) / maxRoleTotal.value) * 100)))
+    return { '--share-pct': `${pct}%` }
+}
 const subtitleText = computed(() => roleTab.value === 'hakim'
-    ? 'Tanggal penetapan hakim — bukan tanggal pendaftaran perkara.'
-    : 'Tanggal penetapan panitera pengganti — bukan tanggal pendaftaran perkara.'
+    ? 'Basis: Tanggal penetapan hakim (bukan tgl daftar)'
+    : 'Basis: Tanggal penetapan panitera pengganti (bukan tgl daftar)'
 )
 let request = 0
 async function load() {
@@ -37,23 +45,35 @@ async function load() {
         if (current === request) loading.value = false
     }
 }
+function selectRoleTab(nextRole) {
+    if (nextRole === roleTab.value) return
+    lbDir.value = nextRole === 'hakim' ? 'back' : 'forward'
+    roleTab.value = nextRole
+}
+
 watch([roleTab, period, year, month, () => props.refreshKey], load, { immediate: true })
 </script>
 
 <template>
     <section class="judge-card" aria-labelledby="judge-leaderboard-title" :aria-busy="loading">
         <header class="judge-header">
+            <img :src="heroArtUrl" alt="" class="judge-hero-art" aria-hidden="true" decoding="async" />
             <div class="judge-title-block">
                 <div class="judge-title-row">
                     <h2 id="judge-leaderboard-title">Leaderboard</h2>
                     <div class="judge-role-tabs" role="tablist" aria-label="Pilih kategori leaderboard">
+                        <span
+                            class="judge-role-pill"
+                            :class="{ 'is-right': roleTab === 'panitera' }"
+                            aria-hidden="true"
+                        />
                         <button
                             type="button"
                             role="tab"
                             class="judge-role-tab"
                             :class="{ 'is-active': roleTab === 'hakim' }"
                             :aria-selected="roleTab === 'hakim'"
-                            @click="roleTab = 'hakim'"
+                            @click="selectRoleTab('hakim')"
                         >
                             Hakim
                         </button>
@@ -63,7 +83,7 @@ watch([roleTab, period, year, month, () => props.refreshKey], load, { immediate:
                             class="judge-role-tab"
                             :class="{ 'is-active': roleTab === 'panitera' }"
                             :aria-selected="roleTab === 'panitera'"
-                            @click="roleTab = 'panitera'"
+                            @click="selectRoleTab('panitera')"
                         >
                             Panitera Pengganti
                         </button>
@@ -78,16 +98,19 @@ watch([roleTab, period, year, month, () => props.refreshKey], load, { immediate:
                 <button type="button" class="judge-reload-btn" :disabled="loading" @click="load">Muat ulang</button>
             </div>
         </header>
-        <Transition name="ns-pop" mode="out-in">
+        <Transition :name="lbDir === 'back' ? 'judge-wipe-back' : 'judge-wipe'" mode="out-in">
             <div v-if="loading" key="lb-loading" role="status" class="judge-state-msg">Memuat leaderboard…</div>
-            <div v-else-if="error" key="lb-error" role="alert" class="judge-state-msg">Gagal memuat leaderboard: {{ error }}</div>
+            <div v-else-if="error" key="lb-error" role="alert" class="judge-state-msg is-error">
+                <span>Gagal memuat leaderboard: {{ error }}</span>
+                <button type="button" class="ns-btn ns-btn-sm ns-btn-ghost" @click="load">Coba lagi</button>
+            </div>
             <div v-else-if="result" :key="`lb-${roleTab}`" class="judge-body">
-                <p v-if="!result.coverage?.synced_at" role="status">
+                <div v-if="!result.coverage?.synced_at" role="status" class="judge-state-msg">
                     Belum ada cache penugasan {{ roleTab === 'hakim' ? 'hakim' : 'panitera pengganti' }}. Jalankan sinkron SIPP penuh.
-                </p>
-                <p v-else-if="!result.data.length" role="status">
+                </div>
+                <div v-else-if="!result.data.length" role="status" class="judge-state-msg">
                     Belum ada penugasan {{ roleTab === 'hakim' ? 'hakim' : 'panitera pengganti' }} yang dapat dihitung pada periode ini.
-                </p>
+                </div>
                 <div v-else class="judge-table-scroll">
                     <table v-if="roleTab === 'hakim'">
                         <caption class="judge-caption-sr">Urut total perkara unik terbanyak per hakim.</caption>
@@ -95,14 +118,19 @@ watch([roleTab, period, year, month, () => props.refreshKey], load, { immediate:
                         <tbody>
                             <tr v-for="(judge, idx) in result.data" :key="judge.hakim_id" class="judge-row" :style="{ '--row-idx': Math.min(idx, 7) }">
                                 <th scope="row">
-                                    <span class="judge-rank" :class="idx < 3 ? `is-top-${idx + 1}` : ''">{{ idx + 1 }}</span>
+                                    <span class="judge-rank" :class="idx < 3 ? `is-top-${idx + 1}` : ''">
+                                        <svg v-if="idx < 3" viewBox="0 0 16 16" width="11" height="11" class="judge-rank-crest" aria-hidden="true">
+                                            <polygon points="8,1 14,6 8,15 2,6" fill="currentColor" opacity="0.92" />
+                                        </svg>
+                                        <span>{{ idx + 1 }}</span>
+                                    </span>
                                     <span class="judge-person-name">{{ formatPersonName(judge.hakim_nama) }}</span>
                                 </th>
                                 <td data-label="Ketua">{{ judge.ketua }}</td>
                                 <td data-label="Tunggal">{{ judge.tunggal }}</td>
                                 <td data-label="Anggota 1">{{ judge.anggota1 }}</td>
                                 <td data-label="Anggota 2">{{ judge.anggota2 }}</td>
-                                <td data-label="Total"><strong class="judge-total"><AnimatedNumber :value="judge.total" /></strong></td>
+                                <td data-label="Total" class="judge-total-cell" :style="totalCellStyle(judge.total)"><strong class="judge-total"><AnimatedNumber :value="judge.total" /></strong></td>
                             </tr>
                         </tbody>
                     </table>
@@ -112,14 +140,19 @@ watch([roleTab, period, year, month, () => props.refreshKey], load, { immediate:
                         <tbody>
                             <tr v-for="(clerk, idx) in result.data" :key="clerk.panitera_id" class="judge-row" :style="{ '--row-idx': Math.min(idx, 7) }">
                                 <th scope="row">
-                                    <span class="judge-rank" :class="idx < 3 ? `is-top-${idx + 1}` : ''">{{ idx + 1 }}</span>
+                                    <span class="judge-rank" :class="idx < 3 ? `is-top-${idx + 1}` : ''">
+                                        <svg v-if="idx < 3" viewBox="0 0 16 16" width="11" height="11" class="judge-rank-crest" aria-hidden="true">
+                                            <polygon points="8,1 14,6 8,15 2,6" fill="currentColor" opacity="0.92" />
+                                        </svg>
+                                        <span>{{ idx + 1 }}</span>
+                                    </span>
                                     <span class="judge-person-name">{{ formatPersonName(clerk.panitera_nama) }}</span>
                                 </th>
                                 <td data-label="Pidana">{{ clerk.pidana }}</td>
                                 <td data-label="Perdata">{{ clerk.perdata }}</td>
                                 <td data-label="Perikanan">{{ clerk.perikanan }}</td>
                                 <td data-label="Aktif">{{ clerk.aktif }}</td>
-                                <td data-label="Total"><strong class="judge-total"><AnimatedNumber :value="clerk.total" /></strong></td>
+                                <td data-label="Total" class="judge-total-cell" :style="totalCellStyle(clerk.total)"><strong class="judge-total"><AnimatedNumber :value="clerk.total" /></strong></td>
                             </tr>
                         </tbody>
                     </table>
@@ -159,6 +192,8 @@ watch([roleTab, period, year, month, () => props.refreshKey], load, { immediate:
     animation: ns-p3-card-in 200ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both;
 }
 .judge-header {
+    position: relative;
+    overflow: hidden;
     display: flex;
     flex-wrap: wrap;
     gap: 16px;
@@ -167,9 +202,41 @@ watch([roleTab, period, year, month, () => props.refreshKey], load, { immediate:
     padding-bottom: 14px;
     border-bottom: 1px solid var(--border-soft, var(--border));
 }
+.judge-hero-art {
+    position: absolute;
+    right: 220px;
+    top: 50%;
+    transform: translateY(-50%);
+    height: 185%;
+    width: auto;
+    max-width: 260px;
+    object-fit: cover;
+    opacity: 0.1;
+    pointer-events: none;
+    z-index: 0;
+    -webkit-mask-image: linear-gradient(95deg, transparent 0%, rgba(0, 0, 0, 0.8) 40%, transparent 100%);
+    mask-image: linear-gradient(95deg, transparent 0%, rgba(0, 0, 0, 0.8) 40%, transparent 100%);
+}
+.judge-title-block,
+.judge-controls {
+    position: relative;
+    z-index: 1;
+}
 .judge-title-block {
-    padding-left: 12px;
-    border-left: 4px solid var(--p3-cyan, var(--accent));
+    position: relative;
+    padding-left: 14px;
+}
+.judge-title-block::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: 2px;
+    bottom: 2px;
+    width: 4px;
+    border-radius: 2px;
+    background: var(--p3-cyan, var(--accent));
+    transform-origin: top center;
+    animation: ns-p3-card-in 260ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both;
 }
 .judge-title-row {
     display: flex;
@@ -186,7 +253,9 @@ h2 {
     color: var(--text);
 }
 .judge-role-tabs {
-    display: inline-flex;
+    position: relative;
+    display: inline-grid;
+    grid-template-columns: 1fr 1fr;
     align-items: center;
     padding: 3px;
     border-radius: var(--radius-md, 8px);
@@ -194,7 +263,25 @@ h2 {
     border: 1px solid var(--border);
     gap: 3px;
 }
+.judge-role-pill {
+    position: absolute;
+    top: 3px;
+    bottom: 3px;
+    left: 3px;
+    width: calc(50% - 4.5px);
+    border-radius: var(--radius-sm, 6px);
+    background: var(--p3-slash-grad, var(--accent));
+    box-shadow: 0 2px 8px -2px var(--accent-glow), 0 0 8px color-mix(in srgb, var(--p3-cyan, #38bdf8) 28%, transparent);
+    pointer-events: none;
+    z-index: 0;
+    transition: transform 200ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1));
+}
+.judge-role-pill.is-right {
+    transform: translateX(calc(100% + 3px));
+}
 .judge-role-tab {
+    position: relative;
+    z-index: 1;
     min-height: 0;
     height: 28px;
     padding: 0 12px;
@@ -205,18 +292,29 @@ h2 {
     font-family: var(--font-display);
     font-size: 0.82rem;
     font-weight: 600;
+    white-space: nowrap;
     cursor: pointer;
-    transition: background 150ms var(--p3-ease, ease), color 150ms var(--p3-ease, ease);
+    transition: color 150ms var(--p3-ease, ease), background 150ms var(--p3-ease, ease);
 }
 .judge-role-tab:hover:not(.is-active) {
     color: var(--text);
-    background: var(--p3-cobalt-soft, var(--accent-soft));
 }
 .judge-role-tab.is-active {
-    background: var(--p3-slash-grad, var(--accent));
     color: #fff;
-    box-shadow: 0 2px 8px -2px var(--accent-glow);
 }
+
+.judge-wipe-enter-active,
+.judge-wipe-back-enter-active {
+    transition: opacity 175ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)), transform 175ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1));
+}
+.judge-wipe-leave-active,
+.judge-wipe-back-leave-active {
+    transition: opacity 90ms ease-in, transform 90ms ease-in;
+}
+.judge-wipe-enter-from { opacity: 0; transform: translateX(10px); }
+.judge-wipe-back-enter-from { opacity: 0; transform: translateX(-10px); }
+.judge-wipe-leave-to { opacity: 0; transform: translateX(-6px); }
+.judge-wipe-back-leave-to { opacity: 0; transform: translateX(6px); }
 p { margin: 6px 0; line-height: 1.5; }
 .judge-header p, .judge-notes, caption { font-size: 0.82rem; color: var(--text-2); }
 .judge-controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }
@@ -280,27 +378,66 @@ tbody tr {
     transition: background-color 150ms ease, box-shadow 150ms ease;
 }
 tbody tr:hover {
-    background: var(--row-hover, var(--p3-cobalt-soft, var(--surface-2)));
+    background-color: var(--row-hover, var(--p3-cobalt-soft, var(--surface-2)));
+    background-image: linear-gradient(90deg, color-mix(in srgb, var(--p3-cyan, #38bdf8) 10%, transparent) 0%, transparent 60%);
     box-shadow: inset 4px 0 0 var(--p3-cyan, var(--accent));
 }
 tbody tr:last-child > * { border-bottom: 0; }
 .judge-rank {
+    position: relative;
+    overflow: hidden;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    min-width: 22px;
+    gap: 3px;
+    min-width: 24px;
     height: 22px;
-    padding: 0 5px;
-    border-radius: 6px;
+    padding: 0 7px;
+    border-radius: 5px;
     font-family: var(--font-mono);
     font-size: 0.74rem;
     font-weight: 700;
     background: var(--surface-2);
     color: var(--text-3);
 }
-.judge-rank.is-top-1 { background: var(--p3-slash-grad, var(--accent)); color: #FFFFFF; }
-.judge-rank.is-top-2 { background: var(--accent-soft); color: var(--p3-text-accent, var(--accent)); }
-.judge-rank.is-top-3 { background: var(--info-soft); color: var(--info); }
+.judge-rank-crest {
+    flex: none;
+    filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.28));
+}
+.judge-rank.is-top-1 {
+    border-radius: 0;
+    clip-path: polygon(4px 0, 100% 0, calc(100% - 4px) 100%, 0 100%);
+    background: linear-gradient(125deg, #f59e0b 0%, #0ea5e9 100%);
+    color: #FFFFFF;
+}
+.judge-rank.is-top-2 {
+    border-radius: 0;
+    clip-path: polygon(4px 0, 100% 0, calc(100% - 4px) 100%, 0 100%);
+    background: linear-gradient(125deg, #64748b 0%, #0284c7 100%);
+    color: #FFFFFF;
+}
+.judge-rank.is-top-3 {
+    border-radius: 0;
+    clip-path: polygon(4px 0, 100% 0, calc(100% - 4px) 100%, 0 100%);
+    background: linear-gradient(125deg, #b45309 0%, #1d4ed8 100%);
+    color: #FFFFFF;
+}
+.judge-total-cell {
+    background-image: linear-gradient(90deg, transparent, color-mix(in srgb, var(--p3-cyan, #38bdf8) 12%, transparent));
+    background-size: var(--share-pct, 0%) 100%;
+    background-position: right center;
+    background-repeat: no-repeat;
+}
+.judge-rank:is(.is-top-1, .is-top-2, .is-top-3)::after {
+    content: "";
+    position: absolute;
+    inset: 0 auto 0 -45%;
+    width: 42%;
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.36), transparent);
+    transform: translateX(-140%) skewX(-24deg);
+    animation: ns-p3-sheen 540ms 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+    pointer-events: none;
+}
 .judge-total { color: var(--p3-text-accent, var(--accent)); font-family: var(--font-mono); }
 .judge-caption-sr { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .judge-notes {
@@ -330,12 +467,18 @@ tbody tr:last-child > * { border-bottom: 0; }
     border-radius: 8px;
     background: var(--surface-2);
     border: 1px solid var(--border-soft, var(--border));
-    border-left: 3px solid var(--p3-cyan, var(--accent));
 }
 .judge-state-msg {
-    margin: 14px 0 4px;
-    font-size: 0.88rem;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    margin: 18px 0 6px;
+    font-size: 0.9rem;
     color: var(--text-2);
+}
+.judge-state-msg.is-error {
+    color: var(--danger);
 }
 @media (max-width: 768px) {
     .judge-card {

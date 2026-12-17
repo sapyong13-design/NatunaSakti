@@ -31,8 +31,28 @@ export async function getEisScore(period, signal) {
     return result
 }
 
-export function getEisFindings(period, label, index, signal) {
-    return request('/findings', { period, label, index }, 'GET', findingsStatuses, signal)
+export function getEisFindings(period, label, index, signal, { asOf } = {}) {
+    const params = { period, label, index }
+    if (asOf) params.asOf = asOf
+    return request('/findings', params, 'GET', findingsStatuses, signal)
+}
+
+export async function getEisReconcile(period, refresh = false, signal) {
+    const params = new URLSearchParams({ period })
+    if (refresh) params.set('refresh', '1')
+    const response = await fetch(`${API_BASE}/eis/reconcile?${params}`, {
+        cache: 'no-store',
+        signal: AbortSignal.any([signal, AbortSignal.timeout(60000)])
+    })
+    const result = await response.json()
+    if (!['ready', 'partial', 'unavailable'].includes(result?.status)) {
+        throw new Error(result?.error || `Rekonsiliasi EIS gagal (HTTP ${response.status}).`)
+    }
+    return result
+}
+
+export function getEisExportUrl(period) {
+    return `${API_BASE}/eis/export-findings?${new URLSearchParams({ period })}`
 }
 
 export async function getEisTrend(signal) {

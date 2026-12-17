@@ -1,4 +1,4 @@
-const { execFile } = require('node:child_process');
+const { spawn } = require('node:child_process');
 const path = require('node:path');
 const cheerio = require('cheerio');
 const { savePutusanCache } = require('../lib/putusanCache');
@@ -95,26 +95,64 @@ class SIPPSyncService {
     return this.db.prepare('SELECT COUNT(*) AS c FROM perkara').get().c === 0;
   }
 
-  readSource(nomor = null) {
+  _readSourceOnce(nomor = null, timeoutMs = 120000) {
     return new Promise((resolve, reject) => {
-      const child = execFile('python', [path.join(__dirname, '../scripts/read-sipp-db.py')], {
-        encoding: 'utf8', windowsHide: true, timeout: 120000, maxBuffer: 64 * 1024 * 1024
-      }, (error, stdout, stderr) => {
-        if (error) return reject(new Error(stderr.trim() || 'Koneksi DB SIPP gagal; cache lokal tidak diubah'));
+      const scriptPath = path.join(__dirname, '../scripts/read-sipp-db.py');
+      const child = spawn('python', [scriptPath], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+      const stdoutChunks = [];
+      const stderrChunks = [];
+      let settled = false;
+      const done = (err, val) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (err) reject(err);
+        else resolve(val);
+      };
+      const timer = setTimeout(() => {
+        try { child.kill(); } catch {}
+        done(new Error('Koneksi DB SIPP timeout; cache lokal tidak diubah'));
+      }, timeoutMs);
+      if (typeof timer.unref === 'function') timer.unref();
+
+      child.stdout.on('data', chunk => stdoutChunks.push(chunk));
+      child.stderr.on('data', chunk => stderrChunks.push(chunk));
+      child.once('error', err => {
+        done(new Error(err.message || 'Koneksi DB SIPP gagal; cache lokal tidak diubah'));
+      });
+      child.once('close', code => {
+        const stderrText = Buffer.concat(stderrChunks).toString('utf8').trim();
+        if (code !== 0) {
+          return done(new Error(stderrText || 'Koneksi DB SIPP gagal; cache lokal tidak diubah'));
+        }
         try {
-          const snapshot = JSON.parse(stdout);
+          const stdoutText = Buffer.concat(stdoutChunks).toString('utf8');
+          const snapshot = JSON.parse(stdoutText);
           for (const key of ['perkara', 'jadwal', 'putusan', 'terdakwa', 'hakim']) {
             if (!Array.isArray(snapshot[key])) throw new Error('Respons DB SIPP tidak valid');
           }
           if (snapshot.panitera != null && !Array.isArray(snapshot.panitera)) {
             throw new Error('Respons DB SIPP tidak valid');
           }
-          resolve(snapshot);
-        } catch (parseError) { reject(parseError); }
+          done(null, snapshot);
+        } catch (parseError) {
+          done(parseError);
+        }
       });
-      child.stdin.on('error', () => {}); // Process failure is reported by execFile callback.
+      child.stdin.on('error', () => {});
       child.stdin.end(JSON.stringify({ nomor }));
     });
+  }
+
+  async readSource(nomor = null, { retryDelayMs = 3000 } = {}) {
+    try {
+      return await this._readSourceOnce(nomor);
+    } catch (firstErr) {
+      const isTransient = /OperationalError|TimeoutError|SSHException|timeout|Koneksi DB SIPP gagal/i.test(String(firstErr?.message || ''));
+      if (!isTransient) throw firstErr;
+      if (retryDelayMs > 0) await new Promise(resolve => setTimeout(resolve, retryDelayMs));
+      return await this._readSourceOnce(nomor);
+    }
   }
 
   async fetchSIPPData(progressCallback = null) {

@@ -101,13 +101,14 @@ onUnmounted(() => document.removeEventListener('click', handleClickOutside))
             </div>
 
             <div class="ns-filter-chip">
-                <span class="ns-chip-btn" style="cursor: default;">
+                <span class="ns-chip-btn ns-chip-btn--static">
                     <span class="ns-chip-label">Tahun:</span>
                     <input type="number"
                            :value="tahun"
                            min="2020" max="2030"
-                           @input="emit('update:tahun', parseInt($event.target.value) || 2020)"
-                           style="width: 70px; border: 0; background: transparent; color: inherit; font-weight: 500; font-size: inherit; outline: 0;">
+                           aria-label="Tahun laporan"
+                           class="ns-chip-year-input"
+                           @input="emit('update:tahun', parseInt($event.target.value) || 2020)">
                 </span>
             </div>
 
@@ -138,9 +139,15 @@ onUnmounted(() => document.removeEventListener('click', handleClickOutside))
         </div>
 
         <div class="ns-report-toolbar-actions">
-            <button type="button" class="ns-btn ns-btn-ghost" :disabled="loading" @click="emit('fetch')">
-                <Icon name="refresh" :size="14" />
-                {{ loading ? 'Memuat…' : 'Tampilkan' }}
+            <button
+                type="button"
+                class="ns-btn ns-btn-ghost ns-btn-icon"
+                :disabled="loading"
+                :aria-label="loading ? 'Memuat laporan' : 'Muat ulang laporan'"
+                title="Muat ulang laporan"
+                @click="emit('fetch')"
+            >
+                <Icon name="refresh" :size="15" :class="{ 'ns-spin': loading }" />
             </button>
             <button type="button" class="ns-btn ns-btn-ghost" @click="emit('history')">
                 <Icon name="clock" :size="14" />
@@ -217,6 +224,29 @@ onUnmounted(() => document.removeEventListener('click', handleClickOutside))
     align-items: center;
     gap: 8px;
     min-width: 0;
+}
+
+.ns-chip-btn--static {
+    cursor: default;
+}
+
+.ns-btn-icon {
+    width: 36px;
+    min-width: 36px;
+    padding: 0;
+}
+
+.ns-chip-year-input {
+    width: 4.1rem;
+    min-height: 0;
+    border: 0;
+    background: transparent;
+    color: var(--text);
+    font-family: var(--font-mono);
+    font-size: inherit;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    outline: 0;
 }
 
 .ns-toolbar-filters {

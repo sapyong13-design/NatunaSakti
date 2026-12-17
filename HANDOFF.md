@@ -1,6 +1,6 @@
-# HANDOFF — NatunaSakti v0.2.3
+# HANDOFF — NatunaSakti v0.2.4
 
-Panduan operasional, arsitektur, tata letak server, prosedur update, dan deploy ulang dari nol untuk **NatunaSakti v0.2.3** di server SIPP lokal (`192.168.1.2`).
+Panduan operasional, arsitektur, tata letak server, prosedur update, dan deploy ulang dari nol untuk **NatunaSakti v0.2.4** di server SIPP lokal (`192.168.1.2`).
 
 ---
 
@@ -127,7 +127,9 @@ flowchart LR
    - menjalankan `npm --prefix frontend ci --include=dev`,
    - memasang/mengecek dependensi Python (`backend/requirements.txt`),
    - mem-build frontend dengan `--base=/natunasakti/`,
-   - menguji load `better-sqlite3`, lalu me-restart `natunasakti.service`.
+   - memverifikasi load `better-sqlite3` dan rendering PNG `@resvg/resvg-wasm` (tanpa Chromium),
+   - menyinkronkan `deploy/sync-nightly/auto-sinkron.mjs` ke `/opt/sipp-auto-sinkron/mis/` bila direktori tersebut ada (tanpa menyentuh `config/mis-admin.json`),
+   - lalu me-restart `natunasakti.service` (dan `natunasakti-sync-runner.service` bila aktif).
 
 ### Jika Ada Perubahan Config Apache atau Systemd Unit
 

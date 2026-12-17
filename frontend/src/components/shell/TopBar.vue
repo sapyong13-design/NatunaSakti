@@ -21,7 +21,9 @@ const lastKnownCount = ref(0)
 
 defineProps({
     collapsed: { type: Boolean, default: false },
-    mobileMenuOpen: { type: Boolean, default: false }
+    mobileMenuOpen: { type: Boolean, default: false },
+    scrolled: { type: Boolean, default: false },
+    pageTitle: { type: String, default: '' }
 })
 
 defineEmits(['toggle-menu', 'toggle-collapse'])
@@ -172,6 +174,12 @@ onUnmounted(() => {
                 <div class="ns-c-org-sub">
                     <span class="ns-org-full">Pengadilan Negeri Natuna Kelas II</span>
                     <span class="ns-org-short">PN Natuna</span>
+                    <Transition name="ns-pop">
+                        <span v-if="scrolled && pageTitle" class="ns-topbar-page-chip">
+                            <span class="ns-topbar-page-sep" aria-hidden="true">/</span>
+                            <span>{{ pageTitle }}</span>
+                        </span>
+                    </Transition>
                 </div>
             </div>
         </div>
@@ -216,6 +224,11 @@ onUnmounted(() => {
                         <div class="ns-display-section">
                             <span class="ns-display-title">Ukuran Teks</span>
                             <div class="ns-display-seg">
+                                <span
+                                    class="ns-display-glider"
+                                    :class="{ 'is-right': uiPrefs.textScale.value === 'comfort' }"
+                                    aria-hidden="true"
+                                />
                                 <button
                                     type="button"
                                     class="ns-display-seg-btn"
@@ -312,6 +325,9 @@ onUnmounted(() => {
 }
 
 .ns-c-org-sub {
+    display: flex;
+    align-items: center;
+    gap: 6px;
     font-size: 0.9rem;
     font-weight: 700;
     line-height: 1.15;
@@ -320,6 +336,22 @@ onUnmounted(() => {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+}
+
+.ns-topbar-page-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--p3-text-accent, var(--accent));
+    font-family: var(--font-display);
+    font-size: 0.84rem;
+    font-weight: 700;
+    white-space: nowrap;
+}
+
+.ns-topbar-page-sep {
+    color: var(--text-3);
+    font-weight: 500;
 }
 
 .ns-topbar-actions {
@@ -443,6 +475,7 @@ onUnmounted(() => {
 }
 
 .ns-display-seg {
+    position: relative;
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: 4px;
@@ -452,7 +485,27 @@ onUnmounted(() => {
     border: 1px solid var(--border);
 }
 
+.ns-display-glider {
+    position: absolute;
+    top: 3px;
+    bottom: 3px;
+    left: 3px;
+    width: calc(50% - 5px);
+    border-radius: 4px;
+    background: var(--control-bg, var(--bg-2));
+    box-shadow: 0 1px 3px rgba(12, 27, 51, 0.14), 0 0 8px color-mix(in srgb, var(--p3-cyan, #38bdf8) 28%, transparent);
+    pointer-events: none;
+    z-index: 0;
+    transition: transform 190ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1));
+}
+
+.ns-display-glider.is-right {
+    transform: translateX(calc(100% + 4px));
+}
+
 .ns-display-seg-btn {
+    position: relative;
+    z-index: 1;
     height: 30px;
     min-height: 0;
     padding: 0 6px;
@@ -464,12 +517,11 @@ onUnmounted(() => {
     font-weight: 600;
     cursor: pointer;
     white-space: nowrap;
+    transition: color 140ms ease;
 }
 
 .ns-display-seg-btn.is-active {
-    background: var(--control-bg, var(--bg-2));
     color: var(--text);
-    box-shadow: 0 1px 2px rgba(12, 27, 51, 0.14);
 }
 
 .ns-display-toggle-btn {
@@ -530,17 +582,17 @@ onUnmounted(() => {
 
 .ns-theme-icon-enter-active,
 .ns-theme-icon-leave-active {
-    transition: opacity 150ms cubic-bezier(0.16, 1, 0.3, 1), transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
+    transition: opacity 170ms cubic-bezier(0.16, 1, 0.3, 1), transform 170ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .ns-theme-icon-enter-from {
     opacity: 0;
-    transform: rotate(-24deg) scale(0.82);
+    transform: rotate(-65deg) scale(0.74);
 }
 
 .ns-theme-icon-leave-to {
     opacity: 0;
-    transform: rotate(24deg) scale(0.82);
+    transform: rotate(65deg) scale(0.74);
 }
 
 .ns-hamburger {
@@ -556,6 +608,11 @@ onUnmounted(() => {
     box-shadow: var(--control-shadow, none);
     border-radius: 6px;
     cursor: pointer;
+    transition: border-color 150ms cubic-bezier(0.16, 1, 0.3, 1), background-color 150ms cubic-bezier(0.16, 1, 0.3, 1), transform 110ms ease;
+}
+
+.ns-hamburger:active {
+    transform: scale(0.95);
 }
 
 .ns-hamburger:hover {
@@ -568,7 +625,7 @@ onUnmounted(() => {
     height: 2px;
     background: var(--text);
     border-radius: 1px;
-    transition: transform 0.2s ease, opacity 0.2s ease;
+    transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1), opacity 140ms ease;
 }
 
 .ns-hamburger--open .ns-hamburger-line:nth-child(1) {
@@ -622,6 +679,10 @@ onUnmounted(() => {
 
     .ns-c-org-sub {
         font-size: 0.78rem;
+    }
+
+    .ns-topbar-page-chip {
+        display: none;
     }
 }
 

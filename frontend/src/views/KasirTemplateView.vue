@@ -3,9 +3,11 @@ import { computed, reactive, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import PageHeader from '../components/shell/PageHeader.vue'
 import Icon from '../components/Icon.vue'
+import { useToast } from '../composables/useToast'
 import { downloadKasirTemplate, generatePenutupanKasRtf } from '../lib/api'
 
 const route = useRoute()
+const toast = useToast()
 const downloading = ref(false)
 const syncNotice = ref({ type: '', message: '' })
 const templates = {
@@ -176,7 +178,7 @@ async function exportPenutupanKas() {
         a.click()
         URL.revokeObjectURL(url)
     } catch (err) {
-        alert('Gagal generate RTF: ' + err.message)
+        toast.error('Gagal generate RTF: ' + err.message)
     } finally {
         downloading.value = false
     }
@@ -193,7 +195,7 @@ async function downloadTemplate() {
         a.click()
         URL.revokeObjectURL(url)
     } catch (err) {
-        alert('Gagal mengunduh template: ' + err.message)
+        toast.error('Gagal mengunduh template: ' + err.message)
     } finally {
         downloading.value = false
     }
@@ -242,12 +244,7 @@ function pullFromRekapKasir() {
             :title="active.title"
             :sub="active.description"
         >
-            <div class="ns-c-page-stats-strip">
-                <div class="ns-c-strip-item">
-                    <span class="ns-c-strip-label">Format</span>
-                    <span class="ns-c-strip-value">{{ active.type }}</span>
-                </div>
-            </div>
+            <span class="ns-angled-stamp ns-kasir-format-stamp">Format {{ active.type }}</span>
         </PageHeader>
 
         <section v-if="!isPenutupanKas" class="ns-template-panel">
@@ -1000,6 +997,14 @@ select {
     display: flex;
     justify-content: flex-end;
     gap: 8px;
+}
+
+.ns-kasir-format-stamp {
+    background: var(--p3-cobalt-soft, var(--accent-soft));
+    color: var(--p3-text-accent, var(--accent));
+    border: 1px solid color-mix(in srgb, var(--p3-cyan, var(--accent)) 35%, transparent);
+    padding: 4px 14px;
+    font-size: 0.78rem;
 }
 
 @media (max-width: 900px) {

@@ -34,8 +34,61 @@ function createCentosClient(socketPath) {
             }
             return { enabled: false, activeId: null, blocked: false };
         },
-        async start(stage = 'all') {
-            const query = stage && stage !== 'all' ? `?stage=${encodeURIComponent(stage)}` : '';
+        async packageInfo() {
+            try {
+                const { statusCode, data } = await requestSocket(socketPath, 'GET', '/package-info', 4000);
+                if (statusCode === 200 && data) return data;
+            } catch {
+                // Fallback if older trigger socket does not expose /package-info yet.
+            }
+            return { available: false, scannedAt: new Date().toISOString(), packages: [] };
+        },
+        async pingTargets() {
+            try {
+                const { statusCode, data } = await requestSocket(socketPath, 'GET', '/ping', 5000);
+                if (statusCode === 200 && data) return data;
+            } catch {
+                // Fallback if older trigger socket does not expose /ping yet.
+            }
+            return { checkedAt: new Date().toISOString(), targets: [] };
+        },
+        async resetInfo() {
+            try {
+                const { statusCode, data } = await requestSocket(socketPath, 'GET', '/reset-info', 3000);
+                if (statusCode === 200 && data) return data;
+            } catch {
+                // Fallback if older trigger socket does not expose /reset-info yet.
+            }
+            return { enabled: true, resetCapable: false, needsMisCreds: false, runnerKind: 'centos', canCancel: true };
+        },
+        async cancel() {
+            const { statusCode, data } = await requestSocket(socketPath, 'POST', '/cancel', 6000);
+            if (statusCode !== 200) {
+                const err = new Error(data?.error || `Cancel HTTP ${statusCode}`);
+                err.status = statusCode;
+                throw err;
+            }
+            return data;
+        },
+        async start(stage = 'all', options = {}) {
+            const params = new URLSearchParams();
+            if (stage && stage !== 'all') params.set('stage', stage);
+            if (options?.reset) {
+                params.set('reset', '1');
+                if (options.force) params.set('force', '1');
+            }
+            if (Array.isArray(options?.tables) && options.tables.length > 0) {
+                params.set('tables', options.tables.join(','));
+            }
+            if (Array.isArray(options?.parts) && options.parts.length > 0) {
+                params.set('parts', options.parts.join(','));
+            }
+            if (Array.isArray(options?.stages) && options.stages.length > 0) {
+                params.set('stages', options.stages.join(','));
+            }
+            if (options?.eisCore) params.set('eis_core', '1');
+            const qs = params.toString();
+            const query = qs ? `?${qs}` : '';
             const { statusCode, data } = await requestSocket(socketPath, 'POST', `/start${query}`, 6000);
             if (statusCode === 409) return null;
             if (statusCode !== 202) {

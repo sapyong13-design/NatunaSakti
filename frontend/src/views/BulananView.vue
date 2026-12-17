@@ -108,7 +108,6 @@ async function openHistory() {
 }
 
 async function removeHistory(item) {
-    if (!confirm(`Hapus riwayat generate ${item.filename}?`)) return
     await deleteLaporanHistory(item.id)
     await loadHistory()
 }
@@ -128,14 +127,7 @@ onMounted(fetchData)
             eyebrow="Laporan Bulanan"
             :title="`Perkara ${jenisCanonical}`"
             sub="Rekapitulasi perkara yang terdaftar atau bersidang pada periode terpilih."
-        >
-            <div class="ns-c-page-stats-strip">
-                <div class="ns-c-strip-item">
-                    <span class="ns-c-strip-label">Total</span>
-                    <span class="ns-c-strip-value">{{ rows.length }}</span>
-                </div>
-            </div>
-        </PageHeader>
+        />
 
         <BulananFilterBar
             v-model:bulan="bulan"
@@ -180,7 +172,7 @@ onMounted(fetchData)
         <div v-if="errorMessage" class="ns-report-error" role="alert">
             <strong>Proses laporan gagal</strong>
             <span>{{ errorMessage }}</span>
-            <button type="button" @click="fetchData">Coba lagi</button>
+            <button type="button" class="ns-btn ns-btn-sm ns-btn-ghost ns-report-retry" @click="fetchData">Coba lagi</button>
         </div>
 
         <ReportTable :rows="filteredRows" :loading="loading" />
@@ -224,16 +216,16 @@ onMounted(fetchData)
 }
 .ns-summary-chip.is-active {
     border-color: var(--accent);
-    background: var(--accentSoft);
+    background: var(--accent-soft);
     color: var(--accent);
 }
 .ns-summary-chip.is-warn {
-    border-color: rgba(245, 158, 11, 0.35);
-    color: var(--warning, #b45309);
+    border-color: color-mix(in srgb, var(--warn) 42%, transparent);
+    color: var(--warn);
 }
 .ns-summary-chip.is-warn.is-active {
-    background: rgba(245, 158, 11, 0.14);
-    border-color: var(--warning, #d97706);
+    background: var(--warn-soft);
+    border-color: var(--warn);
 }
 .ns-report-error {
     display: grid;
@@ -257,16 +249,9 @@ onMounted(fetchData)
     font-size: 12px;
 }
 
-.ns-report-error button {
+.ns-report-retry {
     grid-row: 1 / span 2;
     grid-column: 2;
-    padding: 7px 10px;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    background: var(--surface);
-    color: var(--text);
-    cursor: pointer;
-    font-weight: 700;
 }
 
 @media (max-width: 560px) {
@@ -274,7 +259,7 @@ onMounted(fetchData)
         grid-template-columns: 1fr;
     }
 
-    .ns-report-error button {
+    .ns-report-retry {
         grid-row: auto;
         grid-column: 1;
         width: 100%;

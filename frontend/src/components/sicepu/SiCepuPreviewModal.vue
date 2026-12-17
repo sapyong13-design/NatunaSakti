@@ -1,5 +1,7 @@
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import Icon from '../Icon.vue'
+import { useCopyText } from '../../composables/useCopyText'
 import { formatIsoDay } from '../../lib/sicepuFormat'
 
 const props = defineProps({
@@ -11,13 +13,20 @@ const props = defineProps({
     sendBusy: { type: Boolean, default: false },
     sendAdminBusy: { type: Boolean, default: false },
     adminItPhone: { type: String, default: '' },
-    adminWriteLocked: { type: Boolean, default: false }
+    adminWriteLocked: { type: Boolean, default: false },
+    pinBusy: { type: Boolean, default: false },
+    rendererStatus: { type: Object, default: null }
 })
 
-const emit = defineEmits(['close', 'change-scope', 'change-format', 'send', 'send-admin-test'])
+const emit = defineEmits(['close', 'change-scope', 'change-format', 'send', 'send-admin-test', 'unlock-pin'])
 
 const sendConfirmed = ref(false)
 const activePageIdx = ref(0)
+const pageSlideDir = ref('forward')
+const zoomOpen = ref(false)
+const modalPinInput = ref('')
+const { copiedKey, copyText } = useCopyText()
+let prevBodyOverflow = null
 
 const previewImages = computed(() => {
     const list = props.previewData?.images
@@ -45,11 +54,79 @@ const downloadFilename = computed(() => {
     return `sicepu-${scope}-${date}${pagePart}.png`
 })
 
+function goToPage(idx) {
+    const total = previewImages.value.length
+    if (total <= 1 || idx < 0 || idx >= total || idx === activePageIdx.value) return
+    pageSlideDir.value = idx < activePageIdx.value ? 'back' : 'forward'
+    activePageIdx.value = idx
+}
+
+function submitModalPin() {
+    const clean = modalPinInput.value.trim()
+    if (!clean) return
+    emit('unlock-pin', clean)
+    modalPinInput.value = ''
+}
+
+function handleModalKeydown(e) {
+    if (!props.open) return
+    if (e.key === 'Escape') {
+        e.preventDefault()
+        if (zoomOpen.value) zoomOpen.value = false
+        else emit('close')
+        return
+    }
+    const tag = String(e.target?.tagName || '')
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
+    if (!zoomOpen.value && previewImages.value.length > 1) {
+        if (e.key === 'ArrowRight') {
+            e.preventDefault()
+            goToPage((activePageIdx.value + 1) % previewImages.value.length)
+        } else if (e.key === 'ArrowLeft') {
+            e.preventDefault()
+            goToPage((activePageIdx.value - 1 + previewImages.value.length) % previewImages.value.length)
+        }
+    }
+}
+
+watch(
+    () => props.open,
+    isOpen => {
+        if (typeof document !== 'undefined') {
+            if (isOpen) {
+                if (prevBodyOverflow === null) prevBodyOverflow = document.body.style.overflow || ''
+                document.body.style.overflow = 'hidden'
+                window.addEventListener('keydown', handleModalKeydown)
+            } else {
+                zoomOpen.value = false
+                if (prevBodyOverflow !== null) {
+                    document.body.style.overflow = prevBodyOverflow
+                    prevBodyOverflow = null
+                }
+                window.removeEventListener('keydown', handleModalKeydown)
+            }
+        }
+    },
+    { immediate: true }
+)
+
+onBeforeUnmount(() => {
+    if (typeof window !== 'undefined') {
+        window.removeEventListener('keydown', handleModalKeydown)
+    }
+    if (typeof document !== 'undefined' && prevBodyOverflow !== null) {
+        document.body.style.overflow = prevBodyOverflow
+        prevBodyOverflow = null
+    }
+})
+
 watch(
     () => [props.open, props.previewScope, props.previewFormat, props.previewData],
     () => {
         sendConfirmed.value = false
         activePageIdx.value = 0
+        pageSlideDir.value = 'forward'
+        zoomOpen.value = false
     }
 )
 </script>
@@ -58,12 +135,27 @@ watch(
     <Transition name="sc-p3-modal">
         <div v-if="open" class="sc-modal-backdrop" @click.self="emit('close')">
         <div class="sc-modal" role="dialog" aria-modal="true" aria-labelledby="preview-modal-title">
-            <div class="sc-modal-head">
-                <h2 id="preview-modal-title">Pratinjau Pesan WhatsApp Si Cepu</h2>
-                <button type="button" class="sc-btn sc-btn-sm sc-btn-ghost" @click="emit('close')">Tutup</button>
-            </div>
+            <div class="sc-modal-head-pinned">
+                <div class="sc-modal-head">
+                    <div class="sc-modal-title-group">
+                        <h2 id="preview-modal-title">Pratinjau Pesan WhatsApp Si Cepu</h2>
+                        <span
+                            v-if="previewData?.rendererStatus || rendererStatus"
+                            class="sc-renderer-pill"
+                            :class="(previewData?.rendererStatus || rendererStatus).ready ? 'is-ready' : 'is-fallback'"
+                            :title="(previewData?.rendererStatus || rendererStatus).error || 'Engine SVG/WASM tanpa Chromium'"
+                        >
+                            {{
+                                (previewData?.rendererStatus || rendererStatus).ready
+                                    ? 'Renderer PNG: WASM Siap'
+                                    : 'Renderer: Fallback Teks'
+                            }}
+                        </span>
+                    </div>
+                    <button type="button" class="sc-btn sc-btn-sm sc-btn-ghost" @click="emit('close')">Tutup</button>
+                </div>
 
-            <div class="sc-preview-controls">
+                <div class="sc-preview-controls">
                 <label class="sc-field">
                     <span>Cakupan Pesan Pengingat</span>
                     <select
@@ -73,6 +165,7 @@ watch(
                     >
                         <option value="morning_schedule">Jadwal Sidang Pagi (07:45 WIB)</option>
                         <option value="bht_morning">Pengingat Pagi BHT &amp; Inzage (08:00)</option>
+                        <option value="inzage">Inzage Upaya Hukum (Banding / Kasasi / PK)</option>
                         <option value="sidang_and_bht">Cek Sore Sidang, BHT &amp; Inzage (15:00 &amp; 16:00)</option>
                         <option value="weekly_recap">Rekap Kepatuhan Mingguan (Jumat 16:15)</option>
                         <option value="today">Sidang Tanggal Dipilih / Hari Ini (H+0)</option>
@@ -115,7 +208,9 @@ watch(
                     </div>
                 </div>
             </div>
+            </div>
 
+            <div class="sc-modal-scroll-body">
             <div v-if="previewBusy" class="sc-empty-sm">Menyiapkan pratinjau screenshot &amp; pesan WA…</div>
             <div v-else-if="previewData" class="sc-modal-body">
                 <div class="sc-meta-line">
@@ -134,7 +229,18 @@ watch(
                 </div>
 
                 <div v-if="previewData.format === 'image' && currentImage" class="sc-preview-wa-card">
-                    <div class="sc-preview-caption">{{ previewData.caption }}</div>
+                    <div class="sc-preview-caption-row">
+                        <div class="sc-preview-caption">{{ previewData.caption }}</div>
+                        <button
+                            v-if="previewData.caption"
+                            type="button"
+                            class="sc-btn sc-btn-sm sc-btn-ghost sc-copy-caption-btn"
+                            @click="copyText(previewData.caption, 'wa-caption')"
+                        >
+                            <Icon :name="copiedKey === 'wa-caption' ? 'check' : 'copy'" :size="12" />
+                            <span>{{ copiedKey === 'wa-caption' ? 'Disalin' : 'Salin Pengantar' }}</span>
+                        </button>
+                    </div>
                     <div v-if="previewImages.length > 1" class="sc-preview-page-tabs" role="tablist" aria-label="Halaman gambar pratinjau">
                         <button
                             v-for="(img, idx) in previewImages"
@@ -144,31 +250,45 @@ watch(
                             class="sc-seg-btn"
                             :class="{ 'is-active': activePageIdx === idx }"
                             :aria-selected="activePageIdx === idx"
-                            @click="activePageIdx = idx"
+                            @click="goToPage(idx)"
                         >
                             Hal {{ img.pageNumber || idx + 1 }}/{{ img.totalPages || previewImages.length }}
                         </button>
                     </div>
                     <div class="sc-preview-img-wrap">
-                        <img
-                            :src="currentImage.dataUrl"
-                            :alt="`Pratinjau screenshot Si Cepu ${previewData.targetDate || ''} hal ${activePageIdx + 1}`"
-                            class="sc-preview-img"
-                        />
+                        <Transition :name="pageSlideDir === 'back' ? 'sc-page-flip-back' : 'sc-page-flip'" mode="out-in">
+                            <img
+                                :key="`img-page-${activePageIdx}-${currentImage.dataUrl?.slice(-18) || 'x'}`"
+                                :src="currentImage.dataUrl"
+                                :alt="`Pratinjau screenshot Si Cepu ${previewData.targetDate || ''} hal ${activePageIdx + 1}`"
+                                class="sc-preview-img is-zoomable"
+                                title="Klik untuk perbesar 1:1"
+                                @click="zoomOpen = true"
+                            />
+                        </Transition>
                     </div>
                     <div class="sc-preview-img-bar">
                         <span class="sc-meta-line">
                             Lampiran PNG ({{ currentImage.width || 860 }}×{{ currentImage.height || 'auto' }}px)
-                            <template v-if="previewImages.length > 1"> · Halaman {{ activePageIdx + 1 }} dari {{ previewImages.length }}</template>
+                            <template v-if="previewImages.length > 1"> · Halaman {{ activePageIdx + 1 }}/{{ previewImages.length }} (←/→)</template>
                             · {{ previewData.mentions?.length || 0 }} @mention
                         </span>
-                        <a
-                            :href="currentImage.dataUrl"
-                            :download="downloadFilename"
-                            class="sc-btn sc-btn-sm sc-btn-ghost"
-                        >
-                            {{ previewImages.length > 1 ? `Unduh Hal ${activePageIdx + 1} (PNG)` : 'Unduh PNG' }}
-                        </a>
+                        <div class="sc-btn-row">
+                            <button
+                                type="button"
+                                class="sc-btn sc-btn-sm sc-btn-ghost"
+                                @click="zoomOpen = true"
+                            >
+                                Perbesar 1:1
+                            </button>
+                            <a
+                                :href="currentImage.dataUrl"
+                                :download="downloadFilename"
+                                class="sc-btn sc-btn-sm sc-btn-ghost"
+                            >
+                                {{ previewImages.length > 1 ? `Unduh Hal ${activePageIdx + 1}` : 'Unduh PNG' }}
+                            </a>
+                        </div>
                     </div>
                 </div>
 
@@ -176,9 +296,23 @@ watch(
                     <div v-if="previewData.imageError" class="sc-alert is-warn">
                         Gagal membuat gambar pratinjau ({{ previewData.imageError }}). Menampilkan format teks sebagai cadangan.
                     </div>
+                    <div class="sc-preview-text-actions">
+                        <button
+                            v-if="previewData.text"
+                            type="button"
+                            class="sc-btn sc-btn-sm sc-btn-ghost"
+                            @click="copyText(previewData.text, 'wa-text')"
+                        >
+                            <Icon :name="copiedKey === 'wa-text' ? 'check' : 'copy'" :size="12" />
+                            <span>{{ copiedKey === 'wa-text' ? 'Teks Disalin' : 'Salin Teks Pesan' }}</span>
+                        </button>
+                    </div>
                     <pre class="sc-preview-pre">{{ previewData.text }}</pre>
                 </template>
+            </div>
+            </div>
 
+            <div v-if="!previewBusy && previewData" class="sc-modal-foot-pinned">
                 <label class="sc-check">
                     <input v-model="sendConfirmed" type="checkbox" />
                     <span>
@@ -188,8 +322,26 @@ watch(
                     </span>
                 </label>
 
-                <div v-if="adminWriteLocked" class="sc-alert is-warn">
-                    Kirim manual dikunci oleh PIN Admin. Buka PIN terlebih dahulu di tab <strong>Pengaturan WA</strong>.
+                <div v-if="adminWriteLocked" class="sc-alert is-warn sc-alert-split">
+                    <span>Kirim manual dikunci PIN Admin. Buka kunci langsung di sini:</span>
+                    <div class="sc-inline-form">
+                        <input
+                            v-model="modalPinInput"
+                            type="password"
+                            class="sc-input sc-pin-input"
+                            placeholder="PIN Admin"
+                            aria-label="PIN Admin"
+                            @keyup.enter="submitModalPin"
+                        />
+                        <button
+                            type="button"
+                            class="sc-btn sc-btn-sm sc-btn-primary"
+                            :disabled="pinBusy || !modalPinInput.trim()"
+                            @click="submitModalPin"
+                        >
+                            {{ pinBusy ? 'Membuka…' : 'Buka PIN' }}
+                        </button>
+                    </div>
                 </div>
 
                 <div class="sc-btn-row">
@@ -216,4 +368,45 @@ watch(
         </div>
         </div>
     </Transition>
+
+    <Teleport to="body">
+        <Transition name="sc-p3-modal">
+            <div v-if="open && zoomOpen && currentImage" class="sc-zoom-backdrop" @click.self="zoomOpen = false">
+                <div class="sc-zoom-toolbar">
+                    <span class="sc-meta-line">
+                        Pratinjau 1:1 ({{ currentImage.width || 860 }}×{{ currentImage.height || 'auto' }}px)
+                        <template v-if="previewImages.length > 1"> · Hal {{ activePageIdx + 1 }}/{{ previewImages.length }}</template>
+                    </span>
+                    <div class="sc-btn-row">
+                        <button
+                            v-if="previewImages.length > 1"
+                            type="button"
+                            class="sc-btn sc-btn-sm sc-btn-ghost"
+                            @click="goToPage((activePageIdx - 1 + previewImages.length) % previewImages.length)"
+                        >
+                            ← Sebelumnya
+                        </button>
+                        <button
+                            v-if="previewImages.length > 1"
+                            type="button"
+                            class="sc-btn sc-btn-sm sc-btn-ghost"
+                            @click="goToPage((activePageIdx + 1) % previewImages.length)"
+                        >
+                            Berikutnya →
+                        </button>
+                        <button type="button" class="sc-btn sc-btn-sm sc-btn-primary" @click="zoomOpen = false">
+                            Tutup Zoom (Esc)
+                        </button>
+                    </div>
+                </div>
+                <div class="sc-zoom-stage" @click.self="zoomOpen = false">
+                    <img
+                        :src="currentImage.dataUrl"
+                        :alt="`Zoom pratinjau Si Cepu hal ${activePageIdx + 1}`"
+                        class="sc-zoom-img"
+                    />
+                </div>
+            </div>
+        </Transition>
+    </Teleport>
 </template>

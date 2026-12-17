@@ -1,5 +1,26 @@
 # Changelog NatunaSakti
 
+## v0.2.4 (17 Desember 2026)
+
+Rilis **NatunaSakti v0.2.4** memigrasikan renderer kartu WhatsApp Si Cepu sepenuhnya ke `@resvg/resvg-wasm` tanpa ketergantungan Chromium/Puppeteer, memperdalam akurasi pendeteksian SQL & aturan hukum Si Cepu, menambahkan rekonsiliasi Monitoring EIS serta perbaikan kroscek Relaas Sidang Pertama, memperkuat keandalan Monitoring Sinkron, dan menyempurnakan antarmuka serta animasi modern.
+
+- **Renderer PNG `@resvg/resvg-wasm` & Pengiriman Cerdas WA Si Cepu (`sicepuCardRenderer`, `sicepuService`):**
+  - Penggantian Puppeteer/Chromium dengan SVG-to-PNG via `@resvg/resvg-wasm` + font `Geist` / `Geist Mono` TTF terbundel agar proses render kartu WA identik, cepat, dan bebas error Chrome di Windows maupun CentOS 7.
+  - Paginasi dinamis berbasis anggaran tinggi piksel (`DEFAULT_MAX_PAGE_HEIGHT_PX = 1380`), chip tahapan upaya hukum (`Akta`, `Memori`, `Inzage`, `Kirim`), pemisahan tabel **Delegasi Masuk & Eksekusi** lengkap dengan `PN Asal`, penanda `SIDANG < 24J` / `URGEN 24J`, status `Sudah Inzage` + nama PP, serta banner **Selesai sejak pagi** (`resolvedSinceMorning`).
+  - Pengingat sore `16:00 WIB` mengirim *quoted text bump* ringan apabila daftar temuan (`fingerprint`) masih identik dengan `15:00 WIB`, serta dukungan resolusi `@lid` anggota grup WA untuk perintah `!cepu saya` dan notifikasi kesehatan sinkronisasi ke DM Admin IT.
+- **Peningkatan Akurasi SQL & Aturan Deteksi Si Cepu (`sicepu_sipp.py`, `sicepuRules.js`, `sicepuAudit.js`):**
+  - Dukungan **Inzage 3 tingkat** (Banding *Wajib EIS 7 HK*, Kasasi & PK *Kontrol Pra-Kirim*) dengan deteksi parsial per sisi pihak (`Pembanding`/`Terbanding`, `Pemohon`/`Termohon`), pembatasan `pk_id` pada `perkara_pk_detil`, serta pemantauan masa baca Inzage 14 hari.
+  - Pelacakan Memori/Kontra Banding, Kasasi (`H-4 Memori` & peringatan `SK TMS` >14 hari), dan PK; penahanan tingkat kasasi (`perkara_kasasi_penahanan`); telaah eksekusi perdata (`perkara_eksekusi` + `perkara_eksekusi_telaah`); status tunggu PBT pada putusan Verstek; atribusi Jurusita pada e-doc & tanggal pengiriman Delegasi Masuk; pengabaian perkara cabut/gugur/TMS; serta pemeriksaan sidang pertama Perdata yang belum memiliki baris relaas (`relaas_total = 0`).
+- **Rekonsiliasi Monitoring EIS & Perbaikan Kroscek Relaas Sidang Pertama (`eis_compliance_fit.py`, `eisReconcile.js`):**
+  - Menambahkan cabang kedua (`UNION ALL`) pada kueri `relaas-pertama` agar perkara Perdata yang belum memiliki entri di `perkara_pelaksanaan_relaas` tetap muncul saat kroscek lokal, beserta peringatan UI apabila jumlah populasi lokal masih di bawah angka EIS.
+  - Menambahkan panel rekonsiliasi selisih EIS vs SIPP lokal, deteksi perubahan antar-snapshot, ekspor temuan, serta pengiriman pengingat WA per perkara langsung dari drawer EIS.
+- **Penguatan Monitoring Sinkron (`deploy/sync-nightly/`):**
+  - Tanpa mengubah file XML asli SJA: validasi preflight paket, tetap melanjutkan tahap Delegasi & Sinkron Data meski persiapan `before.xml` PT-Kepri gagal (ditandai parsial), retry otomatis saat macet, pemulihan *stale lock*, statistik 14 hari, *run diff*, ekspor log CSV, serta Reset & Sinkron Ulang MIS Badilum berproteksi PIN Admin bila baris Badilum berlebih (`excess`).
+- **Pemolesan Antarmuka & Animasi Modern:**
+  - Simplifikasi kotak berlebih di berbagai halaman, komponen ilustrasi status bersih & keadaan kosong, peningkatan transisi tab/tema, serta pembaruan skrip `deploy/update-centos.sh` untuk ikut me-restart `natunasakti-sync-runner.service`.
+
+---
+
 ## v0.2.3 (15 Desember 2026)
 
 Rilis **NatunaSakti v0.2.3** menghadirkan pengiriman & pratinjau WhatsApp Si Cepu berbasis screenshot kartu PNG multi-halaman, **20 peningkatan bot WhatsApp 2-arah & sistem pengingat** (rule-based tanpa AI tambahan), pemisahan **Leaderboard Hakim & Panitera Pengganti**, serta overhaul tampilan mobile dan keterbacaan tabel lintas modul.

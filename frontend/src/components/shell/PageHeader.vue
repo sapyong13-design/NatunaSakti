@@ -4,16 +4,19 @@ defineProps({
     title: { type: String, required: true },
     sub: { type: String, default: '' }
 })
+
+const heroArtUrl = `${import.meta.env.BASE_URL}art/hero-judicial-cutout.png`
 </script>
 
 <template>
     <div class="ns-c-page-header">
+        <img :src="heroArtUrl" alt="" class="ns-header-art" aria-hidden="true" decoding="async" />
         <div class="ns-header-content">
-            <div v-if="eyebrow" class="ns-c-eyebrow">{{ eyebrow }}</div>
-            <h1 class="ns-h1 ns-h1-c">{{ title }}</h1>
+            <div v-if="eyebrow" class="ns-c-eyebrow ns-eyebrow-kinetic">{{ eyebrow }}</div>
+            <h1 class="ns-h1 ns-h1-c ns-title-kinetic">{{ title }}</h1>
             <p v-if="sub" class="ns-h1-sub">{{ sub }}</p>
         </div>
-        <div v-if="$slots.default">
+        <div v-if="$slots.default" class="ns-header-slot">
             <slot />
         </div>
     </div>
@@ -43,6 +46,45 @@ defineProps({
     pointer-events: none;
 }
 
+.ns-header-art {
+    position: absolute;
+    top: 50%;
+    right: 0;
+    transform: translateY(-50%);
+    height: 140%;
+    width: min(360px, 46%);
+    object-fit: cover;
+    object-position: center;
+    opacity: 0.22;
+    pointer-events: none;
+    z-index: 0;
+    -webkit-mask-image: linear-gradient(112deg, transparent 8%, rgba(0, 0, 0, 0.85) 56%, #000 100%);
+    mask-image: linear-gradient(112deg, transparent 8%, rgba(0, 0, 0, 0.85) 56%, #000 100%);
+    animation: ns-hero-art-slide 280ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both;
+}
+
+[data-mode="light"] .ns-header-art {
+    opacity: 0.14;
+}
+
+.ns-header-slot {
+    position: relative;
+    z-index: 1;
+}
+
+.ns-title-kinetic {
+    animation: ns-title-slash-in 210ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both;
+}
+
+.ns-eyebrow-kinetic {
+    animation: ns-eyebrow-lock 170ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both;
+}
+
+@keyframes ns-hero-art-slide {
+    from { opacity: 0; transform: translateY(-50%) translateX(22px); }
+    to { opacity: 0.22; transform: translateY(-50%) translateX(0); }
+}
+
 .ns-header-content {
     flex: 1;
     position: relative;
@@ -69,12 +111,18 @@ defineProps({
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .ns-header-content::before {
+    .ns-header-content::before,
+    .ns-header-art,
+    .ns-title-kinetic,
+    .ns-eyebrow-kinetic {
         animation: none;
     }
 }
 
-:global(html.ns-reduced-motion) .ns-header-content::before {
+:global(html.ns-reduced-motion) .ns-header-content::before,
+:global(html.ns-reduced-motion) .ns-header-art,
+:global(html.ns-reduced-motion) .ns-title-kinetic,
+:global(html.ns-reduced-motion) .ns-eyebrow-kinetic {
     animation: none;
 }
 

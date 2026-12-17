@@ -391,3 +391,217 @@ export function formatRoomName(raw) {
         })
         .join(' ')
 }
+
+/**
+ * Format & validasi nomor WhatsApp Indonesia (08 / 628 / +628) secara real-time.
+ */
+export function formatWaPhonePreview(raw) {
+    const clean = String(raw ?? '').trim()
+    if (!clean) {
+        return { empty: true, valid: false, normalized: '', formatted: '' }
+    }
+    let digits = clean.replace(/[^\d]/g, '')
+    if (digits.startsWith('0')) {
+        digits = `62${digits.slice(1)}`
+    } else if (digits.startsWith('8')) {
+        digits = `62${digits}`
+    }
+    const valid = /^628\d{7,12}$/.test(digits)
+    let formatted = digits
+    if (digits.startsWith('62') && digits.length >= 6) {
+        const local = digits.slice(2)
+        const p1 = local.slice(0, 3)
+        const p2 = local.slice(3, 7)
+        const p3 = local.slice(7)
+        formatted = ['+62', [p1, p2, p3].filter(Boolean).join('-')].join(' ')
+    }
+    return { empty: false, valid, normalized: digits, formatted }
+}
+
+/**
+ * Terjemahkan status, pemicu, dan mode kirim riwayat alarm WhatsApp ke label Indonesia.
+ */
+export function formatLogStatusMeta(log = {}) {
+    const rawStatus = String(log.status || '').toLowerCase()
+    const statusMap = {
+        sent: { label: 'Terkirim', tone: 'success' },
+        failed: { label: 'Gagal', tone: 'danger' },
+        skipped: { label: 'Dilewati', tone: 'muted' }
+    }
+    const statusMeta = statusMap[rawStatus] || { label: log.status || 'Tidak diketahui', tone: 'muted' }
+
+    const rawTrigger = String(log.trigger_type || '').toLowerCase()
+    const triggerMap = {
+        scheduled: 'Terjadwal',
+        manual: 'Manual',
+        test: 'Tes',
+        bot_command: 'Bot !cepu',
+        admin_test: 'Tes Admin',
+        all_clear: 'All-Clear'
+    }
+    const triggerLabel = triggerMap[rawTrigger] || (log.trigger_type || 'Manual')
+    const msg = String(log.message_text || '')
+    const deliveryMode = /\[image|screenshot|lampiran png/i.test(msg) ? 'PNG' : 'Teks'
+
+    return {
+        label: statusMeta.label,
+        tone: statusMeta.tone,
+        triggerLabel,
+        deliveryMode
+    }
+}
+
+export const BOT_COMMAND_DOCS = [
+    { cmd: '!cepu', desc: 'Ringkasan temuan sidang & audit hari ini' },
+    { cmd: '!cepu jadwal', desc: 'Daftar agenda jadwal sidang hari ini' },
+    { cmd: '!cepu saya', desc: 'Filter temuan khusus perkara Anda' },
+    { cmd: '!cepu bht', desc: 'Daftar BHT jatuh tempo & pasca-minutasi' },
+    { cmd: '!cepu inzage', desc: 'Status pemberitahuan inzage Banding/Kasasi/PK' },
+    { cmd: '!cepu tahanan', desc: 'Pantauan masa penahanan kritis' },
+    { cmd: '!cepu upaya', desc: 'Daftar upaya hukum aktif' },
+    { cmd: '!cepu sore', desc: 'Cek gabungan sore (sidang, BHT, inzage)' },
+    { cmd: '!cepu rekap', desc: 'Rekap kepatuhan entri mingguan' },
+    { cmd: '!cepu status', desc: 'Status kesehatan bot, SIPP & antrean WA' },
+    { cmd: '!cepu 62', desc: 'Cari rincian temuan nomor perkara tertentu' },
+    { cmd: '!cepu ok 62', desc: 'Tandai temuan nomor perkara telah dilengkapi' },
+    { cmd: '!cepu tunda 62 alasan', desc: 'Tunda pengingat perkara selama 1 hari (snooze)' }
+]
+
+export function buildBotCommandsGuideText() {
+    const lines = BOT_COMMAND_DOCS.map(item => `• *${item.cmd}* — ${item.desc}`)
+    return [
+        '*Panduan Perintah Bot WA Si Cepu (PN Natuna)*',
+        '',
+        ...lines,
+        '',
+        '_Tip: Balas (reply) pesan pengingat dengan "ok" untuk konfirmasi cepat._'
+    ].join('\n')
+}
+
+/**
+ * Split staff name into main personal name and comma-separated academic/professional titles (`SC-20`).
+ */
+export function splitPersonNameAndTitles(raw) {
+    const formatted = formatPersonName(raw)
+    if (!formatted) return { main: '', titles: '' }
+    const commaIdx = formatted.indexOf(',')
+    if (commaIdx === -1) return { main: formatted, titles: '' }
+    const main = formatted.slice(0, commaIdx).trim()
+    const titles = formatted.slice(commaIdx + 1).trim()
+    return {
+        main: main || formatted,
+        titles
+    }
+}
+
+/**
+ * Convert technical SQL/Python/WA operational errors into clear actionable Indonesian messages (`SC-20`).
+ */
+export function humanizeOperationalError(rawError) {
+    const raw = String(rawError || '').trim()
+    if (!raw) return ''
+    if (/AbortError|aborted|dibatalkan/i.test(raw)) {
+        return 'Permintaan pemeriksaan dibatalkan atau digantikan permintaan terbaru.'
+    }
+    if (/OperationalError|Can't connect|ECONNREFUSED|ETIMEDOUT|timeout|MySQL|mariadb|2003|2002|1045/i.test(raw)) {
+        return 'Koneksi ke server database SIPP sedang terganggu atau lambat merespons. Coba muat ulang beberapa saat lagi.'
+    }
+    if (/ENOENT|spawn|python|No such file|not found/i.test(raw)) {
+        return 'Modul pembaca data SIPP di server sedang tidak siap. Hubungi administrator server.'
+    }
+    if (/Stream Errored|Connection Closed|401|logged out|Scan QR|qr|WhatsApp belum terhubung/i.test(raw)) {
+        return 'Sesi WhatsApp terputus atau belum tertaut. Silakan pindai ulang QR di tab Pengaturan WA.'
+    }
+    if (/PIN/i.test(raw)) {
+        return raw
+    }
+    const clean = raw
+        .replace(/\(OperationalError\)/gi, '')
+        .replace(/^Traceback[\s\S]*$/m, '')
+        .trim()
+    return clean || 'Terjadi kendala saat memproses permintaan. Silakan coba lagi.'
+}
+
+/**
+ * Build a concise copy-ready WhatsApp reminder snippet for a single case row (`SC-13`).
+ */
+export function buildSingleCaseWaSummary(row, context = {}) {
+    if (!row) return ''
+    const nomor = String(row.nomor_perkara || '-').trim()
+    const rawPp = row.staffSummary?.panitera?.[0]?.name || row.pp_name || ''
+    const ppFormatted = formatPersonName(rawPp)
+    const ppTag = ppFormatted ? `PP: ${ppFormatted}` : ''
+    const datePrefix = context.dateLabel ? ` (${context.dateLabel})` : ''
+    const isAudit = context.mode === 'audit' || Array.isArray(row.items) || (!row.agenda && !row.sidang_id && Array.isArray(row.findings))
+
+    if (isAudit) {
+        const items = Array.isArray(row.items) ? row.items : (Array.isArray(row.findings) ? row.findings : [])
+        const lines = items.slice(0, 6).map(item => {
+            const label = String(item.ruleLabel || context.ruleLabels?.[item.ruleId] || item.rule || item.ruleId || 'Audit').trim()
+            const msg = shortenFindingMessage(item.detail || item.message || item.title || '')
+            return `• [${label}] ${msg}`
+        })
+        if (items.length > 6) lines.push(`• ...dan ${items.length - 6} poin lainnya`)
+        return [
+            `*Pengingat Audit Perkara ${nomor}*${datePrefix}`,
+            ...lines,
+            ppTag || null,
+            'Mohon tindak lanjutnya di SIPP.'
+        ].filter(Boolean).join('\n')
+    }
+
+    const jamRaw = String(row.jam_sidang_short || row.jam_sidang || '').trim()
+    const jam = jamRaw ? (jamRaw.toUpperCase().includes('WIB') ? jamRaw : `${jamRaw} WIB`) : ''
+    const seq = row.urutan || row.sidang_ke
+    const ke = seq ? `Sidang ke-${seq}` : ''
+    const schedulePart = [ke, jam].filter(Boolean).join(' · ')
+    const agenda = String(row.agenda || '').trim()
+    const findings = Array.isArray(row.findings) ? row.findings : []
+    const lines = findings.length
+        ? findings.slice(0, 6).map(f => {
+            const label = String(f.ruleLabel || context.ruleLabels?.[f.ruleId] || f.rule || f.ruleId || 'EIS').trim()
+            return `• [${label}] ${shortenFindingMessage(f.message || f.detail || '')}`
+        })
+        : ['• Semua syarat entri sidang telah lengkap']
+    return [
+        `*Pengingat Entri SIPP — ${nomor}*${datePrefix}`,
+        schedulePart ? `Jadwal: ${schedulePart}` : null,
+        agenda ? `Agenda: ${agenda}` : null,
+        ...lines,
+        ppTag || null,
+        findings.length ? 'Mohon dilengkapi di SIPP. Terima kasih.' : null
+    ].filter(Boolean).join('\n')
+}
+
+/**
+ * Format live relative check age and stale indicator (>20 min) (`SC-16`).
+ */
+export function formatRelativeCheckAge(isoTimestamp, nowMs = Date.now()) {
+    if (!isoTimestamp) {
+        return { label: 'Belum ada pemeriksaan', minutes: null, isStale: false }
+    }
+    const ts = new Date(isoTimestamp).getTime()
+    if (!Number.isFinite(ts)) {
+        return { label: 'Belum diketahui', minutes: null, isStale: false }
+    }
+    const diffMs = Math.max(0, nowMs - ts)
+    const minutes = Math.floor(diffMs / 60000)
+    const isStale = minutes >= 20
+    if (minutes < 1) {
+        return { label: 'Baru saja', minutes: 0, isStale: false }
+    }
+    if (minutes < 60) {
+        return { label: `${minutes} mnt lalu`, minutes, isStale }
+    }
+    const hours = Math.floor(minutes / 60)
+    const remMins = minutes % 60
+    if (hours < 24) {
+        return {
+            label: remMins > 0 ? `${hours} jam ${remMins} mnt lalu` : `${hours} jam lalu`,
+            minutes,
+            isStale
+        }
+    }
+    const days = Math.floor(hours / 24)
+    return { label: `${days} hari lalu`, minutes, isStale }
+}

@@ -90,7 +90,12 @@ function misEvents(log) {
         if (result) {
             events.push({ table: result[1], state: outcomes.get(result[2]), ...(result[3] ? { detail: cleanError(result[3]) } : {}) });
         } else if (/^\s*\[\w+\] (?:↷ |Dilewati:)/.test(line)) {
-            events.push({ table: line.match(/\[(\w+)\]/)[1], state: 'skipped' });
+            const m = line.match(/^\s*\[(\w+)\]\s+(?:↷\s*)?Dilewati:\s*(.+)/);
+            events.push({
+                table: m ? m[1] : line.match(/\[(\w+)\]/)[1],
+                state: 'skipped',
+                ...(m?.[2] ? { detail: cleanError(m[2]) } : {})
+            });
         } else if (/^\s*\[\w+\] ✗ Error:\s*(.+)/.test(line)) {
             const m = line.match(/^\s*\[(\w+)\] ✗ Error:\s*(.+)/);
             events.push({ table: m[1], state: 'failed', detail: cleanError(m[2]) });
@@ -131,4 +136,52 @@ function misReport(log) {
     return tables;
 }
 
-module.exports = { sjaReport, misReport, misEvents };
+function extractMisErrors(log, { includeSkipped = false } = {}) {
+    const errors = [];
+    const seen = new Set();
+    const pushErr = (table, message) => {
+        const msg = cleanError(message);
+        if (!msg) return;
+        const key = `${table || ''}:${msg}`;
+        if (seen.has(key) || errors.length >= 50) return;
+        seen.add(key);
+        errors.push({ table: table || null, message: msg });
+    };
+
+    for (const rawLine of String(log || '').split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line) continue;
+        const mSubmit = line.match(/^\[(\w+)\]\s+(?:Reset|Non-Periode|\d{4}-\d\d\.\.\d{4}-\d\d):\s+(MIS MELAPORKAN GAGAL|BELUM TERKONFIRMASI)(?:\s+\([^)]*\))?(?:\s+—\s+(.+))?/);
+        if (mSubmit) {
+            pushErr(mSubmit[1], `${mSubmit[2]}${mSubmit[3] ? `: ${mSubmit[3]}` : ''}`);
+            continue;
+        }
+        const mErr = line.match(/^\[(\w+)\]\s+✗\s*Error:\s*(.+)/);
+        if (mErr) {
+            pushErr(mErr[1], mErr[2]);
+            continue;
+        }
+        const mSkip = includeSkipped && line.match(/^\[(\w+)\]\s+(?:↷\s*)?Dilewati:\s*(.+)/);
+        if (mSkip) {
+            pushErr(mSkip[1], `Dilewati: ${mSkip[2]}`);
+            continue;
+        }
+        if (/\[FATAL\]|^Error:|HTTP \d{3}/i.test(line)) {
+            pushErr(null, line.replace(/^\[FATAL\]\s*/i, ''));
+        }
+    }
+    return errors;
+}
+
+const TRANSIENT_SJA_NET_RE = /Can't connect to MySQL|HTTP Error\s*(?:502|503|504)|Error in tunneling|Lost connection to MySQL|MySQL server has gone away|The server,\s*while acting as a gateway/i;
+const FATAL_SJA_SCHEMA_RE = /(?:Column|Field|Definition|Primary\s+KEY|Unique\s+KEY)\b.*\b(?:mismatch|not equal|doesn't match)|You have an error in your SQL syntax|Data truncated\b|Data too long\b|Unknown column\b|cannot be null|Duplicate entry\b|doesn't exist/i;
+
+function isTransientSjaNetworkError(errors = []) {
+    if (!Array.isArray(errors) || errors.length === 0) return false;
+    return errors.every(err => {
+        const msg = String(err?.message || '');
+        return TRANSIENT_SJA_NET_RE.test(msg) && !FATAL_SJA_SCHEMA_RE.test(msg);
+    });
+}
+
+module.exports = { sjaReport, misReport, misEvents, extractMisErrors, isTransientSjaNetworkError };

@@ -10,20 +10,47 @@ defineProps({
 
 <template>
     <div class="ns-live" :class="{ 'is-syncing': syncing, [`is-${status}`]: !syncing }" :title="title || undefined">
-        <span class="ns-live-pulse"><span class="ns-pulse-dot" /></span>
-        <span class="ns-live-label">{{ syncing ? 'Syncing…' : label }}</span>
+        <span class="ns-live-pulse">
+            <span v-if="syncing" class="ns-sonar-ring" aria-hidden="true" />
+            <span v-if="syncing" class="ns-sonar-ring is-delayed" aria-hidden="true" />
+            <span class="ns-pulse-dot" />
+        </span>
+        <Transition name="ns-slot-flip" mode="out-in">
+            <span :key="syncing ? 'sync' : label" class="ns-live-label">{{ syncing ? 'Syncing…' : label }}</span>
+        </Transition>
         <span class="ns-live-sep">·</span>
         <span class="ns-live-time">{{ lastSync }}</span>
     </div>
 </template>
 
 <style scoped>
+.ns-live-pulse {
+    position: relative;
+}
+.ns-sonar-ring {
+    position: absolute;
+    inset: -2px;
+    border-radius: 999px;
+    border: 1.5px solid var(--p3-cyan, #38bdf8);
+    animation: ns-sonar-ring 1.3s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+    pointer-events: none;
+}
+.ns-sonar-ring.is-delayed {
+    animation-delay: 0.48s;
+}
 .ns-live.is-warn {
     border-color: rgba(245, 158, 11, 0.35);
 }
 .ns-live.is-warn .ns-pulse-dot {
-    background: var(--warning, #f59e0b);
+    background: var(--warn, #f59e0b);
     box-shadow: 0 0 8px rgba(245, 158, 11, 0.45);
+}
+@media (prefers-reduced-motion: reduce) {
+    .ns-sonar-ring { animation: none; display: none; }
+}
+:global(html.ns-reduced-motion) .ns-sonar-ring {
+    animation: none;
+    display: none;
 }
 .ns-live.is-error {
     border-color: rgba(239, 68, 68, 0.35);

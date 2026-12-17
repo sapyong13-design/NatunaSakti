@@ -327,7 +327,12 @@ def read_sicepu_check(cursor, dates):
                   AND TRIM(COALESCE(ec.edoc_calender, '')) NOT IN ('', '0', '-')
                 ORDER BY ec.id DESC
                 LIMIT 1
-            ) AS court_calendar_doc
+            ) AS court_calendar_doc,
+            (
+                (SELECT COUNT(*) FROM perkara_pihak1 pp1 WHERE pp1.perkara_id = j.perkara_id)
+                + (SELECT COUNT(*) FROM perkara_pihak2 pp2 WHERE pp2.perkara_id = j.perkara_id)
+                + (SELECT COUNT(*) FROM perkara_pihak4 pp4 WHERE pp4.perkara_id = j.perkara_id)
+            ) AS civil_party_count
         FROM perkara_jadwal_sidang j
         JOIN perkara p ON p.perkara_id = j.perkara_id
         WHERE j.tanggal_sidang IN ({placeholders})
@@ -354,12 +359,22 @@ def read_sicepu_audit(cursor, today_iso):
     today_date = date.fromisoformat(str(today_iso))
     today_str = today_date.isoformat()
     month_start = today_date.replace(day=1).isoformat()
+    next_month_start = (today_date.replace(day=28) + timedelta(days=4)).replace(day=1).isoformat()
     next_day = (today_date + timedelta(days=1)).isoformat()
     cutoff_45 = (today_date - timedelta(days=45)).isoformat()
     cutoff_60 = (today_date - timedelta(days=60)).isoformat()
     cutoff_90 = (today_date - timedelta(days=90)).isoformat()
     cutoff_180 = (today_date - timedelta(days=180)).isoformat()
     cutoff_730 = (today_date - timedelta(days=730)).isoformat()
+    audittrail_cols = _detect_table_columns(cursor, "sys_audittrail")
+    mh_bas_audit_select = (
+        "(SELECT MIN(a.datetime) FROM sys_audittrail a "
+        "WHERE a.tablename = 'perkara_jadwal_sidang' "
+        "AND a.action IN ('UNGGAH', 'UPDATE', 'INSERT') "
+        "AND a.title LIKE CONCAT('%%[id=', j.id, ']')) AS bas_audit_at"
+        if {"tablename", "action", "title", "datetime"}.issubset(audittrail_cols)
+        else "NULL AS bas_audit_at"
+    )
     open_col, has_keterangan = _detect_hearing_open_column(cursor)
     mh_visibility_select = (
         f"j.{open_col} AS sidang_terbuka_raw, '{open_col}' AS sidang_terbuka_col,"
@@ -522,7 +537,8 @@ def read_sicepu_audit(cursor, today_iso):
                      AND TRIM(COALESCE(pt.isi_penuntutan_dok, '')) NOT IN ('', '0', '-')
                    ORDER BY pt.tanggal_penuntutan DESC
                    LIMIT 1
-               ) AS tuntutan_dok
+               ) AS tuntutan_dok,
+               {mh_bas_audit_select}
         FROM perkara_jadwal_sidang j
         JOIN perkara p ON p.perkara_id = j.perkara_id
         WHERE j.tanggal_sidang >= %s AND j.tanggal_sidang <= %s
@@ -591,12 +607,34 @@ def read_sicepu_audit(cursor, today_iso):
     groups["mediation_diversi"] = cursor.fetchall()
 
     # 7. Post-decision checks (last 60 days)
+    putusan_cols = _detect_table_columns(cursor, "perkara_putusan")
+    pd_verstek_select = (
+        "NULLIF(TRIM(COALESCE(pu.putusan_verstek, '')), '') AS putusan_verstek,"
+        if "putusan_verstek" in putusan_cols
+        else "NULL AS putusan_verstek,"
+    )
+    pd_pbt_cols = []
+    for pbt_col in (
+        "pemberitahuan_putusan",
+        "pemberitahuan_putusan_pihak1",
+        "pemberitahuan_putusan_pihak2",
+        "pemberitahuan_putusan_pihak3",
+        "tanggal_cabut",
+        "tanggal_gugur",
+    ):
+        if pbt_col in putusan_cols:
+            pd_pbt_cols.append(f"CASE WHEN pu.{pbt_col} > '1000-01-01' THEN pu.{pbt_col} ELSE NULL END AS {pbt_col},")
+        else:
+            pd_pbt_cols.append(f"NULL AS {pbt_col},")
+
     cursor.execute(
         f"""
         SELECT p.perkara_id, p.nomor_perkara, p.jenis_perkara_nama, p.alur_perkara_id, p.pihak_dipublikasikan,
                NULLIF(TRIM(COALESCE(p.pihak1_text, '')), '') AS pihak1_text,
                NULLIF(TRIM(COALESCE(p.pihak2_text, '')), '') AS pihak2_text,
                pu.tanggal_putusan,
+               {pd_verstek_select}
+               {' '.join(pd_pbt_cols)}
                CASE WHEN pu.tanggal_minutasi > '1000-01-01' THEN pu.tanggal_minutasi ELSE NULL END AS tanggal_minutasi,
                CASE WHEN pu.tanggal_bht > '1000-01-01' THEN pu.tanggal_bht ELSE NULL END AS tanggal_bht,
                NULLIF(TRIM(COALESCE(pu.amar_putusan_dok, '')), '') AS amar_putusan_dok,
@@ -665,9 +703,57 @@ def read_sicepu_audit(cursor, today_iso):
     )
     groups["post_decision"] = cursor.fetchall()
 
-    # 8. Banding deadlines (last 90 days, not yet sent)
+    # 8. Banding deadlines (last 180 days, not yet sent)
+    banding_cols = _detect_table_columns(cursor, "perkara_banding")
+    banding_detil_cols = _detect_table_columns(cursor, "perkara_banding_detil")
+    banding_extra_cols = []
+    for col in (
+        "pemberitahuan_inzage_pembanding",
+        "pemberitahuan_inzage_terbanding",
+        "pelaksanaan_inzage",
+        "pelaksanaan_inzage_pembanding",
+        "pelaksanaan_inzage_terbanding",
+        "tanggal_cabut",
+        "tanggal_gugur",
+    ):
+        if col in banding_cols:
+            banding_extra_cols.append(f"CASE WHEN h.{col} > '1000-01-01' THEN h.{col} ELSE NULL END AS {col},")
+        else:
+            banding_extra_cols.append(f"NULL AS {col},")
+    for mem_col in (
+        "penerimaan_memori_banding",
+        "penyerahan_memori_banding",
+        "penerimaan_kontra_banding",
+        "penyerahan_kontra_banding",
+    ):
+        main_expr = f"CASE WHEN h.{mem_col} > '1000-01-01' THEN h.{mem_col} ELSE NULL END" if mem_col in banding_cols else "NULL"
+        if mem_col in banding_detil_cols:
+            det_expr = f"(SELECT MAX(CASE WHEN d.{mem_col} > '1000-01-01' THEN d.{mem_col} ELSE NULL END) FROM perkara_banding_detil d WHERE d.perkara_id = h.perkara_id)"
+            banding_extra_cols.append(f"COALESCE({main_expr}, {det_expr}) AS {mem_col},")
+        else:
+            banding_extra_cols.append(f"{main_expr} AS {mem_col},")
+    if "panitera_pembuat_akta_banding" in banding_cols:
+        banding_extra_cols.append("NULLIF(TRIM(COALESCE(h.panitera_pembuat_akta_banding, '')), '') AS panitera_pembuat_akta_banding,")
+    else:
+        banding_extra_cols.append("NULL AS panitera_pembuat_akta_banding,")
+    if "pemberitahuan_inzage" in banding_detil_cols:
+        banding_extra_cols.append(
+            "(SELECT MAX(CASE WHEN d.pemberitahuan_inzage > '1000-01-01' THEN d.pemberitahuan_inzage ELSE NULL END) FROM perkara_banding_detil d WHERE d.perkara_id = h.perkara_id) AS detil_inzage_date,"
+        )
+        banding_extra_cols.append(
+            "(SELECT SUM(CASE WHEN d.pemberitahuan_inzage IS NULL OR d.pemberitahuan_inzage <= '1000-01-01' THEN 1 ELSE 0 END) FROM perkara_banding_detil d WHERE d.perkara_id = h.perkara_id) AS detil_missing_inzage_count,"
+        )
+    else:
+        banding_extra_cols.append("NULL AS detil_inzage_date, 0 AS detil_missing_inzage_count,")
+    if "pelaksanaan_inzage" in banding_detil_cols:
+        banding_extra_cols.append(
+            "(SELECT MAX(CASE WHEN d.pelaksanaan_inzage > '1000-01-01' THEN d.pelaksanaan_inzage ELSE NULL END) FROM perkara_banding_detil d WHERE d.perkara_id = h.perkara_id) AS detil_pelaksanaan_date,"
+        )
+    else:
+        banding_extra_cols.append("NULL AS detil_pelaksanaan_date,")
+
     cursor.execute(
-        """
+        f"""
         SELECT p.perkara_id, p.nomor_perkara, a.kode AS alur_kode,
                h.permohonan_banding,
                CASE WHEN h.pemberitahuan_permohonan_banding > '1000-01-01' THEN h.pemberitahuan_permohonan_banding ELSE NULL END AS pemberitahuan_permohonan_banding,
@@ -676,6 +762,7 @@ def read_sicepu_audit(cursor, today_iso):
                    WHERE x.perkara_id = h.perkara_id AND x.proses_id = 301 AND x.tanggal > '1000-01-01'
                ) AS proses_301_date,
                CASE WHEN h.pemberitahuan_inzage > '1000-01-01' THEN h.pemberitahuan_inzage ELSE NULL END AS pemberitahuan_inzage,
+               {' '.join(banding_extra_cols)}
                CASE WHEN h.pengiriman_berkas_banding > '1000-01-01' THEN h.pengiriman_berkas_banding ELSE NULL END AS pengiriman_berkas_banding,
                CASE WHEN h.tanggal_kirim > '1000-01-01' THEN DATE(h.tanggal_kirim) ELSE NULL END AS tanggal_kirim
         FROM perkara_banding h
@@ -683,19 +770,58 @@ def read_sicepu_audit(cursor, today_iso):
         LEFT JOIN alur_perkara a ON a.id = p.alur_perkara_id
         WHERE h.permohonan_banding >= %s
           AND (h.pengiriman_berkas_banding IS NULL OR h.pengiriman_berkas_banding <= '1000-01-01')
-          AND (h.tanggal_kirim IS NULL OR h.tanggal_kirim <= '1000-01-01')
         ORDER BY h.permohonan_banding ASC, p.perkara_id DESC
         """,
-        (cutoff_90,),
+        (cutoff_180,),
     )
     groups["appeals_banding"] = cursor.fetchall()
 
-    # 9. Kasasi deadlines (last 90 days, not yet sent)
+    # 9. Kasasi deadlines (last 180 days, not yet sent)
+    kasasi_cols = _detect_table_columns(cursor, "perkara_kasasi")
+    kasasi_detil_cols = _detect_table_columns(cursor, "perkara_kasasi_detil")
+    kasasi_extra_cols = []
+    for col in (
+        "pemberitahuan_inzage_kasasi",
+        "pemberitahuan_inzage_pemohon_kasasi",
+        "pemberitahuan_inzage_termohon_kasasi",
+        "pelaksanaan_inzage_kasasi",
+        "pelaksanaan_inzage_pemohon_kasasi",
+        "pelaksanaan_inzage_termohon_kasasi",
+        "penerimaan_kontra_kasasi",
+        "penyerahan_kontra_kasasi",
+        "tanggal_cabut",
+        "tanggal_kirim",
+    ):
+        if col in kasasi_cols:
+            kasasi_extra_cols.append(f"CASE WHEN h.{col} > '1000-01-01' THEN DATE(h.{col}) ELSE NULL END AS {col},")
+        else:
+            kasasi_extra_cols.append(f"NULL AS {col},")
+    if "tidak_memenuhi_syarat" in kasasi_cols:
+        kasasi_extra_cols.append("NULLIF(TRIM(COALESCE(h.tidak_memenuhi_syarat, '')), '') AS tidak_memenuhi_syarat,")
+    else:
+        kasasi_extra_cols.append("NULL AS tidak_memenuhi_syarat,")
+    if "pemberitahuan_inzage_kasasi" in kasasi_detil_cols:
+        kasasi_extra_cols.append(
+            "(SELECT MAX(CASE WHEN d.pemberitahuan_inzage_kasasi > '1000-01-01' THEN d.pemberitahuan_inzage_kasasi ELSE NULL END) FROM perkara_kasasi_detil d WHERE d.perkara_id = h.perkara_id) AS detil_inzage_date,"
+        )
+        kasasi_extra_cols.append(
+            "(SELECT SUM(CASE WHEN d.pemberitahuan_inzage_kasasi IS NULL OR d.pemberitahuan_inzage_kasasi <= '1000-01-01' THEN 1 ELSE 0 END) FROM perkara_kasasi_detil d WHERE d.perkara_id = h.perkara_id) AS detil_missing_inzage_count,"
+        )
+    else:
+        kasasi_extra_cols.append("NULL AS detil_inzage_date, 0 AS detil_missing_inzage_count,")
+    if "pelaksanaan_inzage_kasasi" in kasasi_detil_cols:
+        kasasi_extra_cols.append(
+            "(SELECT MAX(CASE WHEN d.pelaksanaan_inzage_kasasi > '1000-01-01' THEN d.pelaksanaan_inzage_kasasi ELSE NULL END) FROM perkara_kasasi_detil d WHERE d.perkara_id = h.perkara_id) AS detil_pelaksanaan_date,"
+        )
+    else:
+        kasasi_extra_cols.append("NULL AS detil_pelaksanaan_date,")
+
     cursor.execute(
-        """
+        f"""
         SELECT p.perkara_id, p.nomor_perkara, a.kode AS alur_kode,
                h.permohonan_kasasi,
                CASE WHEN h.pemberitahuan_kasasi > '1000-01-01' THEN h.pemberitahuan_kasasi ELSE NULL END AS pemberitahuan_kasasi,
+               {' '.join(kasasi_extra_cols)}
                CASE WHEN h.penerimaan_memori_kasasi > '1000-01-01' THEN h.penerimaan_memori_kasasi ELSE NULL END AS penerimaan_memori_kasasi,
                CASE WHEN h.penyerahan_memori_kasasi > '1000-01-01' THEN h.penyerahan_memori_kasasi ELSE NULL END AS penyerahan_memori_kasasi,
                CASE WHEN h.pengiriman_berkas_kasasi > '1000-01-01' THEN h.pengiriman_berkas_kasasi ELSE NULL END AS pengiriman_berkas_kasasi
@@ -706,17 +832,62 @@ def read_sicepu_audit(cursor, today_iso):
           AND (h.pengiriman_berkas_kasasi IS NULL OR h.pengiriman_berkas_kasasi <= '1000-01-01')
         ORDER BY h.permohonan_kasasi ASC, p.perkara_id DESC
         """,
-        (cutoff_90,),
+        (cutoff_180,),
     )
     groups["appeals_kasasi"] = cursor.fetchall()
 
-    # 9b. PK (Peninjauan Kembali) deadlines (last 90 days, not yet sent)
+    # 9b. PK (Peninjauan Kembali) deadlines (last 180 days, not yet sent)
+    pk_cols = _detect_table_columns(cursor, "perkara_pk")
+    pk_detil_cols = _detect_table_columns(cursor, "perkara_pk_detil")
+    pk_detil_scope = " AND (d.pk_id = h.id OR d.pk_id IS NULL OR d.pk_id = 0)" if "pk_id" in pk_detil_cols else ""
+    pk_extra_cols = []
+    for col in (
+        "pemberitahuan_inzage_pk",
+        "pemberitahuan_inzage_pemohon_pk",
+        "pemberitahuan_inzage_termohon_pk",
+        "pelaksanaan_inzage_pk",
+        "pelaksanaan_inzage_pemohon_pk",
+        "pelaksanaan_inzage_termohon_pk",
+        "penyerahan_memori_pk",
+        "penyerahan_kontra_pk",
+        "tanggal_cabut",
+        "tanggal_kirim",
+    ):
+        if col in pk_cols:
+            pk_extra_cols.append(f"CASE WHEN h.{col} > '1000-01-01' THEN DATE(h.{col}) ELSE NULL END AS {col},")
+        else:
+            pk_extra_cols.append(f"NULL AS {col},")
+    if "tidak_memenuhi_syarat" in pk_cols:
+        pk_extra_cols.append("NULLIF(TRIM(COALESCE(h.tidak_memenuhi_syarat, '')), '') AS tidak_memenuhi_syarat,")
+    else:
+        pk_extra_cols.append("NULL AS tidak_memenuhi_syarat,")
+    if "pp_nama_pk" in pk_cols:
+        pk_extra_cols.append("NULLIF(TRIM(COALESCE(h.pp_nama_pk, '')), '') AS pp_nama_pk,")
+    else:
+        pk_extra_cols.append("NULL AS pp_nama_pk,")
+    if "pemberitahuan_inzage_pk" in pk_detil_cols:
+        pk_extra_cols.append(
+            f"(SELECT MAX(CASE WHEN d.pemberitahuan_inzage_pk > '1000-01-01' THEN d.pemberitahuan_inzage_pk ELSE NULL END) FROM perkara_pk_detil d WHERE d.perkara_id = h.perkara_id{pk_detil_scope}) AS detil_inzage_date,"
+        )
+        pk_extra_cols.append(
+            f"(SELECT SUM(CASE WHEN d.pemberitahuan_inzage_pk IS NULL OR d.pemberitahuan_inzage_pk <= '1000-01-01' THEN 1 ELSE 0 END) FROM perkara_pk_detil d WHERE d.perkara_id = h.perkara_id{pk_detil_scope}) AS detil_missing_inzage_count,"
+        )
+    else:
+        pk_extra_cols.append("NULL AS detil_inzage_date, 0 AS detil_missing_inzage_count,")
+    if "pelaksanaan_inzage_pk" in pk_detil_cols:
+        pk_extra_cols.append(
+            f"(SELECT MAX(CASE WHEN d.pelaksanaan_inzage_pk > '1000-01-01' THEN d.pelaksanaan_inzage_pk ELSE NULL END) FROM perkara_pk_detil d WHERE d.perkara_id = h.perkara_id{pk_detil_scope}) AS detil_pelaksanaan_date,"
+        )
+    else:
+        pk_extra_cols.append("NULL AS detil_pelaksanaan_date,")
+
     cursor.execute(
-        """
+        f"""
         SELECT p.perkara_id, p.nomor_perkara, a.kode AS alur_kode,
                h.id AS pk_id,
                h.permohonan_pk,
                CASE WHEN h.pemberitahuan_pk > '1000-01-01' THEN h.pemberitahuan_pk ELSE NULL END AS pemberitahuan_pk,
+               {' '.join(pk_extra_cols)}
                CASE WHEN h.penerimaan_memori_pk > '1000-01-01' THEN h.penerimaan_memori_pk ELSE NULL END AS penerimaan_memori_pk,
                CASE WHEN h.penerimaan_kontra_pk > '1000-01-01' THEN h.penerimaan_kontra_pk ELSE NULL END AS penerimaan_kontra_pk,
                CASE WHEN h.pemeriksaan_pk > '1000-01-01' THEN h.pemeriksaan_pk ELSE NULL END AS pemeriksaan_pk,
@@ -728,24 +899,76 @@ def read_sicepu_audit(cursor, today_iso):
           AND (h.pengiriman_berkas_pk IS NULL OR h.pengiriman_berkas_pk <= '1000-01-01')
         ORDER BY h.permohonan_pk ASC, p.perkara_id DESC, h.id DESC
         """,
-        (cutoff_90,),
+        (cutoff_180,),
     )
     groups["appeals_pk"] = cursor.fetchall()
 
-    # 10. Incoming delegations pending relaas (last 60 days)
+    # 9c. Active detentions during appeal / kasasi (perkara_kasasi_penahanan)
+    kasasi_penahanan_cols = _detect_table_columns(cursor, "perkara_kasasi_penahanan")
+    if {"perkara_id", "sampai"}.issubset(kasasi_penahanan_cols):
+        kp_status_where = "AND kp.status_penahanan_id = 1" if "status_penahanan_id" in kasasi_penahanan_cols else ""
+        if {"penetapan_dokumen", "dokumen"}.issubset(kasasi_penahanan_cols):
+            kp_doc_expr = "COALESCE(NULLIF(TRIM(COALESCE(kp.penetapan_dokumen, '')), ''), NULLIF(TRIM(COALESCE(kp.dokumen, '')), ''), '')"
+        elif "penetapan_dokumen" in kasasi_penahanan_cols:
+            kp_doc_expr = "TRIM(COALESCE(kp.penetapan_dokumen, ''))"
+        elif "dokumen" in kasasi_penahanan_cols:
+            kp_doc_expr = "TRIM(COALESCE(kp.dokumen, ''))"
+        else:
+            kp_doc_expr = "'ok'"
+        cursor.execute(
+            f"""
+            SELECT p.perkara_id, p.nomor_perkara,
+                   MAX(CASE WHEN kp.sampai > '1000-01-01' THEN kp.sampai ELSE NULL END) AS max_sampai,
+                   SUM(CASE WHEN kp.sampai IS NULL OR kp.sampai <= '1000-01-01' THEN 1 ELSE 0 END) AS missing_sampai_count,
+                   SUM(CASE WHEN {kp_doc_expr} IN ('', '0', '-') THEN 1 ELSE 0 END) AS missing_doc_count
+            FROM perkara_kasasi_penahanan kp
+            JOIN perkara p ON p.perkara_id = kp.perkara_id
+            LEFT JOIN perkara_kasasi k ON k.perkara_id = kp.perkara_id
+            WHERE (k.putusan_kasasi IS NULL OR k.putusan_kasasi <= '1000-01-01')
+              {kp_status_where}
+            GROUP BY p.perkara_id, p.nomor_perkara
+            ORDER BY max_sampai ASC, p.perkara_id DESC
+            """
+        )
+        groups["appeal_detentions"] = cursor.fetchall()
+    else:
+        groups["appeal_detentions"] = []
+
+    # 10. Incoming delegations pending relaas or missing doc/dispatch (last 60 days)
+    del_cols = _detect_table_columns(cursor, "delegasi_proses_masuk")
+    del_doc_select = (
+        "NULLIF(TRIM(COALESCE(x.document, '')), '') AS relaas_doc,"
+        if "document" in del_cols
+        else "NULL AS relaas_doc,"
+    )
+    del_ship_select = (
+        "CASE WHEN x.tgl_pengiriman_relaas > '1000-01-01' THEN x.tgl_pengiriman_relaas ELSE NULL END AS tgl_pengiriman_relaas,"
+        if "tgl_pengiriman_relaas" in del_cols
+        else "NULL AS tgl_pengiriman_relaas,"
+    )
+    del_pending_conds = ["(x.tgl_relaas IS NULL OR x.tgl_relaas <= '1000-01-01')"]
+    if "document" in del_cols:
+        del_pending_conds.append("TRIM(COALESCE(x.document, '')) IN ('', '0', '-')")
+    if "tgl_pengiriman_relaas" in del_cols:
+        del_pending_conds.append("(x.tgl_pengiriman_relaas IS NULL OR x.tgl_pengiriman_relaas <= '1000-01-01')")
+
     cursor.execute(
-        """
+        f"""
         SELECT x.delegasi_id,
                COALESCE(p.perkara_id, dm.perkara_id) AS perkara_id,
                COALESCE(p.nomor_perkara, dm.nomor_perkara) AS nomor_perkara,
                dm.pn_asal_text,
                x.tgl_surat_diterima,
+               CASE WHEN x.tgl_relaas > '1000-01-01' THEN x.tgl_relaas ELSE NULL END AS tgl_relaas,
+               {del_doc_select}
+               {del_ship_select}
+               x.jurusita_id,
                NULLIF(TRIM(COALESCE(x.jurusita_nama, '')), '') AS jurusita_nama
         FROM delegasi_proses_masuk x
         JOIN delegasi_masuk dm ON dm.id = x.delegasi_id
         LEFT JOIN perkara p ON p.perkara_id = dm.perkara_id
         WHERE x.tgl_surat_diterima >= %s
-          AND (x.tgl_relaas IS NULL OR x.tgl_relaas <= '1000-01-01')
+          AND ({' OR '.join(del_pending_conds)})
         ORDER BY x.tgl_surat_diterima ASC, x.delegasi_id DESC
         """,
         (cutoff_60,),
@@ -797,10 +1020,11 @@ def read_sicepu_audit(cursor, today_iso):
     )
     groups["monthly_charges"] = cursor.fetchall()
 
-    # 13. Current-month first-hearing docs (Relaas I & Court Calendar)
+    # 13. Current-month first-hearing docs (Relaas I & Court Calendar, full month window)
     cursor.execute(
         """
         SELECT j.id AS sidang_id, j.perkara_id, p.nomor_perkara, p.alur_perkara_id,
+               p.jenis_perkara_nama,
                j.tanggal_sidang, j.jam_sidang,
                (
                    SELECT COUNT(*)
@@ -825,16 +1049,84 @@ def read_sicepu_audit(cursor, today_iso):
                      AND TRIM(COALESCE(ec.edoc_calender, '')) NOT IN ('', '0', '-')
                    ORDER BY ec.id DESC
                    LIMIT 1
-               ) AS court_calendar_doc
+               ) AS court_calendar_doc,
+               (
+                   (SELECT COUNT(*) FROM perkara_pihak1 pp1 WHERE pp1.perkara_id = j.perkara_id)
+                   + (SELECT COUNT(*) FROM perkara_pihak2 pp2 WHERE pp2.perkara_id = j.perkara_id)
+                   + (SELECT COUNT(*) FROM perkara_pihak4 pp4 WHERE pp4.perkara_id = j.perkara_id)
+               ) AS civil_party_count
         FROM perkara_jadwal_sidang j
         JOIN perkara p ON p.perkara_id = j.perkara_id
         WHERE j.urutan = 1
-          AND j.tanggal_sidang >= %s AND j.tanggal_sidang <= %s
+          AND j.tanggal_sidang >= %s AND j.tanggal_sidang < %s
         ORDER BY j.tanggal_sidang DESC, j.id DESC
         """,
-        (month_start, today_str),
+        (month_start, next_month_start),
     )
     groups["first_hearing_docs_month"] = cursor.fetchall()
+
+    # 13b. Active civil executions & aanmaning monitoring (last 180 days)
+    eks_cols = _detect_table_columns(cursor, "perkara_eksekusi")
+    telaah_cols = _detect_table_columns(cursor, "perkara_eksekusi_telaah")
+    if {"id", "perkara_id", "permohonan_eksekusi"}.issubset(eks_cols):
+        eks_nomor_expr = (
+            "COALESCE(NULLIF(TRIM(COALESCE(e.eksekusi_nomor_perkara, '')), ''), p.nomor_perkara, NULLIF(TRIM(COALESCE(e.nomor_perkara_pn, '')), ''))"
+            if {"eksekusi_nomor_perkara", "nomor_perkara_pn"}.issubset(eks_cols)
+            else "p.nomor_perkara"
+        )
+        eks_pen_teg_sel = (
+            "CASE WHEN e.penetapan_teguran_eksekusi > '1000-01-01' THEN e.penetapan_teguran_eksekusi ELSE NULL END AS penetapan_teguran_eksekusi,"
+            if "penetapan_teguran_eksekusi" in eks_cols
+            else "NULL AS penetapan_teguran_eksekusi,"
+        )
+        eks_edoc_sel = (
+            "NULLIF(TRIM(COALESCE(e.edoc_aanmaning, '')), '') AS edoc_aanmaning,"
+            if "edoc_aanmaning" in eks_cols
+            else "NULL AS edoc_aanmaning,"
+        )
+        eks_pel_teg_sel = (
+            "CASE WHEN e.pelaksanaan_teguran_eksekusi > '1000-01-01' THEN e.pelaksanaan_teguran_eksekusi ELSE NULL END AS pelaksanaan_teguran_eksekusi,"
+            if "pelaksanaan_teguran_eksekusi" in eks_cols
+            else "NULL AS pelaksanaan_teguran_eksekusi,"
+        )
+        eks_js_id_sel = "e.jurusita_id," if "jurusita_id" in eks_cols else "NULL AS jurusita_id,"
+        eks_js_nama_sel = (
+            "NULLIF(TRIM(COALESCE(e.jurusita_nama, '')), '') AS jurusita_nama,"
+            if "jurusita_nama" in eks_cols
+            else "NULL AS jurusita_nama,"
+        )
+        eks_telaah_sel = (
+            "EXISTS(SELECT 1 FROM perkara_eksekusi_telaah t WHERE t.eksekusi_id = e.id) AS has_telaah"
+            if {"eksekusi_id"}.issubset(telaah_cols)
+            else "NULL AS has_telaah"
+        )
+        eks_done_conds = []
+        for done_col in ("tanggal_cabut_eks", "pelaksanaan_eksekusi_rill", "pelaksanaan_eksekusi_lelang", "penetapan_noneksekusi"):
+            if done_col in eks_cols:
+                eks_done_conds.append(f"AND (e.{done_col} IS NULL OR e.{done_col} <= '1000-01-01')")
+        cursor.execute(
+            f"""
+            SELECT e.id AS eksekusi_id,
+                   e.perkara_id,
+                   {eks_nomor_expr} AS nomor_perkara,
+                   e.permohonan_eksekusi,
+                   {eks_pen_teg_sel}
+                   {eks_edoc_sel}
+                   {eks_pel_teg_sel}
+                   {eks_js_id_sel}
+                   {eks_js_nama_sel}
+                   {eks_telaah_sel}
+            FROM perkara_eksekusi e
+            LEFT JOIN perkara p ON p.perkara_id = e.perkara_id
+            WHERE e.permohonan_eksekusi >= %s
+              {' '.join(eks_done_conds)}
+            ORDER BY e.permohonan_eksekusi ASC, e.id DESC
+            """,
+            (cutoff_180,),
+        )
+        groups["civil_executions"] = cursor.fetchall()
+    else:
+        groups["civil_executions"] = []
 
     # 14. Current-month 1x24h input compliance checks (score accuracy)
     compliance_24h = {}

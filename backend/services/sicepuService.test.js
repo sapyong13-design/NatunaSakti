@@ -892,3 +892,422 @@ test('SiCepuService supports reactions, quoted replies, per-(sender+cmd) cooldow
 
     db.close();
 });
+
+test('SiCepuService supports !cepu status, dedicated inzage scope, rendererStatus in overview, and WhatsAppService 440/queue', async () => {
+    const WhatsAppService = require('./whatsappService');
+    const db = createTestDb();
+    const sentGroup = [];
+    const sentImages = [];
+    const waMock = {
+        isConnected: () => true,
+        getStatus: () => ({ status: 'connected', connected: true, hasSession: true, sessionConflict: false }),
+        sendReaction: async () => {},
+        sendGroupMessage: async (groupJid, text, mentions) => {
+            sentGroup.push({ groupJid, text, mentions });
+            return { messageId: `msg-${sentGroup.length}` };
+        },
+        sendGroupImage: async (groupJid, buf, caption, mentions) => {
+            sentImages.push({ groupJid, bytes: buf.length, caption, mentions });
+            return { messageId: `img-${sentImages.length}` };
+        }
+    };
+    const sippMock = {
+        check: async dates => ({ dates, hearings: [] }),
+        staff: async () => ({ staff: [] }),
+        audit: async () => ({
+            groups: {
+                appeals_kasasi: [
+                    {
+                        perkara_id: 777,
+                        nomor_perkara: '49/Pid.B/2026/PN Ntn',
+                        permohonan_kasasi: '2026-12-10',
+                        pemberitahuan_inzage_kasasi: null,
+                        pengiriman_berkas_kasasi: null,
+                        staff: {
+                            panitera: [{ panitera_nama: 'Yulisman Erika' }],
+                            jurusita: [{ jurusita_nama: 'Hadry B' }]
+                        }
+                    }
+                ],
+                appeals_banding: [
+                    {
+                        perkara_id: 778,
+                        nomor_perkara: '10/Pdt.G/2026/PN Ntn',
+                        permohonan_banding: '2026-12-01',
+                        pemberitahuan_inzage: '2026-12-11',
+                        pengiriman_berkas_banding: null,
+                        staff: {
+                            panitera: [{ panitera_nama: 'Ari Putra' }],
+                            jurusita: [{ jurusita_nama: 'Hadry B' }]
+                        }
+                    }
+                ]
+            }
+        })
+    };
+
+    const svc = new SiCepuService({
+        db,
+        whatsappService: waMock,
+        sippReader: sippMock,
+        imageRenderer: async payload => ({ buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47]), width: 860, height: 300, payload })
+    });
+    svc.updateConfig({ group_jid: '120363000111@g.us', group_name: 'SATGAS', bot_commands_enabled: true });
+    svc.upsertContact({ role: 'jurusita', sipp_name: 'Hadry B', phone: '081355556666', active: true });
+
+    const now = new Date('2026-12-15T01:00:00Z'); // 08:00 WIB
+    await svc.runCheck({ dates: ['2026-12-15'], trigger: 'manual', now });
+
+    const overview = svc.getOverview('2026-12-15', now);
+    assert.equal(overview.rendererStatus.ready, true);
+    assert.equal(overview.rendererStatus.engine, 'resvg-wasm');
+    assert.equal(overview.audit.inzageReminders.length, 1);
+    assert.equal(overview.audit.inzageReminders[0].appealLevel, 'Kasasi');
+    assert.equal(overview.audit.inzageMonitoring.length, 1);
+
+    // Test dedicated inzage scope preview
+    const inzPreview = svc.previewAlert({ scope: 'inzage', now });
+    assert.equal(inzPreview.scope, 'inzage');
+    assert.equal(inzPreview.findingCount, 1);
+    assert.ok(inzPreview.mentions.includes('6281355556666@s.whatsapp.net'));
+    assert.ok(inzPreview.cardPayload.sections.some(s => s.kind === 'inzage'));
+    assert.ok(inzPreview.cardPayload.sections.some(s => s.kind === 'inzage_monitoring'));
+
+    // Test !cepu status command
+    const statusRes = await svc.handleIncomingCommand(
+        { remoteJid: '120363000111@g.us', senderJid: '6281355556666@s.whatsapp.net', text: '!cepu status' },
+        now
+    );
+    assert.equal(statusRes.replied, true);
+    assert.equal(statusRes.command, 'status');
+    assert.ok(sentGroup.some(m => m.text.includes('Renderer PNG') && m.text.includes('WASM Siap')));
+
+    // Test !cepu inzage routes to inzage scope
+    const inzCmdRes = await svc.handleIncomingCommand(
+        { remoteJid: '120363000111@g.us', senderJid: '6281355556666@s.whatsapp.net', text: '!cepu inzage' },
+        now
+    );
+    assert.equal(inzCmdRes.replied, true);
+    assert.equal(inzCmdRes.command, 'inzage');
+    assert.equal(sentImages.length, 1);
+
+    // Verify WhatsAppService queue serialization and 440 conflict detection
+    const waReal = new WhatsAppService({ authDir: './tmp-wa-test-nonexistent', sendDelayMs: 5 });
+    const order = [];
+    await Promise.all([
+        waReal._enqueueSend(async () => { order.push('start-1'); await new Promise(r => setTimeout(r, 15)); order.push('end-1'); }),
+        waReal._enqueueSend(async () => { order.push('start-2'); order.push('end-2'); })
+    ]);
+    assert.deepEqual(order, ['start-1', 'end-1', 'start-2', 'end-2']);
+
+    waReal.status = 'conflict_440';
+    waReal.disconnectCode = 440;
+    const conflictStatus = waReal.getStatus();
+    assert.equal(conflictStatus.sessionConflict, true);
+    assert.equal(conflictStatus.disconnectCode, 440);
+
+    db.close();
+});
+
+test('SiCepuService.checkSyncMonitorHealth notifies Admin IT when nightly sync fails or MIS has excess/behind tables', async () => {
+    const fsNode = require('node:fs');
+    const osNode = require('node:os');
+    const pathNode = require('node:path');
+    const tmpDir = fsNode.mkdtempSync(pathNode.join(osNode.tmpdir(), 'sicepu-sync-health-'));
+    try {
+        fsNode.writeFileSync(
+            pathNode.join(tmpDir, '2026-12-16T00-15-00-000Z.json'),
+            JSON.stringify({
+                finishedAt: '2026-12-16T00:25:00.000Z',
+                stages: [
+                    { key: 'ma', status: 'ok' },
+                    { key: 'mis', status: 'failed' }
+                ]
+            })
+        );
+
+        const db = createTestDb();
+        const sentDirect = [];
+        const waMock = {
+            isConnected: () => true,
+            sendDirectMessage: async (phoneOrJid, text) => {
+                sentDirect.push({ phoneOrJid, text });
+                return { messageId: 'dm-sync-1' };
+            }
+        };
+        const svc = new SiCepuService({ db, whatsappService: waMock });
+        svc.updateConfig({ admin_it_phone: '081900001111' });
+
+        // 07:45 WIB -> inside 07:30-08:30 check window
+        const morning = new Date('2026-12-16T00:45:00.000Z');
+        const res = await svc.checkSyncMonitorHealth({
+            syncReportsDir: tmpDir,
+            fetchMisStatus: async () => ({
+                status: 'ready',
+                summary: { ok: 95, behind: 0, excess: 2 },
+                tables: [
+                    { tabel: 'perkara_pihak1', state: 'excess', diff: -1 },
+                    { tabel: 'perkara_pihak2', state: 'excess', diff: -1 }
+                ]
+            }),
+            now: morning
+        });
+
+        assert.equal(res.ok, false);
+        assert.equal(res.notified.sent, true);
+        assert.equal(sentDirect.length, 1);
+        assert.match(sentDirect[0].text, /Tahap sinkron gagal: MIS/);
+        assert.match(sentDirect[0].text, /MIS Badilum > Lokal \(2, butuh Reset PIN\): perkara_pihak1\(-1\), perkara_pihak2\(-1\)/);
+
+        const resetDm = await svc.notifyMisResetResult({
+            report: {
+                stages: [
+                    {
+                        key: 'mis',
+                        status: 'ok',
+                        tables: [{ table: 'perkara_pihak1', reset: 'accepted', local: 4554, after: 4554 }]
+                    }
+                ]
+            },
+            fetchMisStatus: async () => ({ status: 'ready', summary: { total: 102, ok: 101, behind: 0, excess: 0 } }),
+            now: new Date('2026-12-16T01:00:00.000Z')
+        });
+        assert.equal(resetDm.sent, true);
+        assert.match(sentDirect[1].text, /Reset MIS Badilum Selesai/);
+        assert.match(sentDirect[1].text, /101\/102/);
+        db.close();
+    } finally {
+        fsNode.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test('getBadgeSummary, whatsappService.ping(), and matchGroupParticipants suggestedContact work together', async () => {
+    const WhatsAppService = require('./whatsappService');
+    const os = require('node:os');
+    const path = require('node:path');
+    const db = createTestDb();
+    const authDir = path.join(os.tmpdir(), `wa-ping-${Date.now()}`);
+
+    const waSvc = new WhatsAppService({ authDir });
+    const disconnectedPing = await waSvc.ping();
+    assert.equal(disconnectedPing.ok, false);
+    assert.equal(disconnectedPing.connected, false);
+
+    let presenceSent = null;
+    waSvc.status = 'connected';
+    waSvc.me = { phone: '6281200001111', name: 'Bot Uji' };
+    waSvc.sock = {
+        ws: { isOpen: true },
+        sendPresenceUpdate: async status => {
+            presenceSent = status;
+        }
+    };
+    const activePing = await waSvc.ping();
+    assert.equal(activePing.ok, true);
+    assert.equal(activePing.connected, true);
+    assert.equal(presenceSent, 'available');
+    assert.ok(activePing.latencyMs >= 1);
+
+    const waMock = {
+        isConnected: () => true,
+        getStatus: () => ({ status: 'disconnected', connected: false, hasSession: true, sessionConflict: true }),
+        getGroupParticipants: async () => [
+            { phone: '6281234567890', name: 'Ari Putra' },
+            { phone: '6281999888777', name: 'Budi Santoso' }
+        ]
+    };
+    const svc = new SiCepuService({ db, whatsappService: waMock });
+    svc.upsertContact({ role: 'panitera', sipp_name: 'Ari Putra Utama, A.Md.', phone: '', active: true });
+    svc.updateConfig({ group_jid: '120363000@g.us', group_name: 'SATGAS SIPP' });
+
+    const badge = svc.getBadgeSummary(new Date('2026-12-16T07:00:00.000Z'));
+    assert.equal(badge.waAlert, true);
+    assert.equal(badge.todayFindingsCases, 0);
+
+    const matched = await svc.matchGroupParticipants('120363000@g.us');
+    assert.equal(matched.unmatchedParticipants.length, 2);
+    const ari = matched.unmatchedParticipants.find(u => u.phone === '6281234567890');
+    const budi = matched.unmatchedParticipants.find(u => u.phone === '6281999888777');
+    assert.equal(ari.suggestedContact?.sipp_name, 'Ari Putra Utama, A.Md.');
+    assert.equal(budi.suggestedContact, null);
+
+    db.close();
+});
+
+test('SiCepuService handles queued runCheck dates, @lid cache for !cepu saya, batchUpdateContacts & pruneOldRecords', async () => {
+    const WhatsAppService = require('./whatsappService');
+    const os = require('node:os');
+    const path = require('node:path');
+    const authDir = path.join(os.tmpdir(), `wa-lid-${Date.now()}`);
+    const db = createTestDb();
+    const calls = [];
+    let releaseFirst;
+    const firstGate = new Promise(r => { releaseFirst = r; });
+
+    const waReal = new WhatsAppService({ authDir });
+    const sentMsgs = [];
+    waReal.status = 'connected';
+    waReal.sock = {
+        ws: { isOpen: true },
+        groupMetadata: async () => ({
+            participants: [
+                { id: '99887766@lid', phoneNumber: '6281277778888@s.whatsapp.net', notify: 'Ari' }
+            ]
+        }),
+        sendMessage: async (jid, payload) => {
+            sentMsgs.push({ jid, payload });
+            return { key: { id: `m-${sentMsgs.length}` } };
+        }
+    };
+
+    const svc = new SiCepuService({
+        db,
+        whatsappService: waReal,
+        sippReader: {
+            full: async dates => {
+                calls.push(dates);
+                if (calls.length === 1) await firstGate;
+                return { check: { dates, hearings: [] }, audit: null };
+            },
+            staff: async () => ({ staff: [] })
+        }
+    });
+
+    // Queue follow-up runCheck with distinct date while first check is in-flight
+    const p1 = svc.runCheck({ dates: ['2026-12-17'], now: new Date('2026-12-17T06:00:00Z') });
+    const p2 = svc.runCheck({ dates: ['2026-12-16'], now: new Date('2026-12-17T06:00:00Z') });
+    await Promise.resolve();
+    releaseFirst();
+    await Promise.all([p1, p2]);
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[0], ['2026-12-17']);
+    assert.deepEqual(calls[1], ['2026-12-16']);
+
+    // Populate LID mapping via matchGroupParticipants and test !cepu saya from @lid without participantAlt
+    const c1 = svc.upsertContact({ role: 'panitera', sipp_name: 'Ari Putra, A.Md.', phone: '', active: true });
+    const c2 = svc.upsertContact({ role: 'jurusita', sipp_name: 'Hadry B', phone: '', active: true });
+    svc.updateConfig({ group_jid: '120363999@g.us', group_name: 'SATGAS', wa_format: 'compact' });
+
+    const batchRes = svc.batchUpdateContacts([
+        { id: c1.id, phone: '0812-7777-8888' },
+        { id: c2.id, phone: '0813-4444-5555' }
+    ]);
+    assert.equal(batchRes.updatedCount, 2);
+    assert.equal(waReal.resolveSenderPhone('99887766@lid', null), null);
+    await svc.matchGroupParticipants('120363999@g.us');
+    assert.equal(waReal.resolveSenderPhone('99887766@lid', null), '6281277778888');
+
+    const cmdRes = await svc.handleIncomingCommand({
+        remoteJid: '120363999@g.us',
+        senderJid: '99887766@lid',
+        senderAltJid: null,
+        text: '!cepu saya'
+    }, new Date('2026-12-17T06:00:00Z'));
+    assert.equal(cmdRes.replied, true);
+    assert.equal(cmdRes.matched, true);
+
+    // Prune old records
+    db.prepare(`INSERT INTO sicepu_snapshots (target_date, checked_at, hearing_count, finding_count, case_with_findings, payload_json) VALUES ('2025-01-01', '2025-01-01T00:00:00Z', 0, 0, 0, '{"hearings":[]}')`).run();
+    const pruneRes = svc.pruneOldRecords(new Date('2026-12-17T06:00:00Z'), { force: true });
+    assert.equal(pruneRes.snapshotsDeleted, 1);
+
+    db.close();
+});
+
+test('SiCepuService reuses quoted text bump for identical fingerprint on slot-1600 and includes resolvedSinceMorning on slot-1500-sore', async () => {
+    const db = createTestDb();
+    const sentMsgs = [];
+    const mockWa = {
+        isConnected: () => true,
+        getStatus: () => ({ status: 'connected', connected: true }),
+        sendGroupMessage: async (groupJid, text, mentions, options = {}) => {
+            sentMsgs.push({ kind: 'text', groupJid, text, mentions, options });
+            return { messageId: `msg-${sentMsgs.length}` };
+        },
+        sendGroupImage: async (groupJid, buffer, caption, mentions, options = {}) => {
+            sentMsgs.push({ kind: 'image', groupJid, buffer, caption, mentions, options });
+            return { messageId: `img-${sentMsgs.length}` };
+        }
+    };
+
+    let morningFixed = false;
+    const svc = new SiCepuService({
+        db,
+        whatsappService: mockWa,
+        sippReader: {
+            full: async dates => ({
+                check: {
+                    dates,
+                    hearings: [
+                        {
+                            sidang_id: 1,
+                            perkara_id: 501,
+                            nomor_perkara: '10/Pid.B/2026/PN Ntn',
+                            alur_perkara_id: 111,
+                            urutan: 2,
+                            tanggal_sidang: '2026-12-17',
+                            jam_sidang: '09:00:00',
+                            agenda: 'Replik',
+                            edoc_bas: morningFixed ? 'bas10.pdf' : null,
+                            has_next_hearing: 1,
+                            staff: { panitera: [{ panitera_nama: 'PP Satu' }] }
+                        },
+                        {
+                            sidang_id: 2,
+                            perkara_id: 502,
+                            nomor_perkara: '11/Pid.B/2026/PN Ntn',
+                            alur_perkara_id: 111,
+                            urutan: 2,
+                            tanggal_sidang: '2026-12-17',
+                            jam_sidang: '09:30:00',
+                            agenda: 'Replik',
+                            edoc_bas: null,
+                            has_next_hearing: 1,
+                            staff: { panitera: [{ panitera_nama: 'PP Satu' }] }
+                        }
+                    ]
+                },
+                audit: { today: '2026-12-17', current_time: '15:00', month_start: '2026-12-01', groups: {}, staff_by_perkara: {} }
+            }),
+            staff: async () => ({ staff: [] })
+        }
+    });
+
+    svc.upsertContact({ role: 'panitera', sipp_name: 'PP Satu', phone: '6281211112222', active: true });
+    svc.updateConfig({
+        auto_send_enabled: true,
+        group_jid: '120363000111@g.us',
+        group_name: 'SATGAS SIPP',
+        slots: [
+            { id: 'slot-1000-pagi', time: '10:00', label: 'Cek Pagi', scope: 'today', enabled: true },
+            { id: 'slot-1500-sore', time: '15:00', label: 'Cek Sore', scope: 'sidang_and_bht', enabled: true },
+            { id: 'slot-1600', time: '16:00', label: 'Evaluasi Pulang', scope: 'sidang_and_bht', enabled: true }
+        ]
+    });
+
+    // 1. Morning 10:00 WIB -> records baseline cases [10/Pid.B, 11/Pid.B]
+    await svc.checkScheduledSlots(new Date('2026-12-17T03:00:00Z'));
+    assert.equal(sentMsgs.length, 1);
+
+    // Fix 10/Pid.B before 15:00 WIB -> resolvedSinceMorning includes 10/Pid.B
+    morningFixed = true;
+    await svc.checkScheduledSlots(new Date('2026-12-17T08:00:00Z'));
+    assert.equal(sentMsgs.length, 2);
+    const prev1500 = svc.previewAlert({
+        slotId: 'slot-1500-sore',
+        scope: 'sidang_and_bht',
+        now: new Date('2026-12-17T08:00:00Z')
+    });
+    assert.ok(Array.isArray(prev1500.cardPayload.resolvedSinceMorning));
+    assert.ok(prev1500.cardPayload.resolvedSinceMorning.includes('10/Pid.B/2026/PN Ntn'));
+
+    // 3. 16:00 WIB with identical remaining findings -> sends lightweight quoted bump text instead of duplicate full image
+    await svc.checkScheduledSlots(new Date('2026-12-17T09:00:00Z'));
+    assert.equal(sentMsgs.length, 3);
+    assert.equal(sentMsgs[2].kind, 'text');
+    assert.ok(sentMsgs[2].text.includes('PENGINGAT ULANG SORE'));
+    assert.ok(sentMsgs[2].options.quoted);
+    assert.equal(sentMsgs[2].options.quoted.key.id, 'img-2');
+
+    db.close();
+});
