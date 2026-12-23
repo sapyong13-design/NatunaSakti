@@ -39,7 +39,7 @@ function defaultSpawnRunner(runnerScript, logFile, stage = 'all', options = {}) 
         if (allowReset && options.force === true) {
             childEnv.SIPP_SYNC_FORCE_RESET = '1';
         }
-        if (stage === 'mis' && options?.eisCore === true) {
+        if (options?.eisCore === true) {
             childEnv.SIPP_SYNC_EIS_CORE = '1';
         }
         if (Array.isArray(options.parts) && options.parts.length > 0) {

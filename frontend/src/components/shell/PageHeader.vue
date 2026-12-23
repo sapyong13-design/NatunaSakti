@@ -5,7 +5,7 @@ defineProps({
     sub: { type: String, default: '' }
 })
 
-const heroArtUrl = `${import.meta.env.BASE_URL}art/hero-judicial-cutout.png`
+const heroArtUrl = `${import.meta.env.BASE_URL}art/mahkamah-agung-hero.jpg`
 </script>
 
 <template>
@@ -48,23 +48,24 @@ const heroArtUrl = `${import.meta.env.BASE_URL}art/hero-judicial-cutout.png`
 
 .ns-header-art {
     position: absolute;
-    top: 50%;
-    right: 0;
-    transform: translateY(-50%);
-    height: 140%;
-    width: min(360px, 46%);
+    inset: 0 0 0 32%;
+    height: 100%;
+    width: 68%;
     object-fit: cover;
-    object-position: center;
+    object-position: center 34%;
     opacity: 0.22;
+    filter: saturate(0.84) brightness(0.76);
     pointer-events: none;
     z-index: 0;
-    -webkit-mask-image: linear-gradient(112deg, transparent 8%, rgba(0, 0, 0, 0.85) 56%, #000 100%);
-    mask-image: linear-gradient(112deg, transparent 8%, rgba(0, 0, 0, 0.85) 56%, #000 100%);
+    border-radius: 0 12px 0 0;
+    -webkit-mask-image: linear-gradient(95deg, transparent 0%, rgba(0, 0, 0, 0.5) 42%, rgba(0, 0, 0, 0.88) 100%);
+    mask-image: linear-gradient(95deg, transparent 0%, rgba(0, 0, 0, 0.5) 42%, rgba(0, 0, 0, 0.88) 100%);
     animation: ns-hero-art-slide 280ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both;
 }
 
 [data-mode="light"] .ns-header-art {
-    opacity: 0.14;
+    opacity: 0.16;
+    filter: saturate(0.9) contrast(1.02);
 }
 
 .ns-header-slot {
@@ -81,8 +82,8 @@ const heroArtUrl = `${import.meta.env.BASE_URL}art/hero-judicial-cutout.png`
 }
 
 @keyframes ns-hero-art-slide {
-    from { opacity: 0; transform: translateY(-50%) translateX(22px); }
-    to { opacity: 0.22; transform: translateY(-50%) translateX(0); }
+    from { opacity: 0; transform: translateX(18px); }
+    to { opacity: 0.22; transform: translateX(0); }
 }
 
 .ns-header-content {
@@ -119,10 +120,10 @@ const heroArtUrl = `${import.meta.env.BASE_URL}art/hero-judicial-cutout.png`
     }
 }
 
-:global(html.ns-reduced-motion) .ns-header-content::before,
-:global(html.ns-reduced-motion) .ns-header-art,
-:global(html.ns-reduced-motion) .ns-title-kinetic,
-:global(html.ns-reduced-motion) .ns-eyebrow-kinetic {
+html.ns-reduced-motion .ns-header-content::before,
+html.ns-reduced-motion .ns-header-art,
+html.ns-reduced-motion .ns-title-kinetic,
+html.ns-reduced-motion .ns-eyebrow-kinetic {
     animation: none;
 }
 
@@ -169,8 +170,13 @@ const heroArtUrl = `${import.meta.env.BASE_URL}art/hero-judicial-cutout.png`
     }
 
     .ns-h1-sub {
-        margin-top: 3px;
-        font-size: 0.84rem;
+        display: none;
+    }
+}
+
+@media (max-width: 640px) {
+    .ns-header-art {
+        display: none;
     }
 }
 
@@ -184,7 +190,7 @@ const heroArtUrl = `${import.meta.env.BASE_URL}art/hero-judicial-cutout.png`
     }
 
     .ns-c-eyebrow {
-        font-size: 0.68rem;
+        font-size: 0.75rem;
         margin-bottom: 1px;
     }
 

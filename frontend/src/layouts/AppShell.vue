@@ -47,6 +47,7 @@ function routeIdx(path) {
     return ROUTE_ORDER.findIndex(prefix => path === prefix || path.startsWith(`${prefix}/`))
 }
 const sicepuBadge = ref(null)
+const waBannerDismissed = ref(false)
 let sicepuBadgeTimer = null
 let routeLoadTimer = null
 let removeBeforeHook = null
@@ -133,6 +134,10 @@ function updateScrollState() {
     showBackToTop.value = maxY > 420
     headerScrolled.value = maxY > 68
 }
+
+watch(() => sicepuBadge.value?.waAlertReason, () => {
+    waBannerDismissed.value = false
+})
 
 watch(() => route.path, () => {
     headerScrolled.value = false
@@ -228,6 +233,29 @@ function removeToast(id) {
             <div class="ns-route-progress-track" aria-hidden="true">
                 <div v-if="routeLoading" class="ns-route-progress-bar" :class="`is-${routeDir}`" />
                 <div v-if="routeLoading" class="ns-route-guillotine" :class="`is-${routeDir}`" />
+            </div>
+            <div
+                v-if="sicepuBadge?.waAlert && !waBannerDismissed"
+                class="ns-wa-alert-bar"
+                role="alert"
+            >
+                <div class="ns-wa-alert-text">
+                    <strong>Perhatian Bot WA Si Cepu:</strong>
+                    <span>{{ sicepuBadge.waAlertReason || 'Sesi WhatsApp terputus / perlu ditautkan ulang.' }}</span>
+                </div>
+                <div class="ns-wa-alert-actions">
+                    <button type="button" class="ns-wa-alert-cta" @click="router.push('/si-cepu')">
+                        Buka Pengaturan WA →
+                    </button>
+                    <button
+                        type="button"
+                        class="ns-wa-alert-close"
+                        aria-label="Tutup peringatan sementara"
+                        @click="waBannerDismissed = true"
+                    >
+                        ×
+                    </button>
+                </div>
             </div>
             <div ref="pageRef" class="ns-page">
                 <slot />
@@ -352,12 +380,12 @@ function removeToast(id) {
     }
 }
 
-:global(html.ns-reduced-motion) .ns-route-progress-bar {
+html.ns-reduced-motion .ns-route-progress-bar {
     animation: none;
     opacity: 0.7;
 }
 
-:global(html.ns-reduced-motion) .ns-route-guillotine {
+html.ns-reduced-motion .ns-route-guillotine {
     display: none;
 }
 
@@ -407,5 +435,74 @@ function removeToast(id) {
         right: calc(14px + env(safe-area-inset-right, 0px));
         bottom: calc(14px + env(safe-area-inset-bottom, 0px));
     }
+}
+
+.ns-wa-alert-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin: 8px 16px 0;
+    padding: 9px 14px;
+    border-radius: 10px;
+    border: 1px solid rgba(220, 38, 38, 0.35);
+    background: rgba(254, 242, 242, 0.96);
+    color: #991b1b;
+    font-size: 13px;
+}
+
+.ns-wa-alert-text {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.ns-wa-alert-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.ns-wa-alert-cta {
+    padding: 5px 11px;
+    border-radius: 7px;
+    border: 1px solid rgba(185, 28, 28, 0.45);
+    background: #dc2626;
+    color: #ffffff;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.ns-wa-alert-cta:hover {
+    background: #b91c1c;
+}
+
+.ns-wa-alert-close {
+    width: 26px;
+    height: 26px;
+    border-radius: 6px;
+    border: none;
+    background: transparent;
+    color: #991b1b;
+    font-size: 18px;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.ns-wa-alert-close:hover {
+    background: rgba(220, 38, 38, 0.12);
+}
+
+[data-mode="dark"] .ns-wa-alert-bar {
+    background: rgba(127, 29, 29, 0.32);
+    border-color: rgba(248, 113, 113, 0.4);
+    color: #fecaca;
+}
+
+[data-mode="dark"] .ns-wa-alert-close {
+    color: #fecaca;
 }
 </style>

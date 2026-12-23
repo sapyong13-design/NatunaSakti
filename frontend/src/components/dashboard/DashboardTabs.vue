@@ -231,8 +231,8 @@ async function onTabKeydown(event, index) {
         animation: none !important;
     }
 }
-:global(html.ns-reduced-motion) .dashboard-tab-list button[aria-selected="true"],
-:global(html.ns-reduced-motion) .dashboard-tab-list button[aria-selected="true"]::before {
+html.ns-reduced-motion .dashboard-tab-list button[aria-selected="true"],
+html.ns-reduced-motion .dashboard-tab-list button[aria-selected="true"]::before {
     animation: none !important;
 }
 [role="tabpanel"]:not([hidden]) {

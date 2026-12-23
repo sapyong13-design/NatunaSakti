@@ -201,7 +201,7 @@ function clearResumeCheckpoint(tabel) {
 }
 
 function adaptiveDelayMs(lastDurationMs = 0) {
-  const base = Math.max(500, Number(config.delayBetweenCallsMs) || 500);
+  const base = Math.max(150, Number(config.delayBetweenCallsMs) || 200);
   if (lastDurationMs > 30000) return Math.max(base, 2500);
   if (lastDurationMs > 15000) return Math.max(base, 1500);
   return base;
@@ -299,7 +299,7 @@ function notificationWindow(lastCompleted) {
   return [Math.floor(start / 12), String(start % 12 + 1).padStart(2, '0'), year, String(month).padStart(2, '0')];
 }
 
-function buildCurrentYearWindows(year, nowMonth, splitQuarters) {
+function buildCurrentYearWindows(year, nowMonth, splitQuarters, { newestFirst = false } = {}) {
   const m = Math.max(1, Math.min(12, Number(nowMonth) || 12));
   const endMonthStr = String(m).padStart(2, '0');
   if (!splitQuarters || m <= 3) {
@@ -310,7 +310,7 @@ function buildCurrentYearWindows(year, nowMonth, splitQuarters) {
     const end = Math.min(m, start + 2);
     windows.push([year, String(start).padStart(2, '0'), year, String(end).padStart(2, '0')]);
   }
-  return windows;
+  return newestFirst ? windows.reverse() : windows;
 }
 
 function buildHistoricalYearWindows(minYear, currentYear) {
@@ -492,15 +492,22 @@ async function processTable(t, idx, total, resetCtx) {
     );
 
     const splitCurrent = didReset || hasValidResume || t.lokal >= 3000;
-    const currentWins = buildCurrentYearWindows(currentYear, nowMonth, splitCurrent);
+    const isNormalSync = !didReset && !hasValidResume;
+    const currentWins = buildCurrentYearWindows(currentYear, nowMonth, splitCurrent, { newestFirst: isNormalSync });
+    const monthStr = String(Number(nowMonth)).padStart(2, '0');
+    const firstWin = currentWins[0];
+    const useMonthFastProbe = isNormalSync && diff > 0 && diff <= 20 && Number(nowMonth) > 1 &&
+      !(firstWin && Number(firstWin[0]) === currentYear && firstWin[1] === monthStr && Number(firstWin[2]) === currentYear && firstWin[3] === monthStr);
+    const monthProbeWin = [currentYear, monthStr, currentYear, monthStr];
 
     if (flags.dryRun) {
       const curLabel = currentWins.map((w) => `${w[0]}-${w[1]}..${w[2]}-${w[3]}`).join(', ');
+      const probePrefix = useMonthFastProbe ? `bulan ${currentYear}-${monthStr} dulu → ` : '';
       const plan = hasValidResume
         ? `Lanjutkan reset dari ${Number(resumeEntry.lastCompletedYear) + 1}..${currentYear - 1} + kuartal ${currentYear}`
         : flags.recentOnly || minYear >= currentYear
-          ? curLabel
-          : `1) ${curLabel}, 2) tahun ${currentYear - 1}..${minYear} per 1 tahun (berhenti otomatis begitu sama)`;
+          ? `${probePrefix}${curLabel}`
+          : `1) ${probePrefix}${curLabel}, 2) tahun ${currentYear - 1}..${minYear} per 1 tahun (berhenti otomatis begitu sama)`;
       log(`${prefix} ${C.cyan}[RENCANA]${C.reset} ${plan}`);
       return { state: 'planned' };
     }
@@ -533,9 +540,36 @@ async function processTable(t, idx, total, resetCtx) {
       return { ...lastSent, didReset: true };
     }
 
-    for (const win of currentWins) {
+    const isMatchedNow = async () => {
+      try {
+        const { rows } = await fetchStatusMap();
+        const current = rows.find((row) => row.tabel === t.tabel);
+        return Boolean(current && current.lokal === current.badilum);
+      } catch {
+        return false;
+      }
+    };
+
+    if (useMonthFastProbe) {
+      lastSent = await sendWindow(modal.key, ...monthProbeWin, prefix, t.tabel);
+      if (lastSent.state !== 'accepted') return { ...lastSent, didReset };
+      if (await isMatchedNow()) {
+        log(`${prefix} Jumlah sudah sama; kuartal/periode lebih lama dilewati.`);
+        return { ...lastSent, didReset };
+      }
+      await sleep(adaptiveDelayMs(lastSent.durationMs));
+    }
+
+    for (let wIdx = 0; wIdx < currentWins.length; wIdx++) {
+      const win = currentWins[wIdx];
       lastSent = await sendWindow(modal.key, ...win, prefix, t.tabel);
       if (lastSent.state !== 'accepted') return { ...lastSent, didReset };
+      if (currentWins.length > 1 && wIdx < currentWins.length - 1) {
+        if (await isMatchedNow()) {
+          log(`${prefix} Jumlah sudah sama; kuartal/periode lebih lama dilewati.`);
+          return { ...lastSent, didReset };
+        }
+      }
       await sleep(adaptiveDelayMs(lastSent.durationMs));
     }
 
@@ -590,8 +624,20 @@ async function main() {
   const countSyncOnly = targets.filter((t) => t.tabel !== notificationTable && t.lokal > t.badilum).length;
   const countResetSync = targets.filter((t) => t.tabel !== notificationTable && t.badilum > t.lokal).length;
 
-  const hasLargeOrReset = (!resetBlocked && countResetSync > 0) || targets.some((t) => t.lokal >= 2000 || t.badilum >= 2000);
-  const effectiveConcurrency = flags.dryRun ? 1 : hasLargeOrReset ? 1 : Math.min(concurrency, Math.max(1, targets.length));
+  const indexedTargets = targets.map((target, idx) => ({ target, idx }));
+  const smallSafeTargets = indexedTargets.filter(({ target: t }) =>
+    (resetBlocked || t.badilum <= t.lokal) &&
+    t.tabel !== notificationTable &&
+    t.lokal < 2000 &&
+    t.badilum < 2000
+  );
+  const serialTargets = indexedTargets.filter(({ target: t }) => !smallSafeTargets.some((item) => item.target === t));
+  const smallConcurrency = flags.dryRun
+    ? 1
+    : Math.min(5, Math.min(Math.max(2, concurrency), Math.max(1, smallSafeTargets.length)));
+  const queueLabel = smallSafeTargets.length > 0 && smallConcurrency > 1
+    ? `${smallSafeTargets.length} kecil (${smallConcurrency} paralel)${serialTargets.length ? ` + ${serialTargets.length} serial` : ''}`
+    : 'SERIAL AMAN';
 
   log('');
   log(`  ${C.green}● Sudah Sama (Hijau)     :${C.reset} ${C.bold}${matched.length}${C.reset} tabel`);
@@ -631,26 +677,39 @@ async function main() {
     }
   }
 
-  log(`\n${C.cyan}═══ MULAI PROSES (${targets.length} TABEL TARGET · ${effectiveConcurrency === 1 ? 'SERIAL AMAN' : `${effectiveConcurrency} PARALEL`}) ═══${C.reset}`);
+  log(`\n${C.cyan}═══ MULAI PROSES (${targets.length} TABEL TARGET · ${queueLabel}) ═══${C.reset}`);
 
-  let nextIdx = 0;
   const results = new Map();
-  const workers = Array.from({ length: effectiveConcurrency }, async () => {
-    while (true) {
-      const idx = nextIdx++;
-      if (idx >= targets.length) break;
-      const target = targets[idx];
-      results.set(target.tabel, await processTable(target, idx, targets.length, resetCtx));
-    }
-  });
-  await Promise.all(workers);
+  if (smallSafeTargets.length > 0) {
+    let nextSmall = 0;
+    const workers = Array.from({ length: smallConcurrency }, async () => {
+      while (true) {
+        const pos = nextSmall++;
+        if (pos >= smallSafeTargets.length) break;
+        const { target, idx } = smallSafeTargets[pos];
+        results.set(target.tabel, await processTable(target, idx, targets.length, resetCtx));
+      }
+    });
+    await Promise.all(workers);
+  }
+  for (const { target, idx } of serialTargets) {
+    results.set(target.tabel, await processTable(target, idx, targets.length, resetCtx));
+  }
 
   if (!flags.dryRun) {
-    const uncertainTargets = targets.filter((t) => results.get(t.tabel)?.state === 'uncertain');
-    if (uncertainTargets.length > 0) {
-      log(`\n${C.cyan}▸ Verifikasi & retry tahap kedua (${uncertainTargets.length} tabel BELUM TERKONFIRMASI)...${C.reset}`);
-      const retryWaitMs = Math.max(500, Number(process.env.MIS_UNCERTAIN_RETRY_MS) || 4000);
+    const maxPasses = Math.max(1, Math.min(6, Number(process.env.MIS_MAX_RETRY_PASSES) || 4));
+    const backoffMs = [4000, 10000, 20000, 30000, 30000, 30000];
+    const overrideWait = process.env.MIS_UNCERTAIN_RETRY_MS ? Math.max(500, Number(process.env.MIS_UNCERTAIN_RETRY_MS)) : null;
+    let stagnantPasses = 0;
+
+    for (let pass = 1; pass <= maxPasses; pass++) {
+      const pendingTargets = targets.filter((t) => ['uncertain', 'error'].includes(results.get(t.tabel)?.state));
+      if (pendingTargets.length === 0) break;
+
+      log(`\n${C.cyan}▸ Verifikasi & retry tahap ${pass}/${maxPasses} (${pendingTargets.length} tabel bermasalah)...${C.reset}`);
+      const retryWaitMs = overrideWait ?? backoffMs[pass - 1] ?? 30000;
       await sleep(retryWaitMs);
+
       let byName = new Map();
       try {
         const verifyMap = await fetchStatusMap();
@@ -658,18 +717,31 @@ async function main() {
       } catch {
         // Proceed with prior row info if status re-fetch fails transiently.
       }
-      for (let uIdx = 0; uIdx < uncertainTargets.length; uIdx++) {
-        const ut = uncertainTargets[uIdx];
+
+      for (let uIdx = 0; uIdx < pendingTargets.length; uIdx++) {
+        const ut = pendingTargets[uIdx];
         const prev = results.get(ut.tabel);
         const current = byName.get(ut.tabel);
         if (current && ut.tabel !== notificationTable && current.lokal === current.badilum) {
-          log(`   ${C.green}✓ [${ut.tabel}] Terverifikasi jumlah sudah sama (${fmtNum(current.lokal)}) pada cek tahap kedua.${C.reset}`);
+          log(`   ${C.green}✓ [${ut.tabel}] Terverifikasi jumlah sudah sama (${fmtNum(current.lokal)}) pada cek tahap ${pass}.${C.reset}`);
           results.set(ut.tabel, { ...prev, state: 'accepted', verifiedAfterTimeout: true });
         } else {
-          log(`   ${C.yellow}↻ [${ut.tabel}] Mengulang pengiriman tahap kedua...${C.reset}`);
+          log(`   ${C.yellow}↻ [${ut.tabel}] Mengulang pengiriman (tahap ${pass}/${maxPasses})...${C.reset}`);
           const retryCtx = { ...resetCtx, skipResetTables: new Set(prev?.didReset ? [ut.tabel] : []) };
-          const retried = await processTable(current || ut, uIdx, uncertainTargets.length, retryCtx);
+          const retried = await processTable(current || ut, uIdx, pendingTargets.length, retryCtx);
           results.set(ut.tabel, { ...retried, didReset: Boolean(prev?.didReset || retried.didReset) });
+        }
+      }
+
+      const remainingAfter = targets.filter((t) => ['uncertain', 'error'].includes(results.get(t.tabel)?.state));
+      if (remainingAfter.length === 0) break;
+      if (remainingAfter.length < pendingTargets.length) {
+        stagnantPasses = 0;
+      } else {
+        stagnantPasses++;
+        if (stagnantPasses >= 2) {
+          log(`${C.yellow}⚠ Retry MIS dihentikan setelah ${stagnantPasses} tahap tanpa progres (${remainingAfter.length} tabel masih gagal).${C.reset}`);
+          break;
         }
       }
     }

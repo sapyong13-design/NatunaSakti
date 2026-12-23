@@ -60,7 +60,8 @@ function safeReport(report) {
         };
     });
     const trigger = report.trigger === 'manual' || report.trigger === 'cron' ? report.trigger : null;
-    return { trigger, startedAt: timestamp(report.startedAt), finishedAt: timestamp(report.finishedAt), stages };
+    const mode = report.mode === 'eis_core' ? 'eis_core' : 'full';
+    return { trigger, mode, startedAt: timestamp(report.startedAt), finishedAt: timestamp(report.finishedAt), stages };
 }
 
 function summarizeRun(id, report) {
@@ -72,9 +73,11 @@ function summarizeRun(id, report) {
     const anyCancelled = stages.some(stage => stage.status === 'cancelled');
     const anyPartial = stages.some(stage => stage.status === 'partial');
     const trigger = report.trigger === 'manual' || report.trigger === 'cron' ? report.trigger : null;
+    const mode = report.mode === 'eis_core' ? 'eis_core' : 'full';
     return {
         id,
         trigger,
+        mode,
         startedAt: timestamp(report.startedAt),
         finishedAt: timestamp(report.finishedAt),
         overallStatus: !report.finishedAt ? 'running' : anyFailed ? 'failed' : anyCancelled ? 'cancelled' : anyPartial ? 'partial' : 'ok',
@@ -95,9 +98,14 @@ function isStageDataSynced(stage) {
     if (stage.key === 'mis' || stage.status !== 'partial') return false;
     const executedDataSteps = (stage.steps ?? []).filter(s => (s.part === 'job' || s.part === 'delegasi') && s.status !== 'skipped');
     if (!executedDataSteps.length) return false;
+    const tables = (stage.tables ?? []).filter(Boolean);
     const dataStepsOk = executedDataSteps.every(s => s.status === 'ok');
-    const anyTableErr = (stage.tables ?? []).some(t => t && t.error);
-    return dataStepsOk && !anyTableErr;
+    const errTables = tables.filter(t => t.error);
+    if (dataStepsOk && errTables.length === 0) return true;
+    const okTables = tables.filter(t => !t.error);
+    const upstreamSchemaDriftRe = /(?:Field count not equal|Definition mismatch|column count doesn't match|Column NAME mismatch|(?:primary|unique) key mismatch|Unknown column)/i;
+    const onlySchemaDrift = errTables.length > 0 && errTables.every(t => upstreamSchemaDriftRe.test(String(t.error || '')));
+    return okTables.length > 0 && onlySchemaDrift && (okTables.length / (okTables.length + errTables.length)) >= 0.9;
 }
 
 function extractStageFailures(stage) {
@@ -661,9 +669,6 @@ module.exports = function createSyncMonitorRouter(directory, manual, {
             }
         }
         const eisCore = req.query.eisCore === '1' || req.body?.eisCore === true;
-        if (eisCore && rawStage !== 'mis') {
-            return res.status(400).json({ error: 'Mode inti EIS hanya berlaku untuk tahap MIS Badilum.' });
-        }
         const rawParts = Array.isArray(req.body?.parts)
             ? req.body.parts
             : typeof req.query.parts === 'string' && req.query.parts.trim()
@@ -710,8 +715,8 @@ module.exports = function createSyncMonitorRouter(directory, manual, {
             }
             if (!selectedTables.includes(name)) selectedTables.push(name);
         }
-        if (selectedTables.length > 0 && rawStage !== 'mis') {
-            return res.status(400).json({ error: 'Filter tabel khusus hanya berlaku untuk tahap MIS Badilum.' });
+        if (selectedTables.length > 0 && rawStage === 'all') {
+            return res.status(400).json({ error: 'Filter tabel khusus hanya berlaku untuk satu tahap (MA, PT-Kepri, Web SIPP, atau MIS).' });
         }
 
         const startOptions = {};
@@ -730,6 +735,7 @@ module.exports = function createSyncMonitorRouter(directory, manual, {
             return res.status(202).json({
                 id,
                 stage: rawStage,
+                ...(eisCore ? { eisCore: true } : {}),
                 ...(selectedParts.length > 0 ? { parts: selectedParts } : {}),
                 ...(selectedStages.length > 0 ? { stages: selectedStages } : {}),
                 ...(selectedTables.length > 0 ? { tables: selectedTables } : {})

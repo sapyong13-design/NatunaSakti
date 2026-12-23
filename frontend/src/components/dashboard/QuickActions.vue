@@ -81,6 +81,8 @@ function exportToCSV() {
         actionMessage.value = ''
     }, 2500)
 }
+
+defineExpose({ exportToCSV })
 </script>
 
 <template>

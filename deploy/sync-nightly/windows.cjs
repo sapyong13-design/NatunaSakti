@@ -1,8 +1,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
-const { sjaReport, misReport, misEvents, extractMisErrors, isTransientSjaNetworkError } = require('./report.cjs');
-const { checkFreeDisk, validateSjaPackage, determineSjaStageStatus, countXmlTablesReadOnly, scanSjaPackagesReadOnly, pingSyncTargetsReadOnly } = require('./preflight.cjs');
+const { sjaReport, misReport, misEvents, extractMisErrors, isTransientSjaMessage, isTransientSjaNetworkError } = require('./report.cjs');
+const { EIS_CORE_SYNC_TABLES, checkFreeDisk, validateSjaPackage, determineSjaStageStatus, countXmlTablesReadOnly, extractXmlTableNamesReadOnly, buildTempSubsetXml, prioritizeRetryTables, scanSjaPackagesReadOnly, pingSyncTargetsReadOnly } = require('./preflight.cjs');
 const logTail = require('./logTail.cjs');
 const sequence = require('./sequence.cjs');
 const observeStep = require('./step.cjs');
@@ -125,16 +125,20 @@ function parseBatSteps(cwd) {
     return steps;
 }
 
-function createWindowsSync({ directory, jobsDir, misDir, runStep = execute, onComplete = null, stallTimeoutMs = null, retryDelayMs = null }) {
+function createWindowsSync({ directory, jobsDir, misDir, runStep = execute, onComplete = null, stallTimeoutMs = null, retryDelayMs = null, maxSelectiveRetries = null, parallelStages = null }) {
     const privateDir = path.join(path.dirname(directory), 'manual-sync-private');
     const lock = path.join(privateDir, 'run.lock');
     const strictPreflight = runStep === execute;
+    const useParallelWaves = parallelStages ?? strictPreflight;
     const effectiveStallMs = stallTimeoutMs != null ? Number(stallTimeoutMs) : (strictPreflight ? 5 * 60 * 1000 : 0);
     const effectiveRetryDelayMs = retryDelayMs != null ? Number(retryDelayMs) : null;
+    const effectiveMaxSelectiveRetries = maxSelectiveRetries != null
+        ? Math.max(1, Math.min(12, Number(maxSelectiveRetries)))
+        : Math.max(1, Math.min(12, Number(process.env.SIPP_SYNC_MAX_RETRIES) || 8));
     const env = { ...process.env };
     for (const key of ['FORCE_COLOR', 'NODE_OPTIONS', 'SIPP_USER', 'SIPP_PASS']) delete env[key];
     let activeId = null;
-    let activeChild = null;
+    const activeChildren = new Set();
     let cancelRequested = false;
     let activeRun = null;
     let activePublish = null;
@@ -143,7 +147,7 @@ function createWindowsSync({ directory, jobsDir, misDir, runStep = execute, onCo
         if (!activeId) return null;
         const cancelledId = activeId;
         cancelRequested = true;
-        if (activeChild) killProcessTree(activeChild);
+        for (const child of Array.from(activeChildren)) killProcessTree(child);
         if (activeRun) {
             for (const s of activeRun.stages || []) {
                 if (s.status === 'running' || s.status === 'pending') s.status = 'cancelled';
@@ -184,6 +188,16 @@ function createWindowsSync({ directory, jobsDir, misDir, runStep = execute, onCo
         const partsFilter = Array.isArray(options?.parts) && options.parts.length > 0
             ? new Set(options.parts.filter(p => ['before', 'delegasi', 'job', 'after'].includes(p)))
             : null;
+        const eisCoreMode = !allowReset && options?.eisCore === true;
+        const selectedSjaTables = targetStage !== 'mis' && Array.isArray(options?.tables) && options.tables.length > 0
+            ? options.tables.filter(name => typeof name === 'string' && /^[\w]{1,128}$/.test(name.trim())).map(name => name.trim())
+            : null;
+        const effectiveStageTables = (eisCoreMode || selectedSjaTables)
+            ? prioritizeRetryTables([
+                ...(eisCoreMode ? Array.from(EIS_CORE_SYNC_TABLES) : []),
+                ...(selectedSjaTables || [])
+            ])
+            : null;
         const shouldRunStage = key => selectedStages ? selectedStages.has(key) : (targetStage === 'all' || targetStage === key);
         clearStaleLock();
         if (activeId || fs.existsSync(lock)) return null;
@@ -219,16 +233,20 @@ function createWindowsSync({ directory, jobsDir, misDir, runStep = execute, onCo
             const work = path.join(privateDir, id);
             fs.mkdirSync(work);
             const report = path.join(directory, `${id}.json`);
-            const run = { id, trigger: 'manual', startedAt, finishedAt: null, stages: [...jobs.map(([key]) => key), 'mis'].map(key => ({ key, status: 'pending', errors: [], tables: [] })) };
+            const run = { id, trigger: 'manual', mode: eisCoreMode ? 'eis_core' : 'full', startedAt, finishedAt: null, stages: [...jobs.map(([key]) => key), 'mis'].map(key => ({ key, status: 'pending', errors: [], tables: [] })) };
             const tmp = `${report}.tmp`;
-            let pendingWrite;
+            let pendingWrite = null;
+            let needsRepublish = false;
             const fileInUse = error => ['EPERM', 'EBUSY', 'EACCES'].includes(error.code);
             function writeReport() {
                 fs.writeFileSync(tmp, JSON.stringify(run));
                 fs.renameSync(tmp, report);
             }
             function publish() {
-                if (pendingWrite) return;
+                if (pendingWrite) {
+                    needsRepublish = true;
+                    return;
+                }
                 try {
                     writeReport();
                 } catch (error) {
@@ -241,16 +259,21 @@ function createWindowsSync({ directory, jobsDir, misDir, runStep = execute, onCo
                                 if (!fileInUse(failure) || attempt === 3) throw failure;
                             }
                         }
-                    })().finally(() => { pendingWrite = null; });
+                    })().finally(() => {
+                        pendingWrite = null;
+                        if (needsRepublish) {
+                            needsRepublish = false;
+                            publish();
+                        }
+                    });
                     void pendingWrite.catch(error => console.error('[SINKRON MANUAL] Gagal menerbitkan laporan:', error.code ?? error.name));
                 }
             }
-            let lastObserveStalled = false;
             async function observe(command, args, cwd, childEnv, output, watchFile, read, update, timeoutMs = 1800000) {
                 let readError;
                 let lastActivityAt = Date.now();
                 let stalled = false;
-                lastObserveStalled = false;
+                let localChild = null;
                 const recordUpdate = chunk => {
                     if (chunk && chunk.length > 0) lastActivityAt = Date.now();
                     return update(chunk);
@@ -272,27 +295,53 @@ function createWindowsSync({ directory, jobsDir, misDir, runStep = execute, onCo
                     poll();
                     if (effectiveStallMs > 0 && !stalled && Date.now() - lastActivityAt >= effectiveStallMs) {
                         stalled = true;
-                        if (activeChild) killProcessTree(activeChild);
+                        if (localChild) killProcessTree(localChild);
                     }
                 }, pollIntervalMs);
                 let code;
                 try {
                     code = await runStep(command, args, cwd, childEnv, output, timeoutMs, child => {
-                        activeChild = child;
+                        if (localChild) activeChildren.delete(localChild);
+                        localChild = child;
+                        if (child) activeChildren.add(child);
                     });
                 } finally {
-                    activeChild = null;
-                    lastObserveStalled = stalled;
+                    if (localChild) activeChildren.delete(localChild);
+                    localChild = null;
                     if (watcher) watcher.close();
                     clearInterval(timer);
                     if (!readError) recordUpdate(read(true));
                 }
                 if (readError) throw readError;
-                return code;
+                return { code, stalled };
             }
-            function mergeReport(row, result, part) {
-                if (result.tables.length) row.tables.push(...result.tables);
+            function mergeReport(row, result, part, { replaceOnSuccess = false } = {}) {
+                for (const entry of result.tables) {
+                    if (replaceOnSuccess && entry.table && !entry.error) {
+                        const prevIdx = row.tables.findIndex(item => item.table === entry.table && item.part === part && item.error);
+                        if (prevIdx !== -1) {
+                            row.tables[prevIdx] = { ...entry, retriedOk: true };
+                            row.errors = row.errors.filter(item => !(item.table === entry.table && item.part === part));
+                            continue;
+                        }
+                    }
+                    if (replaceOnSuccess && entry.table && entry.error) {
+                        const prevIdx = row.tables.findIndex(item => item.table === entry.table && item.part === part && item.error);
+                        if (prevIdx !== -1) {
+                            row.tables[prevIdx] = { ...entry };
+                            continue;
+                        }
+                    }
+                    row.tables.push(entry);
+                }
                 for (const err of result.errors) {
+                    if (replaceOnSuccess && err.table) {
+                        const existingErrIdx = row.errors.findIndex(item => item.table === err.table && item.part === part);
+                        if (existingErrIdx !== -1) {
+                            row.errors[existingErrIdx] = err;
+                            continue;
+                        }
+                    }
                     if (row.errors.length < 50 && !row.errors.some(item => item.message === err.message && item.table === err.table && item.part === err.part)) {
                         row.errors.push(err);
                     }
@@ -312,7 +361,7 @@ function createWindowsSync({ directory, jobsDir, misDir, runStep = execute, onCo
                     const offset = fs.existsSync(log) ? fs.statSync(log).size : 0;
                     let failed = false;
                     const progress = {};
-                    const code = await observe(process.env.ComSpec || 'cmd.exe', ['/d', '/c', 'job.bat'], cwd, env,
+                    const { code } = await observe(process.env.ComSpec || 'cmd.exe', ['/d', '/c', 'job.bat'], cwd, env,
                         path.join(work, `${key}.console`), log, logTail(log, offset), text => {
                             if (!text) return;
                             row.lastOutputAt = new Date().toISOString();
@@ -323,12 +372,29 @@ function createWindowsSync({ directory, jobsDir, misDir, runStep = execute, onCo
                         });
                     return code !== 0 || failed || !row.tables.length ? 'failed' : 'ok';
                 }
-                row.steps = steps.map(part => ({
-                    part,
-                    status: partsFilter && !partsFilter.has(part) ? 'skipped' : 'pending'
-                }));
+                row.steps = steps.map(part => {
+                    const skipByFilter = partsFilter && !partsFilter.has(part);
+                    const skipForSubset = effectiveStageTables && part !== 'delegasi' && part !== 'job';
+                    const skipDelegasiForEis = eisCoreMode && !partsFilter && part === 'delegasi';
+                    return {
+                        part,
+                        status: (skipByFilter || skipForSubset || skipDelegasiForEis) ? 'skipped' : 'pending'
+                    };
+                });
                 const activeParts = row.steps.filter(s => s.status !== 'skipped').map(s => s.part);
-                const expectedTables = countXmlTablesReadOnly(cwd, activeParts);
+                let expectedTables = null;
+                if (effectiveStageTables) {
+                    const wantedLower = new Set(effectiveStageTables.map(name => name.toLowerCase()));
+                    let matchedCount = 0;
+                    for (const part of activeParts) {
+                        if (part !== 'delegasi' && part !== 'job') continue;
+                        const names = extractXmlTableNamesReadOnly(path.join(cwd, `${part}.xml`));
+                        matchedCount += names.filter(name => wantedLower.has(name.toLowerCase())).length;
+                    }
+                    expectedTables = matchedCount > 0 ? matchedCount : null;
+                } else {
+                    expectedTables = countXmlTablesReadOnly(cwd, activeParts);
+                }
                 if (expectedTables) row.expectedTables = expectedTables;
                 if (strictPreflight) {
                     const preflight = validateSjaPackage(cwd, activeParts);
@@ -341,25 +407,54 @@ function createWindowsSync({ directory, jobsDir, misDir, runStep = execute, onCo
                         return 'failed';
                     }
                 }
+                if (strictPreflight && (key === 'ma' || key === 'pt')) {
+                    try {
+                        const probe = await pingSyncTargetsReadOnly({ jobsDir, keys: [key], timeoutMs: 2500 });
+                        const hit = probe?.targets?.find(t => t.key === key);
+                        if (hit && !hit.reachable && effectiveRetryDelayMs == null) {
+                            await new Promise(resolve => setTimeout(resolve, 15000));
+                        }
+                    } catch {
+                        // Proceed normally if pre-check itself fails.
+                    }
+                }
                 publish();
+                let prevStepStatus = null;
                 for (let i = 0; i < row.steps.length; i++) {
                     if (cancelRequested) {
-                        for (let j = i; j < row.steps.length; j++) row.steps[j].status = 'skipped';
+                        for (let j = i; j < row.steps.length; j++) {
+                            if (row.steps[j].status === 'pending') row.steps[j].status = 'skipped';
+                        }
                         return 'cancelled';
                     }
                     const step = row.steps[i];
                     if (step.status === 'skipped') continue;
+                    if (prevStepStatus !== null && strictPreflight && effectiveRetryDelayMs == null && !cancelRequested) {
+                        const cooldownMs = prevStepStatus === 'ok' ? 800 : 2500;
+                        await new Promise(resolve => setTimeout(resolve, cooldownMs));
+                    }
                     await observeStep(step, publish, () => syncPart(step.part));
+                    prevStepStatus = step.status;
                     if (cancelRequested) {
                         for (let j = i + 1; j < row.steps.length; j++) row.steps[j].status = 'skipped';
                         return 'cancelled';
                     }
                 }
-                return determineSjaStageStatus(row.steps);
+                return determineSjaStageStatus(row.steps, row.tables);
 
                 async function syncPart(part) {
-                    const runAttempt = async attemptIdx => {
-                        const suffix = attemptIdx > 0 ? `-retry${attemptIdx}` : '';
+                    const sourceXml = path.join(cwd, `${part}.xml`);
+                    const expectedPartNames = (part === 'delegasi' || part === 'job')
+                        ? extractXmlTableNamesReadOnly(sourceXml)
+                        : [];
+                    const scopedPartNames = (() => {
+                        if (!effectiveStageTables || (part !== 'delegasi' && part !== 'job')) return expectedPartNames;
+                        const wantedLower = new Set(effectiveStageTables.map(name => name.toLowerCase()));
+                        return expectedPartNames.filter(name => wantedLower.has(name.toLowerCase()));
+                    })();
+
+                    const runAttempt = async (attemptIdx, { xmlFile = `${part}.xml`, isSubset = false, replaceOnSuccess = false } = {}) => {
+                        const suffix = isSubset ? `-subset${attemptIdx}` : (attemptIdx > 0 ? `-retry${attemptIdx}` : '');
                         const stepLog = path.join(work, `${key}-${part}${suffix}.log`);
                         const stepSession = path.join(work, `${key}-${part}${suffix}.xml`);
                         const stepConsole = path.join(work, `${key}-${part}${suffix}.console`);
@@ -367,9 +462,9 @@ function createWindowsSync({ directory, jobsDir, misDir, runStep = execute, onCo
                         let tableCount = 0;
                         const progress = {};
                         const attemptErrors = [];
-                        const code = await observe(
+                        const { code, stalled: wasStalled } = await observe(
                             path.join(cwd, 'SJA.exe'),
-                            [`${part}.xml`, `-l${stepLog}`, `-s${stepSession}`],
+                            [xmlFile, `-l${stepLog}`, `-s${stepSession}`],
                             cwd,
                             env,
                             stepConsole,
@@ -381,7 +476,7 @@ function createWindowsSync({ directory, jobsDir, misDir, runStep = execute, onCo
                                 const result = sjaReport(text, part, progress);
                                 tableCount += result.tables.length;
                                 for (const err of result.errors) attemptErrors.push(err);
-                                mergeReport(row, result, part);
+                                mergeReport(row, result, part, { replaceOnSuccess });
                                 hadError ||= result.hadError;
                                 publish();
                             }
@@ -403,13 +498,16 @@ function createWindowsSync({ directory, jobsDir, misDir, runStep = execute, onCo
                             if (!message) continue;
                             const errObj = { table, part, message };
                             attemptErrors.push(errObj);
-                            if (row.errors.length < 50 && !row.errors.some(item => item.message === message && item.table === table)) {
+                            if (row.errors.length < 50 && !row.errors.some(item => item.message === message && item.table === table && item.part === part)) {
                                 row.errors.push(errObj);
                             }
                             if (table) {
                                 const existing = row.tables.find(item => item.table === table && item.part === part);
-                                if (existing) existing.error ||= message;
-                                else row.tables.push({ table, part, source: null, target: null, inserted: null, updated: null, deleted: null, error: message });
+                                if (existing) {
+                                    if (replaceOnSuccess || !existing.error) existing.error = message;
+                                } else {
+                                    row.tables.push({ table, part, source: null, target: null, inserted: null, updated: null, deleted: null, error: message });
+                                }
                             }
                         }
                         if ((code !== 0 || !row.errors.length) && fs.existsSync(stepConsole)) {
@@ -417,19 +515,21 @@ function createWindowsSync({ directory, jobsDir, misDir, runStep = execute, onCo
                             if (conReport.errors.length) {
                                 for (const err of conReport.errors) {
                                     attemptErrors.push(err);
-                                    if (row.errors.length < 50 && !row.errors.some(item => item.message === err.message && item.table === err.table)) {
+                                    if (row.errors.length < 50 && !row.errors.some(item => item.message === err.message && item.table === err.table && item.part === part)) {
                                         row.errors.push(err);
                                     }
                                     if (err.table) {
                                         const existing = row.tables.find(item => item.table === err.table && item.part === part);
-                                        if (existing) existing.error ||= err.message;
-                                        else row.tables.push({ table: err.table, part, source: null, target: null, inserted: null, updated: null, deleted: null, error: err.message });
+                                        if (existing) {
+                                            if (replaceOnSuccess || !existing.error) existing.error = err.message;
+                                        } else {
+                                            row.tables.push({ table: err.table, part, source: null, target: null, inserted: null, updated: null, deleted: null, error: err.message });
+                                        }
                                     }
                                 }
                                 hadError ||= conReport.hadError;
                             }
                         }
-                        const wasStalled = lastObserveStalled;
                         const needsTables = part === 'job' || part === 'delegasi';
                         const failed = wasStalled || code !== 0 || !fs.existsSync(stepLog) || hadError || /<error(?:\s|>)/i.test(sessionText) || (needsTables && !tableCount);
                         if (wasStalled && attemptIdx > 0) {
@@ -441,13 +541,93 @@ function createWindowsSync({ directory, jobsDir, misDir, runStep = execute, onCo
                         return { failed, stalled: wasStalled, tableCount, attemptErrors };
                     };
 
-                    let res = await runAttempt(0);
-                    const shouldRetry = !cancelRequested && (res.stalled || (res.failed && res.tableCount === 0 && isTransientSjaNetworkError(res.attemptErrors)));
-                    if (shouldRetry) {
+                    const useSubsetMode = Boolean(effectiveStageTables && (part === 'delegasi' || part === 'job'));
+                    let res;
+                    if (useSubsetMode) {
+                        if (!scopedPartNames.length) return 'skipped';
+                        const initialTempXml = path.join(work, `${key}-${part}-subset0.xml`);
+                        const builtInitial = buildTempSubsetXml(sourceXml, scopedPartNames, initialTempXml);
+                        if (!builtInitial.ok) return 'skipped';
+                        try {
+                            res = await runAttempt(0, { xmlFile: initialTempXml, isSubset: true, replaceOnSuccess: true });
+                        } finally {
+                            try { fs.unlinkSync(initialTempXml); } catch {}
+                        }
+                    } else {
+                        res = await runAttempt(0);
+                    }
+                    const shouldFullRetry = !useSubsetMode && !cancelRequested && (res.stalled || (res.failed && res.tableCount === 0 && isTransientSjaNetworkError(res.attemptErrors)));
+                    if (shouldFullRetry) {
                         const waitMs = effectiveRetryDelayMs != null ? effectiveRetryDelayMs : (res.stalled ? 1000 : 5000);
                         await new Promise(resolve => setTimeout(resolve, waitMs));
-                        if (!cancelRequested) res = await runAttempt(1);
+                        if (!cancelRequested) {
+                            row.errors = row.errors.filter(item => item.part !== part || !isTransientSjaMessage(item.message));
+                            res = await runAttempt(1);
+                        }
                     }
+
+                    // Progress-aware selective auto-retry until remaining transient/missing tables clear
+                    if (!cancelRequested && (part === 'delegasi' || part === 'job') && res.failed) {
+                        const BACKOFF_MS = [8000, 12000, 18000, 25000, 35000, 45000, 60000, 60000];
+                        const MAX_STAGNANT_PASSES = 3;
+                        const MAX_RETRY_WINDOW_MS = 12 * 60 * 1000;
+                        const retryStartedAt = Date.now();
+                        let stagnantPasses = 0;
+
+                        const getPendingRetryTables = () => {
+                            const partTables = row.tables.filter(t => t.part === part);
+                            const recordedSet = new Set(partTables.map(t => String(t.table || '').toLowerCase()));
+                            const transientErrTables = partTables
+                                .filter(t => t.error && isTransientSjaMessage(t.error))
+                                .map(t => t.table);
+                            const missingTables = scopedPartNames.filter(name => !recordedSet.has(name.toLowerCase()));
+                            return prioritizeRetryTables([...transientErrTables, ...missingTables]);
+                        };
+
+                        for (let retryPass = 1; retryPass <= effectiveMaxSelectiveRetries && !cancelRequested; retryPass++) {
+                            const retryList = getPendingRetryTables();
+                            if (!retryList.length) break;
+                            if (effectiveRetryDelayMs == null && (Date.now() - retryStartedAt) >= MAX_RETRY_WINDOW_MS) break;
+
+                            const tempXml = path.join(work, `${key}-${part}-subset${retryPass}.xml`);
+                            const built = buildTempSubsetXml(sourceXml, retryList, tempXml);
+                            if (!built.ok) break;
+
+                            const waitMs = effectiveRetryDelayMs != null
+                                ? effectiveRetryDelayMs
+                                : (BACKOFF_MS[retryPass - 1] ?? BACKOFF_MS[BACKOFF_MS.length - 1]);
+                            if (waitMs > 0) await new Promise(resolve => setTimeout(resolve, waitMs));
+                            if (cancelRequested) {
+                                try { fs.unlinkSync(tempXml); } catch {}
+                                break;
+                            }
+                            try {
+                                await runAttempt(retryPass, { xmlFile: tempXml, isSubset: true, replaceOnSuccess: true });
+                            } finally {
+                                try { fs.unlinkSync(tempXml); } catch {}
+                            }
+
+                            const remainingAfter = getPendingRetryTables();
+                            if (remainingAfter.length === 0) break;
+                            if (remainingAfter.length < retryList.length) {
+                                stagnantPasses = 0;
+                            } else {
+                                stagnantPasses++;
+                                if (stagnantPasses >= MAX_STAGNANT_PASSES) break;
+                            }
+                        }
+
+                        const finalPartTables = row.tables.filter(t => t.part === part);
+                        const finalRecordedSet = new Set(finalPartTables.map(t => String(t.table || '').toLowerCase()));
+                        const remainingErrs = finalPartTables.some(t => Boolean(t.error));
+                        const remainingMissing = scopedPartNames.some(name => !finalRecordedSet.has(name.toLowerCase()));
+                        if (!remainingErrs && !remainingMissing && finalPartTables.length > 0) {
+                            row.errors = row.errors.filter(item => item.part !== part || !isTransientSjaMessage(item.message));
+                            return 'ok';
+                        }
+                        return 'failed';
+                    }
+
                     return res.failed ? 'failed' : 'ok';
                 }
             });
@@ -472,7 +652,7 @@ function createWindowsSync({ directory, jobsDir, misDir, runStep = execute, onCo
                 const misChildEnv = allowReset && options.sippUser && options.sippPass
                     ? { ...env, SIPP_USER: String(options.sippUser), SIPP_PASS: String(options.sippPass) }
                     : env;
-                const code = await observe(process.env.NODE_BINARY || process.execPath, misArgs, misDir, misChildEnv, log, log, logTail(log), chunk => {
+                const { code } = await observe(process.env.NODE_BINARY || process.execPath, misArgs, misDir, misChildEnv, log, log, logTail(log), chunk => {
                     if (!chunk) return;
                     row.lastOutputAt = new Date().toISOString();
                     const totalMatch = chunk.match(/\[(\d+)\/(\d+)\]/);
@@ -486,7 +666,10 @@ function createWindowsSync({ directory, jobsDir, misDir, runStep = execute, onCo
                 if (cancelRequested) return 'cancelled';
                 const text = fs.readFileSync(log, 'utf8');
                 row.tables = misReport(text);
-                const extracted = extractMisErrors(text, { includeSkipped: code !== 0 || row.tables.some(t => t.outcome === 'skipped') });
+                const extracted = extractMisErrors(text, {
+                    includeSkipped: code !== 0 || row.tables.some(t => t.outcome === 'skipped'),
+                    ignoreNoResetSkip: !allowReset
+                });
                 for (const err of extracted) {
                     if (row.errors.length < 50 && !row.errors.some(item => item.message === err.message && item.table === err.table)) {
                         row.errors.push(err);
@@ -507,7 +690,8 @@ function createWindowsSync({ directory, jobsDir, misDir, runStep = execute, onCo
             activePublish = publish;
             publish();
             activeId = id;
-            void sequence(run, planned, publish, (key, error) => console.error('[SINKRON MANUAL]', key, error.code ?? error.name))
+            const sequenceOptions = useParallelWaves ? { waves: [[0, 2], [1, 3]] } : {};
+            void sequence(run, planned, publish, (key, error) => console.error('[SINKRON MANUAL]', key, error.code ?? error.name), sequenceOptions)
                 .then(async () => {
                     await pendingWrite;
                     try { fs.unlinkSync(lock); } catch {}
@@ -519,7 +703,7 @@ function createWindowsSync({ directory, jobsDir, misDir, runStep = execute, onCo
                 .catch(error => console.error('[SINKRON MANUAL] Laporan atau kunci perlu diperiksa:', error.code ?? error.name))
                 .finally(() => {
                     activeId = null;
-                    activeChild = null;
+                    activeChildren.clear();
                     activeRun = null;
                     activePublish = null;
                     cancelRequested = false;

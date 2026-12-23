@@ -96,7 +96,7 @@ onMounted(() => {
     const updateWidth = () => {
         const wrapper = document.querySelector('.ns-trend-chart-wrap')
         if (wrapper) {
-            chartWidth.value = Math.max(wrapper.offsetWidth - 20, 350)
+            chartWidth.value = Math.max(wrapper.offsetWidth - 16, 260)
         }
     }
     updateWidth()
@@ -357,5 +357,10 @@ onMounted(() => {
 .ns-trend-trend.is-down {
     background: var(--danger-soft);
     color: var(--danger);
+}
+@media (max-width: 640px) {
+    .ns-trend-card {
+        padding: 12px;
+    }
 }
 </style>

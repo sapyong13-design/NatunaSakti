@@ -57,6 +57,7 @@ const sortDir = ref('desc')
 const selectedRow = ref(null)
 const scrollPosition = ref(0)
 const syncClusterRef = ref(null)
+const quickActionsRef = ref(null)
 
 // Pagination state
 const currentPage = ref(1)
@@ -64,8 +65,7 @@ const itemsPerPage = 100
 let syncingRouteState = false
 
 const savedAnalytics = typeof localStorage !== 'undefined' ? localStorage.getItem('ns-dashboard-analytics') : null
-const isInitialMobile = typeof window !== 'undefined' && window.matchMedia?.('(max-width: 768px)').matches
-const showAnalytics = ref(savedAnalytics === null ? !isInitialMobile : savedAnalytics !== '0')
+const showAnalytics = ref(savedAnalytics === '1')
 const mobileFiltersOpen = ref(false)
 const secondaryFilterCount = computed(() => {
     let count = 0
@@ -526,7 +526,7 @@ onUnmounted(() => {
     <div class="ns-dashboard-view">
         <PageHeader
             title="Dashboard Perkara"
-            sub="Register Perkara Pengadilan Negeri Natuna"
+            sub="Register Perkara SIPP"
         >
             <StatsStrip :stats="stats" />
         </PageHeader>
@@ -639,7 +639,7 @@ onUnmounted(() => {
                     </button>
                     <Transition name="ns-pop">
                         <div v-if="viewMenuOpen" class="ns-view-popover" role="dialog" aria-label="Pengaturan tampilan tabel">
-                            <div class="ns-view-pop-section">
+                            <div class="ns-view-pop-section ns-desktop-only-pop">
                                 <span class="ns-view-pop-label">Mode</span>
                                 <div class="ns-view-pop-seg is-two">
                                     <span
@@ -701,18 +701,28 @@ onUnmounted(() => {
                                     </button>
                                 </div>
                             </div>
+                            <div class="ns-view-pop-section ns-mobile-only-pop">
+                                <button
+                                    type="button"
+                                    class="ns-view-pop-btn ns-view-pop-export"
+                                    @click="quickActionsRef?.exportToCSV(); viewMenuOpen = false"
+                                >
+                                    <Icon name="download" :size="13" />
+                                    <span>Ekspor CSV</span>
+                                </button>
+                            </div>
                         </div>
                     </Transition>
                 </div>
                 <SyncCluster ref="syncClusterRef" :count="filtered.length" :total="rows.length" @synced="loadAll" />
-                <QuickActions :rows="filtered" @refresh="handleRefresh" />
+                <QuickActions ref="quickActionsRef" :rows="filtered" @refresh="handleRefresh" />
             </div>
         </div>
 
         <div v-if="hasActiveFilters" class="ns-filter-summary" aria-live="polite">
             <div class="ns-filter-summary-main">
                 <span class="ns-filter-summary-label">Filter</span>
-                <strong>{{ activeFilterSummary }}</strong>
+                <strong v-if="!activeFilterChips.length">{{ activeFilterSummary }}</strong>
                 <TransitionGroup v-if="activeFilterChips.length" name="ns-chip-anim" tag="div" class="ns-filter-chip-list">
                     <button
                         v-for="chip in activeFilterChips"
@@ -836,7 +846,7 @@ onUnmounted(() => {
 
                     <button
                         v-if="pageNumbers[0] > 1"
-                        class="ns-pagination-btn"
+                        class="ns-pagination-btn ns-page-num-btn"
                         aria-label="Halaman 1"
                         @click="goToPage(1)"
                     >
@@ -847,7 +857,7 @@ onUnmounted(() => {
                     <button
                         v-for="page in pageNumbers"
                         :key="page"
-                        class="ns-pagination-btn"
+                        class="ns-pagination-btn ns-page-num-btn"
                         :class="{ 'is-active': page === currentPage }"
                         :aria-label="`Halaman ${page}`"
                         :aria-current="page === currentPage ? 'page' : undefined"
@@ -859,12 +869,14 @@ onUnmounted(() => {
                     <span v-if="pageNumbers[pageNumbers.length - 1] < totalPages - 1" class="ns-pagination-ellipsis">…</span>
                     <button
                         v-if="pageNumbers[pageNumbers.length - 1] < totalPages"
-                        class="ns-pagination-btn"
+                        class="ns-pagination-btn ns-page-num-btn"
                         :aria-label="`Halaman ${totalPages}`"
                         @click="goToPage(totalPages)"
                     >
                         {{ totalPages }}
                     </button>
+
+                    <span class="ns-pagination-mobile-state">Hal {{ currentPage }} / {{ totalPages }}</span>
 
                     <button
                         class="ns-pagination-btn"
@@ -1053,7 +1065,7 @@ onUnmounted(() => {
 .ns-c-avg-tag {
     padding: 2px 7px;
     border-radius: var(--radius-sm, 6px);
-    font-size: 0.72rem;
+    font-size: 0.75rem;
     font-weight: 700;
     background: var(--surface-2);
     border: 1px solid var(--border);
@@ -1127,7 +1139,7 @@ onUnmounted(() => {
     }
 }
 
-:global(html.ns-reduced-motion) .ns-c-avg-fill {
+html.ns-reduced-motion .ns-c-avg-fill {
     animation: none;
 }
 
@@ -1201,7 +1213,7 @@ onUnmounted(() => {
 
 .ns-filter-summary-label {
     color: var(--text-3);
-    font-size: 0.6875rem;
+    font-size: 0.75rem;
     font-weight: 700;
     letter-spacing: 0.04em;
     text-transform: uppercase;
@@ -1235,7 +1247,7 @@ onUnmounted(() => {
     background: var(--surface-2);
     color: var(--text-2);
     cursor: pointer;
-    font-size: 0.6875rem;
+    font-size: 0.75rem;
     font-weight: 600;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1849,6 +1861,10 @@ onUnmounted(() => {
     font-size: 0.8125rem;
 }
 
+.ns-pagination-mobile-state {
+    display: none;
+}
+
 /* Responsive */
 .ns-toolbar-top-mobile {
     display: contents;
@@ -1964,6 +1980,16 @@ onUnmounted(() => {
     }
 }
 
+.ns-mobile-only-pop {
+    display: none;
+}
+
+.ns-view-pop-export {
+    width: 100%;
+    justify-content: flex-start;
+    padding-inline: 10px;
+}
+
 @media (max-width: 768px) {
     .ns-analytics-label-full {
         display: none;
@@ -2063,28 +2089,54 @@ onUnmounted(() => {
 
     .ns-toolbar-action-row {
         display: grid;
-        grid-template-columns: repeat(3, minmax(0, 1fr));
+        grid-template-columns: minmax(0, 1fr) auto;
         gap: 6px;
+        align-items: center;
     }
 
     .ns-toolbar-action-row > * {
         min-width: 0;
     }
 
-    .ns-toolbar-action-row :deep(.ns-sync-wrapper),
-    .ns-toolbar-action-row :deep(.ns-quick-actions) {
+    .ns-toolbar-action-row :deep(.ns-sync-wrapper) {
         width: 100%;
+        order: 1;
     }
 
-    .ns-view-trigger,
-    .ns-toolbar-action-row :deep(.ns-sync-idle-btn),
-    .ns-toolbar-action-row :deep(.ns-action-btn) {
+    .ns-toolbar-action-row .ns-view-popover-wrap {
+        order: 2;
+    }
+
+    .ns-toolbar-action-row :deep(.ns-quick-actions) {
+        display: none;
+    }
+
+    .ns-desktop-only-pop {
+        display: none !important;
+    }
+
+    .ns-mobile-only-pop {
+        display: block;
+    }
+
+    .ns-view-trigger {
+        width: auto;
+        min-width: 44px;
+        justify-content: center;
+        min-height: 0;
+        height: 36px;
+        padding: 0 10px;
+        font-size: 0.78rem;
+        white-space: nowrap;
+    }
+
+    .ns-toolbar-action-row :deep(.ns-sync-idle-btn) {
         width: 100%;
         justify-content: center;
         min-height: 0;
-        height: 34px;
-        padding: 0 6px;
-        font-size: 0.75rem;
+        height: 36px;
+        padding: 0 10px;
+        font-size: 0.78rem;
         white-space: nowrap;
     }
 
@@ -2130,6 +2182,36 @@ onUnmounted(() => {
         height: 32px;
         padding: 0 9px;
         font-size: 0.78rem;
+    }
+}
+
+@media (max-width: 640px) {
+    .ns-page-num-btn,
+    .ns-pagination-ellipsis {
+        display: none;
+    }
+
+    .ns-pagination-mobile-state {
+        display: inline-flex;
+        align-items: center;
+        font-family: var(--font-mono);
+        font-size: 0.84rem;
+        font-weight: 700;
+        color: var(--text);
+        white-space: nowrap;
+    }
+
+    .ns-pagination-controls {
+        width: 100%;
+        justify-content: space-between;
+        flex-wrap: nowrap;
+    }
+
+    .ns-pagination-btn {
+        min-height: 40px;
+        height: 40px;
+        padding: 0 14px;
+        font-size: 0.84rem;
     }
 }
 

@@ -53,9 +53,19 @@ function basUploadedAt(docPath) {
     return Number.isFinite(seconds) && seconds >= 1_000_000_000 ? new Date(seconds * 1000).toISOString() : null;
 }
 
+function parseSippWibTimestampMs(value) {
+    if (typeof value !== 'string') return NaN;
+    const raw = value.trim();
+    if (!raw || raw.startsWith('0000')) return NaN;
+    if (/[zZ]|[+-]\d{2}:?\d{2}$/.test(raw)) return Date.parse(raw);
+    const normalized = raw.includes('T') ? raw : raw.replace(' ', 'T');
+    return Date.parse(`${normalized}+07:00`);
+}
+
 function evaluateMonthlySippAuditData(db, kind, source, { now = new Date(), snapshotAt = null, staffMap = null } = {}) {
     const today = currentEisDay(now);
     const snapshotDay = snapshotAt ? currentEisDay(new Date(snapshotAt)) : null;
+    const snapshotMs = snapshotAt ? Date.parse(snapshotAt) : NaN;
     const resolveCaseMeta = buildLocalCaseLookup(db);
     const sharedStaff = staffMap || source?.staff || {};
     const caseLink = row => {
@@ -159,23 +169,36 @@ function evaluateMonthlySippAuditData(db, kind, source, { now = new Date(), snap
         const recorded = Number(row.named_count) > 0;
         const tanggal = row.tanggal_sidang.slice(0, 10);
         const upcoming = tanggal > today;
+        const firstInputRaw = row.first_witness_input_at || null;
+        const firstInputMs = parseSippWibTimestampMs(firstInputRaw);
+        const recordedAfterSnapshot = Boolean(
+            recorded && Number.isFinite(snapshotMs) && Number.isFinite(firstInputMs) && firstInputMs > snapshotMs
+        );
         return {
             ...caseLink(row),
             tanggal,
             agenda: row.agenda,
             witnessCount: Number(row.witness_count),
             recorded,
+            firstWitnessInputAt: firstInputRaw,
+            recordedAfterSnapshot,
             missingFields,
             fixable: (!recorded && tanggal <= today) || missingFields.length > 0,
             upcoming
         };
     }) : null;
+    const recordedAfterSnapshotCount = hearings ? hearings.filter(row => row.recordedAfterSnapshot).length : 0;
     const cohort = hearings && {
-        rows: hearings.sort((a, b) => Number(a.recorded) - Number(b.recorded) || b.missingFields.length - a.missingFields.length),
+        rows: hearings.sort((a, b) =>
+            Number(a.recorded) - Number(b.recorded) ||
+            Number(b.recordedAfterSnapshot) - Number(a.recordedAfterSnapshot) ||
+            b.missingFields.length - a.missingFields.length
+        ),
         total: hearings.length,
         recorded: hearings.filter(row => row.recorded).length,
         sesuai: hearings.filter(row => row.recorded && row.missingFields.length === 0).length,
-        tidak: hearings.filter(row => (!row.recorded && !row.upcoming) || row.missingFields.length > 0).length
+        tidak: hearings.filter(row => (!row.recorded && !row.upcoming) || row.missingFields.length > 0).length,
+        recordedAfterSnapshotCount
     };
     return {
         status: 'partial',

@@ -99,7 +99,17 @@ RULES = {
         ORDER BY h.pemberitahuan_kasasi,p.perkara_id""",
         f'Pemberitahuan dalam bulan terpilih diukur sejak permohonan kasasi: 2 hari kerja pidana '
         f'dan 7 hari kerja perdata ({_BASIS}). Golongan ditentukan dari kode alur SIPP.', 'businessdays'),
-    'kasasi-memory': _receipt('kasasi', 'kasasi', 'penerimaan_memori_kasasi', 'memori kasasi'),
+    'kasasi-memory': _rule("""SELECT p.nomor_perkara,h.permohonan_kasasi AS event_at,
+        CASE WHEN h.penerimaan_memori_kasasi >= '1000-01-01' THEN h.penerimaan_memori_kasasi END AS comparison_at,
+        CASE WHEN h.penyerahan_memori_kasasi >= '1000-01-01' THEN h.penyerahan_memori_kasasi END AS delivered_at,
+        IF(h.penerimaan_memori_kasasi >= '1000-01-01',1,0) AS present,
+        'Tanggal permohonan kasasi' AS event_label,'Tanggal penerimaan memori kasasi' AS comparison_label
+        FROM perkara_kasasi h JOIN perkara p ON p.perkara_id=h.perkara_id
+        WHERE h.permohonan_kasasi >= %s AND h.permohonan_kasasi < %s
+        ORDER BY h.permohonan_kasasi,p.perkara_id""",
+        f'Permohonan kasasi pada bulan terpilih tetap ditampilkan jika tanggal penerimaan '
+        f'memori kasasi belum tercatat. Indikator ini memeriksa ketersediaan '
+        f'pencatatan, bukan tenggat atau kewajiban pihak untuk menyerahkan dokumen ({_BASIS}).', 'presence'),
     'kasasi-deliver': _rule("""SELECT p.nomor_perkara,
         CASE WHEN h.penerimaan_memori_kasasi >= '1000-01-01' THEN h.penerimaan_memori_kasasi END AS event_at,
         h.penyerahan_memori_kasasi AS comparison_at,

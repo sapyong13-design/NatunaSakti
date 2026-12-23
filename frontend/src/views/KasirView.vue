@@ -31,6 +31,40 @@ const bukuOptions = [
     'Buku Keuangan Lain-Lain'
 ]
 
+const bukuGroups = [
+    {
+        label: 'Perdata & Induk',
+        items: [
+            { value: 'Buku Induk Keuangan Perkara', label: 'Induk Keuangan Perkara' },
+            { value: 'Buku Keuangan Konsinyasi', label: 'Konsinyasi' },
+            { value: 'Buku Keuangan Biaya/Penawaran Konsinyasi', label: 'Biaya/Penawaran Konsinyasi' },
+            { value: 'Buku Keuangan Delegasi', label: 'Delegasi' },
+            { value: 'Buku Keuangan Hasil Lelang', label: 'Hasil Lelang' }
+        ]
+    },
+    {
+        label: 'Pidana & Khusus',
+        items: [
+            { value: 'Buku Uang Titipan Perkara Pidana', label: 'Uang Titipan Pidana' },
+            { value: 'Buku Keuangan PHI', label: 'Keuangan PHI' },
+            { value: 'Buku Keuangan Niaga', label: 'Keuangan Niaga' },
+            { value: 'Buku Keuangan Lain-Lain', label: 'Lain-Lain' }
+        ]
+    },
+    {
+        label: 'Eksekusi & Biaya Proses',
+        items: [
+            { value: 'Buku Keuangan Eksekusi', label: 'Eksekusi' },
+            { value: 'Buku Keuangan Eksekusi Biaya', label: 'Eksekusi Biaya' },
+            { value: 'Buku Keuangan Eksekusi PHI', label: 'Eksekusi PHI' },
+            { value: 'Buku Keuangan Eksekusi Niaga', label: 'Eksekusi Niaga' },
+            { value: 'Buku Keuangan Biaya Proses (ATK Perdata)', label: 'Biaya Proses (ATK Perdata)' },
+            { value: 'Buku Keuangan Biaya Proses (ATK PHI)', label: 'Biaya Proses (ATK PHI)' },
+            { value: 'Buku Keuangan Biaya Proses (ATK Niaga)', label: 'Biaya Proses (ATK Niaga)' }
+        ]
+    }
+]
+
 const kategoriOptions = [
     'PNBP',
     'Biaya Pendaftaran',
@@ -44,6 +78,7 @@ const sheetTabs = [
     { id: 'laporan', label: 'Sheet 2 Laporan' },
     { id: 'rekap', label: 'Sheet 3 Rekap' }
 ]
+const mobileSetupOpen = ref(false)
 
 const form = reactive({
     bulan: new Date().getMonth() + 1,
@@ -328,20 +363,55 @@ onBeforeUnmount(() => {
             eyebrow="Kasir"
             title="Rekap Excel Kasir"
             sub="Pendataan uang kasir, rekap saldo, dan export Excel penutupan."
-        >
-            <div class="ns-c-page-stats-strip">
-                <div class="ns-c-strip-item">
-                    <span class="ns-c-strip-label">Penerimaan</span>
-                    <span class="ns-c-strip-value">{{ formatCurrency(totalPenerimaan) }}</span>
-                </div>
-                <div class="ns-c-strip-item">
-                    <span class="ns-c-strip-label">Pengeluaran</span>
-                    <span class="ns-c-strip-value">{{ formatCurrency(totalPengeluaran) }}</span>
+        />
+
+        <div class="ns-kasir-balance-bar" :class="selisih === 0 ? 'is-ok' : 'is-diff'" aria-label="Ringkasan saldo kasir">
+            <div class="ns-kb-item">
+                <span class="ns-kb-label">Penerimaan</span>
+                <strong class="ns-kb-val">{{ formatCurrency(totalPenerimaan) }}</strong>
+            </div>
+            <div class="ns-kb-divider" aria-hidden="true" />
+            <div class="ns-kb-item">
+                <span class="ns-kb-label">Pengeluaran</span>
+                <strong class="ns-kb-val">{{ formatCurrency(totalPengeluaran) }}</strong>
+            </div>
+            <div class="ns-kb-divider" aria-hidden="true" />
+            <div class="ns-kb-item">
+                <span class="ns-kb-label">Saldo Pembukuan</span>
+                <strong class="ns-kb-val">{{ formatCurrency(saldoPembukuan) }}</strong>
+            </div>
+            <div class="ns-kb-divider" aria-hidden="true" />
+            <div class="ns-kb-item">
+                <span class="ns-kb-label">Saldo Kas</span>
+                <strong class="ns-kb-val">{{ formatCurrency(saldoKas) }}</strong>
+            </div>
+            <div class="ns-kb-divider" aria-hidden="true" />
+            <div class="ns-kb-item is-selisih">
+                <span class="ns-kb-label">Selisih</span>
+                <div class="ns-kb-selisih-row">
+                    <strong class="ns-kb-val" :class="{ danger: selisih !== 0 }">{{ formatCurrency(selisih) }}</strong>
+                    <span class="ns-kasir-balance-badge" :class="selisih === 0 ? 'is-ok' : 'is-diff'">
+                        {{ selisih === 0 ? 'Cocok' : 'Selisih' }}
+                    </span>
                 </div>
             </div>
-        </PageHeader>
+        </div>
 
-        <section class="ns-kasir-grid">
+        <button
+            type="button"
+            class="ns-kasir-mobile-setup-toggle"
+            :aria-expanded="mobileSetupOpen"
+            @click="mobileSetupOpen = !mobileSetupOpen"
+        >
+            <span>
+                <strong>{{ namaBulan }} {{ form.tahun }}</strong>
+                <span aria-hidden="true"> · </span>
+                <span :class="{ danger: selisih !== 0 }">Selisih {{ formatCurrency(selisih) }}</span>
+            </span>
+            <span class="ns-kasir-mobile-setup-cta">{{ mobileSetupOpen ? 'Tutup ▴' : 'Atur Saldo ▾' }}</span>
+        </button>
+
+        <section class="ns-kasir-grid" :class="{ 'is-mobile-open': mobileSetupOpen }">
             <div class="ns-panel">
                 <div class="ns-panel-title">Periode & Saldo Kas</div>
                 <div class="ns-form-grid">
@@ -377,24 +447,6 @@ onBeforeUnmount(() => {
                     </label>
                 </div>
             </div>
-
-            <div class="ns-panel ns-summary">
-                <div>
-                    <span>Saldo Pembukuan</span>
-                    <strong>{{ formatCurrency(saldoPembukuan) }}</strong>
-                </div>
-                <div>
-                    <span>Saldo Kas</span>
-                    <strong>{{ formatCurrency(saldoKas) }}</strong>
-                </div>
-                <div>
-                    <span>Selisih</span>
-                    <strong :class="{ danger: selisih !== 0 }">{{ formatCurrency(selisih) }}</strong>
-                    <span class="ns-kasir-balance-badge ns-angled-stamp" :class="selisih === 0 ? 'is-ok' : 'is-diff'">
-                        {{ selisih === 0 ? 'Seimbang' : 'Perlu cek selisih' }}
-                    </span>
-                </div>
-            </div>
         </section>
 
         <div v-if="notice.message" class="ns-kasir-notice" :class="`is-${notice.type}`" role="status" aria-live="polite">
@@ -421,15 +473,17 @@ onBeforeUnmount(() => {
             </nav>
 
             <div class="ns-actions">
-                <div v-if="confirmingReset" class="ns-inline-confirm" role="status">
-                    <span>Kosongkan semua transaksi?</span>
-                    <button type="button" class="ns-btn ns-btn-sm ns-btn-danger" @click="resetData">Ya, Kosongkan</button>
-                    <button type="button" class="ns-btn ns-btn-sm ns-btn-ghost" @click="confirmingReset = false">Batal</button>
-                </div>
-                <button v-else type="button" class="ns-btn ns-btn-sm ns-btn-ghost" :disabled="!rows.length" @click="confirmingReset = true">
-                    <Icon name="trash" :size="14" />
-                    Kosongkan
-                </button>
+                <Transition name="ns-inline-confirm-fade" mode="out-in">
+                    <div v-if="confirmingReset" key="confirm" class="ns-inline-confirm" role="status">
+                        <span>Kosongkan semua?</span>
+                        <button type="button" class="ns-btn ns-btn-sm ns-btn-danger" @click="resetData">Ya, Kosongkan</button>
+                        <button type="button" class="ns-btn ns-btn-sm ns-btn-ghost" @click="confirmingReset = false">Batal</button>
+                    </div>
+                    <button v-else key="reset" type="button" class="ns-btn ns-btn-sm ns-btn-ghost" :disabled="!rows.length" @click="confirmingReset = true">
+                        <Icon name="trash" :size="14" />
+                        Kosongkan
+                    </button>
+                </Transition>
                 <button type="button" class="ns-btn ns-btn-sm ns-btn-primary" :disabled="exporting || !rows.length" @click="exportExcel">
                     <Icon name="download" :size="14" />
                     {{ exporting ? 'Mengekspor…' : 'Export Excel' }}
@@ -457,8 +511,10 @@ onBeforeUnmount(() => {
             </div>
             <div class="ns-transaction-form">
                 <input v-model="newRow.tanggal" type="date">
-                <select v-model="newRow.buku">
-                    <option v-for="buku in bukuOptions" :key="buku" :value="buku">{{ buku }}</option>
+                <select v-model="newRow.buku" aria-label="Pilih buku kasir">
+                    <optgroup v-for="group in bukuGroups" :key="group.label" :label="group.label">
+                        <option v-for="item in group.items" :key="item.value" :value="item.value">{{ item.label }}</option>
+                    </optgroup>
                 </select>
                 <select v-model="newRow.kategori">
                     <option v-for="kategori in kategoriOptions" :key="kategori" :value="kategori">{{ kategori }}</option>
@@ -489,10 +545,10 @@ onBeforeUnmount(() => {
                     </thead>
                     <tbody>
                         <tr v-for="row in rekap" :key="row.buku">
-                            <td>{{ row.buku }}</td>
-                            <td class="is-num">{{ formatCurrency(row.penerimaan) }}</td>
-                            <td class="is-num">{{ formatCurrency(row.pengeluaran) }}</td>
-                            <td class="is-num">{{ formatCurrency(row.saldo) }}</td>
+                            <td data-label="Buku">{{ row.buku }}</td>
+                            <td data-label="Penerimaan" class="is-num">{{ formatCurrency(row.penerimaan) }}</td>
+                            <td data-label="Pengeluaran" class="is-num">{{ formatCurrency(row.pengeluaran) }}</td>
+                            <td data-label="Saldo" class="is-num">{{ formatCurrency(row.saldo) }}</td>
                         </tr>
                     </tbody>
                 </table>
@@ -512,11 +568,11 @@ onBeforeUnmount(() => {
                     </thead>
                     <tbody>
                         <tr v-for="item in kategoriSummary" :key="item.kategori">
-                            <td>{{ item.kategori }}</td>
-                            <td class="is-num">{{ item.count }}</td>
-                            <td class="is-num">{{ formatCurrency(item.penerimaan) }}</td>
-                            <td class="is-num">{{ formatCurrency(item.pengeluaran) }}</td>
-                            <td class="is-num">{{ formatCurrency(item.saldo) }}</td>
+                            <td data-label="Kategori">{{ item.kategori }}</td>
+                            <td data-label="Transaksi" class="is-num">{{ item.count }}</td>
+                            <td data-label="Penerimaan" class="is-num">{{ formatCurrency(item.penerimaan) }}</td>
+                            <td data-label="Pengeluaran" class="is-num">{{ formatCurrency(item.pengeluaran) }}</td>
+                            <td data-label="Saldo" class="is-num">{{ formatCurrency(item.saldo) }}</td>
                         </tr>
                     </tbody>
                 </table>
@@ -552,16 +608,16 @@ onBeforeUnmount(() => {
                             </td>
                         </tr>
                         <tr v-for="(row, idx) in rows" :key="row.id">
-                            <td>{{ idx + 1 }}</td>
-                            <td>{{ formatDate(row.tanggal) }}</td>
-                            <td>{{ row.buku }}</td>
-                            <td>{{ row.kategori || '-' }}</td>
-                            <td>{{ row.nomorPerkara || '-' }}</td>
-                            <td>{{ row.uraian }}</td>
-                            <td class="is-num">{{ formatCurrency(row.penerimaan) }}</td>
-                            <td class="is-num">{{ formatCurrency(row.pengeluaran) }}</td>
-                            <td>{{ row.ket || '-' }}</td>
-                            <td>
+                            <td data-label="No">{{ idx + 1 }}</td>
+                            <td data-label="Tanggal">{{ formatDate(row.tanggal) }}</td>
+                            <td data-label="Buku">{{ row.buku }}</td>
+                            <td data-label="Kategori">{{ row.kategori || '-' }}</td>
+                            <td data-label="No. Perkara">{{ row.nomorPerkara || '-' }}</td>
+                            <td data-label="Uraian">{{ row.uraian }}</td>
+                            <td data-label="Penerimaan" class="is-num">{{ formatCurrency(row.penerimaan) }}</td>
+                            <td data-label="Pengeluaran" class="is-num">{{ formatCurrency(row.pengeluaran) }}</td>
+                            <td data-label="Ket">{{ row.ket || '-' }}</td>
+                            <td data-label="Aksi">
                                 <button class="ns-icon-btn" @click="removeRow(row.id)" title="Hapus" aria-label="Hapus transaksi">
                                     <Icon name="trash" :size="14" />
                                 </button>
@@ -614,18 +670,133 @@ onBeforeUnmount(() => {
     margin-inline: auto;
 }
 
+.ns-kasir-mobile-setup-toggle {
+    display: none;
+}
+
 .ns-kasir-grid {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 280px;
+    grid-template-columns: minmax(0, 1fr);
     gap: 16px;
     align-items: stretch;
     min-width: 0;
 }
 
+.ns-kasir-balance-bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px 16px;
+    padding: 12px 16px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: var(--bg-2);
+    transition: background-color 200ms ease, border-color 200ms ease;
+}
+
+.ns-kasir-balance-bar.is-ok {
+    border-color: color-mix(in srgb, var(--success, #10b981) 34%, var(--border));
+    background: color-mix(in srgb, var(--success, #10b981) 5%, var(--bg-2));
+}
+
+.ns-kasir-balance-bar.is-diff {
+    border-color: color-mix(in srgb, var(--danger, #dc2626) 40%, var(--border));
+    background: color-mix(in srgb, var(--danger, #dc2626) 6%, var(--bg-2));
+}
+
+.ns-kb-item {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.ns-kb-item.is-selisih {
+    margin-left: auto;
+}
+
+.ns-kb-label {
+    font-size: 0.72rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--text-3);
+}
+
+.ns-kb-val {
+    font-family: var(--font-mono);
+    font-size: 1rem;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    color: var(--text);
+    white-space: nowrap;
+}
+
+.ns-kb-val.danger {
+    color: var(--danger, #dc2626);
+}
+
+.ns-kb-selisih-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.ns-kb-divider {
+    width: 1px;
+    height: 28px;
+    background: var(--border-soft, var(--border));
+    flex-shrink: 0;
+}
+
+@media (max-width: 900px) {
+    .ns-kb-divider {
+        display: none;
+    }
+    .ns-kb-item.is-selisih {
+        margin-left: 0;
+    }
+}
+
+@media (max-width: 768px) {
+    .ns-kasir-mobile-setup-toggle {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        width: 100%;
+        min-height: 44px;
+        padding: 10px 14px;
+        border-radius: 10px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        color: var(--text);
+        font: inherit;
+        font-size: 0.84rem;
+        cursor: pointer;
+    }
+
+    .ns-kasir-mobile-setup-toggle .danger {
+        color: var(--danger, #dc2626);
+        font-weight: 700;
+    }
+
+    .ns-kasir-mobile-setup-cta {
+        color: var(--p3-text-accent, var(--accent));
+        font-weight: 700;
+        white-space: nowrap;
+    }
+
+    .ns-kasir-grid:not(.is-mobile-open) {
+        display: none;
+    }
+}
+
 .ns-kasir-balance-badge {
     width: fit-content;
-    margin-top: 4px;
-    padding: 3px 12px;
+    margin-top: 0;
+    padding: 2px 8px;
+    border-radius: 999px;
     font-size: 11px;
     font-weight: 700;
 }
@@ -842,9 +1013,9 @@ select:focus-visible {
         animation: none !important;
     }
 }
-:global(html.ns-reduced-motion) .kasir-tabs button.active,
-:global(html.ns-reduced-motion) .kasir-tabs button.active::before,
-:global(html.ns-reduced-motion) .ns-kasir-balance-badge {
+html.ns-reduced-motion .kasir-tabs button.active,
+html.ns-reduced-motion .kasir-tabs button.active::before,
+html.ns-reduced-motion .ns-kasir-balance-badge {
     animation: none !important;
 }
 
@@ -860,9 +1031,30 @@ select:focus-visible {
     display: inline-flex;
     align-items: center;
     gap: 8px;
+    min-height: 30px;
     font-size: 0.82rem;
     font-weight: 600;
     color: var(--danger);
+}
+
+.ns-inline-confirm-fade-enter-active,
+.ns-inline-confirm-fade-leave-active {
+    transition: opacity 140ms cubic-bezier(0.16, 1, 0.3, 1), transform 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.ns-inline-confirm-fade-enter-from,
+.ns-inline-confirm-fade-leave-to {
+    opacity: 0;
+    transform: translateY(-3px) scale(0.97);
+}
+@media (prefers-reduced-motion: reduce) {
+    .ns-inline-confirm-fade-enter-active,
+    .ns-inline-confirm-fade-leave-active {
+        transition: none;
+    }
+}
+html.ns-reduced-motion .ns-inline-confirm-fade-enter-active,
+html.ns-reduced-motion .ns-inline-confirm-fade-leave-active {
+    transition: none;
 }
 
 .ns-kasir-notice {
@@ -895,6 +1087,7 @@ select:focus-visible {
     display: flex;
     justify-content: flex-end;
     align-items: center;
+    min-height: 36px;
     flex-wrap: wrap;
     gap: 8px;
 }
@@ -923,7 +1116,7 @@ td {
 th {
     color: var(--text-2);
     background: var(--surface-2);
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 700;
     text-transform: uppercase;
     white-space: nowrap;
@@ -1003,8 +1196,79 @@ td:nth-child(4) {
         padding: 12px;
     }
 
+    .ns-quick-actions {
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        scrollbar-width: none;
+        width: 100%;
+        padding-bottom: 2px;
+    }
+
+    .ns-quick-actions::-webkit-scrollbar {
+        display: none;
+    }
+
+    .ns-quick-actions .ns-btn {
+        flex: 0 0 auto;
+        white-space: nowrap;
+        min-height: 38px;
+    }
+
+    .ns-icon-btn {
+        width: 38px;
+        height: 38px;
+    }
+
+    .ns-table-wrap {
+        overflow-x: visible;
+    }
+
     table {
-        min-width: 760px;
+        min-width: 0;
+        display: block;
+    }
+
+    thead {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+    }
+
+    tbody {
+        display: grid;
+        gap: 10px;
+    }
+
+    tbody tr {
+        display: grid;
+        gap: 6px;
+        padding: 12px;
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        background: var(--surface);
+    }
+
+    tbody td {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 2px 0;
+        border-bottom: 0;
+        text-align: right;
+    }
+
+    tbody td[data-label]::before {
+        content: attr(data-label);
+        font-size: 12px;
+        font-weight: 700;
+        color: var(--text-3);
+        text-transform: uppercase;
+        letter-spacing: 0.02em;
+        text-align: left;
+        flex-shrink: 0;
     }
 }
 </style>

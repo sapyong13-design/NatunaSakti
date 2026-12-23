@@ -5,6 +5,8 @@ import TacticalEmptyArt from '../art/TacticalEmptyArt.vue'
 import VictoryClearBanner from '../art/VictoryClearBanner.vue'
 import AnimatedNumber from './AnimatedNumber.vue'
 import { useCopyText } from '../../composables/useCopyText'
+import { useToast } from '../../composables/useToast'
+import { previewSiCepuCaseImage } from '../../lib/sicepuApi'
 import {
     buildSingleCaseWaSummary,
     docTagClass,
@@ -30,6 +32,29 @@ const props = defineProps({
 })
 
 const emit = defineEmits(['switch-date', 'check-now', 'open-case', 'open-audit', 'edit-contact'])
+
+const toast = useToast()
+const pngBusyId = ref(null)
+
+async function downloadCasePng(row) {
+    if (!row?.nomor_perkara || pngBusyId.value) return
+    pngBusyId.value = row.sidang_id
+    try {
+        const res = await previewSiCepuCaseImage(row.nomor_perkara)
+        if (!res?.imageDataUrl) throw new Error('Gambar belum tersedia')
+        const a = document.createElement('a')
+        a.href = res.imageDataUrl
+        a.download = `sicepu-${String(row.nomor_perkara).replace(/[^\w.-]+/g, '_')}.png`
+        document.body.appendChild(a)
+        a.click()
+        a.remove()
+        toast.success(`Bukti PNG ${row.nomor_perkara} diunduh`)
+    } catch (err) {
+        toast.error(err.message || 'Gagal membuat gambar bukti')
+    } finally {
+        pngBusyId.value = null
+    }
+}
 
 const prevWorkdayFindings = computed(() => Number(props.overview?.datesSummary?.prevWorkday?.caseWithFindings ?? 0))
 const auditCasesCount = computed(() => Number(props.auditSummary?.totalCases ?? 0))
@@ -175,20 +200,22 @@ const tableAnimKey = computed(() => `${props.selectedDate}-${statusFilter.value}
                     type="button"
                     class="sc-pill"
                     :class="{ 'is-active': selectedDate === overview.today }"
+                    :title="`Hari Ini (H+0): ${overview.datesSummary?.today?.caseWithFindings ?? 0} perkara ada temuan`"
                     @click="emit('switch-date', overview.today)"
                 >
                     Hari Ini (H+0)
-                    <span class="sc-pill-count">{{ overview.datesSummary?.today?.caseWithFindings ?? 0 }}</span>
+                    <span v-if="selectedDate !== overview.today" class="sc-pill-count">{{ overview.datesSummary?.today?.caseWithFindings ?? 0 }}</span>
                 </button>
                 <button
                     v-if="overview?.prevWorkday"
                     type="button"
                     class="sc-pill"
                     :class="{ 'is-active': selectedDate === overview.prevWorkday }"
+                    :title="`H-1 Kerja: ${overview.datesSummary?.prevWorkday?.caseWithFindings ?? 0} perkara ada temuan`"
                     @click="emit('switch-date', overview.prevWorkday)"
                 >
                     H-1 Kerja
-                    <span class="sc-pill-count">{{ overview.datesSummary?.prevWorkday?.caseWithFindings ?? 0 }}</span>
+                    <span v-if="selectedDate !== overview.prevWorkday" class="sc-pill-count">{{ overview.datesSummary?.prevWorkday?.caseWithFindings ?? 0 }}</span>
                 </button>
                 <input
                     :value="selectedDate"
@@ -349,10 +376,13 @@ const tableAnimKey = computed(() => `${props.selectedDate}-${statusFilter.value}
 
         <div v-if="loading && !snapshot?.hasSnapshot" class="sc-skeleton-wrap" aria-label="Memuat data sidang">
             <div v-for="i in 4" :key="i" class="sc-skeleton-row">
-                <span class="ns-shimmer sc-skel-cell" style="width: 76%"></span>
-                <span class="ns-shimmer sc-skel-cell" style="width: 90%"></span>
-                <span class="ns-shimmer sc-skel-cell" style="width: 68%"></span>
-                <span class="ns-shimmer sc-skel-cell" style="width: 72%"></span>
+                <div class="sc-skel-stack">
+                    <span class="ns-shimmer sc-skel-cell" style="width: 68%; height: 14px"></span>
+                    <span class="ns-shimmer sc-skel-cell" style="width: 92%; height: 11px"></span>
+                </div>
+                <span class="ns-shimmer sc-skel-pill" style="width: 78%"></span>
+                <span class="ns-shimmer sc-skel-pill" style="width: 64%"></span>
+                <span class="ns-shimmer sc-skel-dot"></span>
             </div>
         </div>
 
@@ -481,11 +511,22 @@ const tableAnimKey = computed(() => `${props.selectedDate}-${statusFilter.value}
                                     type="button"
                                     class="sc-copy-btn is-wa-copy"
                                     :class="{ 'is-copied': copiedKey === `wa-daily-${row.sidang_id}` }"
-                                    title="Salin ringkasan pengingat WA untuk 1 perkara ini"
-                                    :aria-label="`Salin ringkasan WA ${row.nomor_perkara}`"
+                                    title="Salin teks pengingat WA perkara ini"
+                                    :aria-label="`Salin teks pengingat WA ${row.nomor_perkara}`"
                                     @click.stop="copyText(buildSingleCaseWaSummary(row, { dateLabel: formatIsoDay(selectedDate), ruleLabels }), `wa-daily-${row.sidang_id}`)"
                                 >
-                                    <Icon :name="copiedKey === `wa-daily-${row.sidang_id}` ? 'check' : 'bell'" :size="12" />
+                                    <Icon :name="copiedKey === `wa-daily-${row.sidang_id}` ? 'check' : 'message'" :size="12" />
+                                </button>
+                                <button
+                                    v-if="row.nomor_perkara"
+                                    type="button"
+                                    class="sc-copy-btn sc-png-btn"
+                                    :disabled="pngBusyId === row.sidang_id"
+                                    title="Unduh bukti gambar PNG perkara ini"
+                                    :aria-label="`Unduh PNG ${row.nomor_perkara}`"
+                                    @click.stop="downloadCasePng(row)"
+                                >
+                                    {{ pngBusyId === row.sidang_id ? '…' : 'PNG' }}
                                 </button>
                                 <span class="sc-case-head-meta">
                                     {{ row.jam_sidang_short ? `${row.jam_sidang_short} · ` : '' }}Ke-{{ row.urutan || '?' }}
@@ -499,7 +540,7 @@ const tableAnimKey = computed(() => `${props.selectedDate}-${statusFilter.value}
                                 {{ formatRoomName(row.ruangan) }}
                             </div>
                         </td>
-                        <td data-label="Agenda & Dokumen">
+                        <td data-label="Agenda & Dokumen" :class="{ 'is-mobile-expanded': isExpanded(row.sidang_id) }">
                             <div class="sc-agenda">{{ row.agenda || '—' }}</div>
                             <div
                                 v-if="extOf(row.edoc_bas) || !row.findings?.some(f => f.ruleId === 'bas_edoc_missing') || row.tuntutan_dok || row.putusan_amar_dok || row.putusan_anonim_dok"
@@ -548,11 +589,11 @@ const tableAnimKey = computed(() => `${props.selectedDate}-${statusFilter.value}
                                 </span>
                             </div>
                             <div
-                                v-if="row.visibilityInfo?.actual === 'open' || row.visibilityInfo?.actual === 'closed' || row.pihak_dipublikasikan === 'T' || row.has_active_mediation || row.ditunda === 'Y' || row.next_hearing_date"
+                                v-if="row.visibilityInfo?.actual === 'closed' || (row.visibilityInfo && !row.visibilityInfo.ok) || row.pihak_dipublikasikan === 'T' || row.has_active_mediation || row.ditunda === 'Y' || row.next_hearing_date"
                                 class="sc-doc-tags-row"
                             >
                                 <span
-                                    v-if="row.visibilityInfo?.actual === 'open' || row.visibilityInfo?.actual === 'closed'"
+                                    v-if="row.visibilityInfo?.actual === 'closed' || (row.visibilityInfo && !row.visibilityInfo.ok)"
                                     class="sc-info-pill"
                                     :class="{ 'is-warn-pill': row.visibilityInfo && !row.visibilityInfo.ok }"
                                 >
@@ -565,7 +606,7 @@ const tableAnimKey = computed(() => `${props.selectedDate}-${statusFilter.value}
                             </div>
 
                             <button
-                                v-if="row.completed?.length || row.agendaAnalysis?.expectedRequirements?.length"
+                                v-if="row.completed?.length || row.agendaAnalysis?.expectedRequirements?.length || extOf(row.edoc_bas) || row.tuntutan_dok || row.putusan_amar_dok || row.putusan_anonim_dok"
                                 type="button"
                                 class="sc-detail-toggle"
                                 @click="toggleDetails(row.sidang_id)"

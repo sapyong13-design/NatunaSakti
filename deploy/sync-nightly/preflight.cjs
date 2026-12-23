@@ -79,18 +79,141 @@ function isBeforeFailureFatal() {
     return false;
 }
 
-function determineSjaStageStatus(steps = []) {
+function determineSjaStageStatus(steps = [], tables = []) {
     if (!Array.isArray(steps) || steps.length === 0) return 'failed';
     const executed = steps.filter(s => s.status !== 'skipped');
     if (executed.length === 0) return 'skipped';
     const dataSteps = executed.filter(s => s.part === 'job' || s.part === 'delegasi');
     const bookkeepingSteps = executed.filter(s => s.part === 'before' || s.part === 'after');
     if (dataSteps.length > 0) {
-        if (dataSteps.some(s => s.status !== 'ok')) return 'failed';
+        if (dataSteps.some(s => s.status !== 'ok')) {
+            if (Array.isArray(tables) && tables.length > 0) {
+                const okTables = tables.filter(t => t && !t.error).length;
+                const errTables = tables.filter(t => t && t.error).length;
+                if (okTables > 0 && errTables > 0 && (errTables / (okTables + errTables)) < 0.25) {
+                    return 'partial';
+                }
+            }
+            return 'failed';
+        }
         if (bookkeepingSteps.some(s => s.status === 'failed')) return 'partial';
         return 'ok';
     }
     return executed.some(s => s.status === 'failed') ? 'failed' : 'ok';
+}
+
+const EIS_CORE_SYNC_TABLES = new Set([
+    'perkara',
+    'perkara_proses',
+    'perkara_jadwal_sidang',
+    'perkara_putusan',
+    'perkara_putusan_terdakwa',
+    'perkara_pihak1',
+    'perkara_pihak2',
+    'perkara_pihak3',
+    'perkara_pihak4',
+    'perkara_pihak5',
+    'perkara_barang_bukti',
+    'perkara_hakim_pn',
+    'perkara_panitera_pn',
+    'perkara_jurusita',
+    'perkara_penetapan_hari_sidang',
+    'perkara_penuntutan',
+    'perkara_biaya',
+    'perkara_mediasi',
+    'perkara_diversi',
+    'perkara_banding',
+    'perkara_banding_detil',
+    'perkara_kasasi',
+    'perkara_kasasi_detil',
+    'perkara_pk',
+    'perkara_pk_detil',
+    'perkara_penahanan',
+    'penahanan_terdakwa',
+    'perkara_pelaksanaan_relaas',
+    'perkara_minutasi',
+    'perkara_ikrar_talak',
+    'perkara_saksi',
+    'perkara_keterangan_saksi',
+    'perkara_court_calendar',
+    'perkara_edoc_calendar',
+    'perkara_efiling',
+    'perkara_putusan_pemberitahuan_putusan',
+    'delegasi_masuk',
+    'delegasi_proses_masuk',
+    'dirput_antrian',
+    'dirput_dokumen',
+    'arsip',
+    'pihak',
+    'sys_config'
+]);
+
+function prioritizeRetryTables(tables = []) {
+    const seen = new Set();
+    const core = [];
+    const rest = [];
+    for (const raw of tables || []) {
+        const name = String(raw || '').trim();
+        if (!name || !/^[\w]{1,128}$/.test(name)) continue;
+        const key = name.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        if (EIS_CORE_SYNC_TABLES.has(key)) core.push(name);
+        else rest.push(name);
+    }
+    return [...core, ...rest];
+}
+
+function extractXmlTableNamesReadOnly(xmlPath) {
+    if (!xmlPath || !fs.existsSync(xmlPath)) return [];
+    try {
+        const raw = fs.readFileSync(xmlPath, 'utf8');
+        const tablesMatch = raw.match(/<tables\b[^>]*>([\s\S]*?)<\/tables>/i);
+        if (!tablesMatch) return [];
+        const names = [];
+        for (const block of tablesMatch[1].matchAll(/<table\b[^>]*>([\s\S]*?)<\/table>/gi)) {
+            const nameMatch = block[1].match(/<name>([^<]+)<\/name>/i);
+            const clean = nameMatch?.[1]?.trim();
+            if (clean && /^[\w]{1,128}$/.test(clean)) names.push(clean);
+        }
+        return names;
+    } catch {
+        return [];
+    }
+}
+
+function buildTempSubsetXml(sourceXmlPath, targetTables, outputXmlPath) {
+    if (!sourceXmlPath || !outputXmlPath || !fs.existsSync(sourceXmlPath)) {
+        return { ok: false, count: 0, tables: [] };
+    }
+    const wanted = new Set(
+        Array.from(targetTables || [])
+            .map(name => String(name || '').trim().toLowerCase())
+            .filter(Boolean)
+    );
+    if (wanted.size === 0) return { ok: false, count: 0, tables: [] };
+    const raw = fs.readFileSync(sourceXmlPath, 'utf8');
+    const tablesSectionRe = /(<tables\b[^>]*>)([\s\S]*?)(<\/tables>)/i;
+    const section = raw.match(tablesSectionRe);
+    if (!section) return { ok: false, count: 0, tables: [] };
+    const blocksByName = new Map();
+    for (const m of section[2].matchAll(/<table\b[^>]*>[\s\S]*?<\/table>/gi)) {
+        const block = m[0];
+        const nameMatch = block.match(/<name>([^<]+)<\/name>/i);
+        const name = nameMatch?.[1]?.trim();
+        if (!name) continue;
+        const key = name.toLowerCase();
+        if (wanted.has(key) && !blocksByName.has(key)) {
+            blocksByName.set(key, { name, block });
+        }
+    }
+    const orderedNames = prioritizeRetryTables(Array.from(blocksByName.values()).map(v => v.name));
+    if (orderedNames.length === 0) return { ok: false, count: 0, tables: [] };
+    const joinedBlocks = orderedNames.map(name => `\t\t\t${blocksByName.get(name.toLowerCase()).block}`).join('\n');
+    const outXml = raw.replace(tablesSectionRe, `$1\n${joinedBlocks}\n\t\t$3`);
+    fs.mkdirSync(path.dirname(outputXmlPath), { recursive: true });
+    fs.writeFileSync(outputXmlPath, outXml, { mode: 0o600 });
+    return { ok: true, count: orderedNames.length, tables: orderedNames };
 }
 
 const SJA_PACKAGE_DEFS = [
@@ -306,35 +429,40 @@ function extractSjaTargetSpecReadOnly(jobXmlPath) {
     }
 }
 
-async function pingSyncTargetsReadOnly({ jobsDir, misDir, misUrl = null, timeoutMs = 3500, probeFn = null } = {}) {
+async function pingSyncTargetsReadOnly({ jobsDir, misDir, misUrl = null, timeoutMs = 3500, probeFn = null, keys = null } = {}) {
     const probe = typeof probeFn === 'function' ? probeFn : defaultProbeTarget;
+    const keyList = keys instanceof Set ? Array.from(keys) : Array.isArray(keys) ? keys : null;
+    const keyFilter = keyList && keyList.length > 0 ? new Set(keyList) : null;
     const specs = [];
     for (const [key, folder] of SJA_PACKAGE_DEFS) {
+        if (keyFilter && !keyFilter.has(key)) continue;
         if (!jobsDir) {
             specs.push({ key, spec: { mode: 'unconfigured', detail: 'Folder paket sinkron belum dikonfigurasi.' } });
         } else {
             specs.push({ key, spec: extractSjaTargetSpecReadOnly(path.join(jobsDir, folder, 'job.xml')) });
         }
     }
-    let resolvedMisUrl = misUrl || process.env.SIPP_MIS_URL || '';
-    if (!resolvedMisUrl && misDir) {
-        try {
-            const cfgPath = path.join(misDir, 'config.json');
-            if (fs.existsSync(cfgPath)) {
-                const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
-                if (typeof cfg?.baseUrl === 'string' && cfg.baseUrl.trim()) resolvedMisUrl = cfg.baseUrl.trim();
+    if (!keyFilter || keyFilter.has('mis')) {
+        let resolvedMisUrl = misUrl || process.env.SIPP_MIS_URL || '';
+        if (!resolvedMisUrl && misDir) {
+            try {
+                const cfgPath = path.join(misDir, 'config.json');
+                if (fs.existsSync(cfgPath)) {
+                    const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+                    if (typeof cfg?.baseUrl === 'string' && cfg.baseUrl.trim()) resolvedMisUrl = cfg.baseUrl.trim();
+                }
+            } catch {
+                // Fall back to default MIS URL.
             }
-        } catch {
-            // Fall back to default MIS URL.
         }
+        if (!resolvedMisUrl && misDir) resolvedMisUrl = 'http://192.168.1.2/mis';
+        specs.push({
+            key: 'mis',
+            spec: resolvedMisUrl
+                ? { mode: 'http', url: resolvedMisUrl }
+                : { mode: 'unconfigured', detail: 'Endpoint MIS belum dikonfigurasi.' }
+        });
     }
-    if (!resolvedMisUrl && misDir) resolvedMisUrl = 'http://192.168.1.2/mis';
-    specs.push({
-        key: 'mis',
-        spec: resolvedMisUrl
-            ? { mode: 'http', url: resolvedMisUrl }
-            : { mode: 'unconfigured', detail: 'Endpoint MIS belum dikonfigurasi.' }
-    });
 
     const targets = await Promise.all(specs.map(async ({ key, spec }) => {
         if (spec.mode === 'unconfigured') {
@@ -365,10 +493,14 @@ async function pingSyncTargetsReadOnly({ jobsDir, misDir, misUrl = null, timeout
 
 module.exports = {
     DEFAULT_MIN_FREE_BYTES,
+    EIS_CORE_SYNC_TABLES,
     checkFreeDisk,
     validateSjaPackage,
     isBeforeFailureFatal,
     determineSjaStageStatus,
+    prioritizeRetryTables,
+    extractXmlTableNamesReadOnly,
+    buildTempSubsetXml,
     countXmlTablesReadOnly,
     scanSjaPackagesReadOnly,
     pingSyncTargetsReadOnly

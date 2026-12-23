@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import Icon from '../Icon.vue'
 import { useCopyText } from '../../composables/useCopyText'
+import { useToast } from '../../composables/useToast'
 import { formatIsoDay } from '../../lib/sicepuFormat'
 
 const props = defineProps({
@@ -26,7 +27,27 @@ const pageSlideDir = ref('forward')
 const zoomOpen = ref(false)
 const modalPinInput = ref('')
 const { copiedKey, copyText } = useCopyText()
+const toast = useToast()
+const copyingImg = ref(false)
 let prevBodyOverflow = null
+
+async function copyCurrentImage() {
+    const imgUrl = currentImage.value?.dataUrl
+    if (!imgUrl) return
+    copyingImg.value = true
+    try {
+        if (!navigator?.clipboard?.write || typeof ClipboardItem === 'undefined') {
+            throw new Error('unsupported')
+        }
+        const blob = await (await fetch(imgUrl)).blob()
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
+        toast.success('Gambar bukti PNG disalin — siap paste ke WhatsApp!')
+    } catch {
+        toast.info('Salin gambar tidak didukung browser ini — gunakan Unduh PNG.')
+    } finally {
+        copyingImg.value = false
+    }
+}
 
 const previewImages = computed(() => {
     const list = props.previewData?.images
@@ -136,78 +157,64 @@ watch(
         <div v-if="open" class="sc-modal-backdrop" @click.self="emit('close')">
         <div class="sc-modal" role="dialog" aria-modal="true" aria-labelledby="preview-modal-title">
             <div class="sc-modal-head-pinned">
-                <div class="sc-modal-head">
+                <div class="sc-modal-head-compact">
                     <div class="sc-modal-title-group">
-                        <h2 id="preview-modal-title">Pratinjau Pesan WhatsApp Si Cepu</h2>
+                        <h2 id="preview-modal-title">Pratinjau WA</h2>
                         <span
-                            v-if="previewData?.rendererStatus || rendererStatus"
-                            class="sc-renderer-pill"
-                            :class="(previewData?.rendererStatus || rendererStatus).ready ? 'is-ready' : 'is-fallback'"
-                            :title="(previewData?.rendererStatus || rendererStatus).error || 'Engine SVG/WASM tanpa Chromium'"
+                            v-if="(previewData?.rendererStatus || rendererStatus) && !(previewData?.rendererStatus || rendererStatus).ready"
+                            class="sc-renderer-pill is-fallback"
+                            :title="(previewData?.rendererStatus || rendererStatus).error || 'Menggunakan cadangan teks'"
                         >
-                            {{
-                                (previewData?.rendererStatus || rendererStatus).ready
-                                    ? 'Renderer PNG: WASM Siap'
-                                    : 'Renderer: Fallback Teks'
-                            }}
+                            Fallback Teks
                         </span>
                     </div>
-                    <button type="button" class="sc-btn sc-btn-sm sc-btn-ghost" @click="emit('close')">Tutup</button>
-                </div>
 
-                <div class="sc-preview-controls">
-                <label class="sc-field">
-                    <span>Cakupan Pesan Pengingat</span>
                     <select
                         :value="previewScope"
-                        class="sc-input"
+                        aria-label="Cakupan pesan pengingat"
+                        class="sc-input sc-preview-scope-select"
                         @change="emit('change-scope', $event.target.value)"
                     >
-                        <option value="morning_schedule">Jadwal Sidang Pagi (07:45 WIB)</option>
-                        <option value="bht_morning">Pengingat Pagi BHT &amp; Inzage (08:00)</option>
-                        <option value="inzage">Inzage Upaya Hukum (Banding / Kasasi / PK)</option>
-                        <option value="sidang_and_bht">Cek Sore Sidang, BHT &amp; Inzage (15:00 &amp; 16:00)</option>
-                        <option value="weekly_recap">Rekap Kepatuhan Mingguan (Jumat 16:15)</option>
-                        <option value="today">Sidang Tanggal Dipilih / Hari Ini (H+0)</option>
-                        <option value="prev_workday">Sidang Hari Kerja Sebelumnya (H-1)</option>
-                        <option value="audit_all">Audit Keseluruhan EIS (A–F)</option>
-                        <option value="combined">Gabungan (Sidang H+0 + Audit Kritis)</option>
+                        <optgroup label="Utama">
+                            <option value="sidang_and_bht">Cek Sore Sidang, BHT &amp; Inzage (15:00)</option>
+                            <option value="morning_schedule">Jadwal Sidang Pagi (07:45)</option>
+                            <option value="bht_morning">Pengingat Pagi BHT &amp; Inzage (08:00)</option>
+                            <option value="today">Sidang Hari Ini (H+0)</option>
+                            <option value="prev_workday">Hari Kerja Sebelumnya (H-1)</option>
+                            <option value="tomorrow">Agenda &amp; Tenggat Besok</option>
+                            <option value="critical_only">Pantauan Kritis Pimpinan</option>
+                        </optgroup>
+                        <optgroup label="Filter Khusus">
+                            <option value="bas_only">Belum E-Doc BAS</option>
+                            <option value="putusan_only">Putusan &amp; Anonimisasi</option>
+                            <option value="inzage">Inzage Upaya Hukum</option>
+                            <option value="audit_all">Audit Keseluruhan EIS (A–F)</option>
+                            <option value="combined">Gabungan (Sidang + Audit)</option>
+                            <option value="weekly_recap">Rekap Mingguan (Jumat 16:15)</option>
+                        </optgroup>
                     </select>
-                </label>
 
-                <div class="sc-field">
-                    <span>Mode Tampilan WA</span>
-                    <div class="sc-seg-group" role="group" aria-label="Mode tampilan pesan WhatsApp">
+                    <div class="sc-modal-head-right">
                         <button
                             type="button"
-                            class="sc-seg-btn"
-                            :class="{ 'is-active': previewFormat === 'image' }"
+                            class="sc-format-link"
                             :disabled="previewBusy"
-                            @click="emit('change-format', 'image')"
+                            @click="emit('change-format', previewFormat === 'image' ? 'compact' : 'image')"
                         >
-                            Screenshot
+                            {{ previewFormat === 'image' ? 'Lihat versi teks' : 'Kembali ke PNG' }}
                         </button>
                         <button
+                            v-if="previewFormat !== 'image'"
                             type="button"
-                            class="sc-seg-btn"
-                            :class="{ 'is-active': previewFormat === 'compact' }"
+                            class="sc-format-link is-muted"
                             :disabled="previewBusy"
-                            @click="emit('change-format', 'compact')"
+                            @click="emit('change-format', previewFormat === 'compact' ? 'detailed' : 'compact')"
                         >
-                            Teks Ringkas
+                            {{ previewFormat === 'compact' ? 'Teks lengkap' : 'Teks ringkas' }}
                         </button>
-                        <button
-                            type="button"
-                            class="sc-seg-btn"
-                            :class="{ 'is-active': previewFormat === 'detailed' }"
-                            :disabled="previewBusy"
-                            @click="emit('change-format', 'detailed')"
-                        >
-                            Teks Lengkap
-                        </button>
+                        <button type="button" class="sc-btn sc-btn-sm sc-btn-ghost" @click="emit('close')">Tutup</button>
                     </div>
                 </div>
-            </div>
             </div>
 
             <div class="sc-modal-scroll-body">
@@ -280,6 +287,14 @@ watch(
                                 @click="zoomOpen = true"
                             >
                                 Perbesar 1:1
+                            </button>
+                            <button
+                                type="button"
+                                class="sc-btn sc-btn-sm sc-btn-ghost"
+                                :disabled="copyingImg"
+                                @click="copyCurrentImage"
+                            >
+                                {{ copyingImg ? 'Menyalin…' : 'Salin Gambar' }}
                             </button>
                             <a
                                 :href="currentImage.dataUrl"

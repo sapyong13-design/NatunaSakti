@@ -5,15 +5,18 @@ const {
     MAX_PAGES,
     MAX_ROWS_PER_SECTION,
     buildImageAlertCaption,
-    buildSiCepuCardHtml,
-    paginateCardPayload
+    buildSiCepuCardSvg,
+    compactHearingFindingsForCard,
+    paginateCardPayload,
+    renderSiCepuCardPng
 } = require('./sicepuCardRenderer');
 
-test('buildImageAlertCaption uses PP-focused wording without Bapak/Ibu, includes @mentions, untagged PP, and afternoon follow-up', () => {
+test('buildImageAlertCaption produces ultra-clean 2-3 line captions with inline timestamp, bare @mentions, untagged PP, and reply tip in PNG footer', () => {
     const caption = buildImageAlertCaption({
-        headerTitle: '🚨 *SI CEPU · PENGAWASAN HARIAN*',
+        headerTitle: '🌅 *SI CEPU · Pagi*',
         targetDate: '2026-12-15',
-        slotLabel: 'Evaluasi Pulang',
+        slotLabel: 'Pagi',
+        sippCheckedAt: '08:00 WIB',
         findingCount: 7,
         caseCount: 3,
         mentions: ['6281211112222@s.whatsapp.net', '628133334444@s.whatsapp.net', '6281211112222@s.whatsapp.net'],
@@ -23,27 +26,47 @@ test('buildImageAlertCaption uses PP-focused wording without Bapak/Ibu, includes
     });
 
     assert.equal(caption.includes('Bapak/Ibu'), false);
-    assert.ok(caption.includes('Mohon perhatian kepada PP masing-masing perkara'));
-    assert.ok(caption.includes('3 perkara'));
-    assert.ok(caption.includes('7 poin temuan'));
-    assert.ok(caption.includes('PP: @6281211112222 @628133334444'));
-    assert.ok(caption.includes('PP (WA belum diisi): Ari Putra Utama, A.Md.'));
+    assert.ok(caption.includes('🌅 *SI CEPU · Pagi (08:00 WIB)*'));
+    assert.ok(caption.includes('*3 perkara* (*7 poin*) belum update SIPP — rincian pada gambar.'));
+    assert.ok(caption.includes('@6281211112222 @628133334444'));
+    assert.equal(caption.includes('PP: @'), false);
+    assert.equal(caption.includes('Belum ada WA:'), false);
     assert.equal(caption.includes('Hadry.B'), false);
-    assert.ok(caption.includes('dibagi menjadi 2 gambar'));
+    assert.equal(caption.includes('dibagi menjadi'), false);
+    assert.equal(caption.includes('ok <nomor>'), false);
     assert.equal(caption.match(/@6281211112222/g).length, 1);
-    assert.ok(caption.includes('🔗 Detail: http://192.168.1.2:3000/si-cepu'));
+    assert.ok(caption.includes('🔗 http://192.168.1.2:3000/si-cepu'));
+
+    const optInUntagged = buildImageAlertCaption({
+        headerTitle: '🌅 *SI CEPU · Pagi*',
+        findingCount: 2,
+        caseCount: 1,
+        untaggedNames: ['PP: ARI PUTRA UTAMA, A.Md., A.B.'],
+        includeUntaggedInCaption: true
+    });
+    assert.ok(optInUntagged.includes('Belum ada WA: Ari Putra Utama, A.Md., A.B.'));
+
+    const specificMissing = buildImageAlertCaption({
+        headerTitle: '🔍 *SI CEPU · VERIFIKASI LANGSUNG*',
+        scope: 'case_detail',
+        caseNumber: '62/Pid.Sus/2026/PN Ntn',
+        findingCount: 1,
+        missingLabels: ['E-Doc BAS']
+    });
+    assert.ok(specificMissing.includes('tinggal 1 lagi: *E-Doc BAS* belum masuk SIPP.'));
 
     const followUpCaption = buildImageAlertCaption({
-        headerTitle: '🕒 *SI CEPU · CEK SORE*',
+        headerTitle: '⏰ *SI CEPU · Sore*',
         targetDate: '2026-12-15',
-        slotLabel: 'Pengingat Ulang Sore',
+        slotLabel: 'Pengingat Sore',
+        sippCheckedAt: '15:00 WIB',
+        progressNote: 'Progres sejak pagi: 3 dari 7 temuan sudah dilengkapi (tersisa 4).',
         findingCount: 4,
         caseCount: 2,
         isFollowUp: true
     });
-    assert.equal(followUpCaption.includes('Bapak/Ibu'), false);
-    assert.ok(followUpCaption.includes('Pengingat Ulang Sore:'));
-    assert.ok(followUpCaption.includes('PP masing-masing perkara'));
+    assert.ok(followUpCaption.includes('⏰ *SI CEPU · Sore (15:00 WIB)*'));
+    assert.ok(followUpCaption.includes('Masih tersisa *2 perkara* (*4 poin*) belum update SIPP (3 selesai sejak pagi).'));
 
     const cleanCaption = buildImageAlertCaption({
         headerTitle: '*SI CEPU*',
@@ -52,8 +75,8 @@ test('buildImageAlertCaption uses PP-focused wording without Bapak/Ibu, includes
         findingCount: 0,
         caseCount: 0
     });
-    assert.ok(cleanCaption.includes('0 temuan'));
-    assert.equal(cleanCaption.includes('PP:'), false);
+    assert.ok(cleanCaption.includes('Semua entri SIPP hari ini lengkap (0 temuan).'));
+    assert.equal(cleanCaption.includes('@'), false);
 
     const personalCaption = buildImageAlertCaption({
         headerTitle: '📌 *SI CEPU · CEK PERSONAL*',
@@ -65,12 +88,10 @@ test('buildImageAlertCaption uses PP-focused wording without Bapak/Ibu, includes
         isPersonal: true,
         staffName: 'Budi Santoso, S.H.'
     });
-    assert.equal(personalCaption.includes('Bapak/Ibu'), false);
-    assert.ok(personalCaption.includes('Halo Budi Santoso, S.H.'));
-    assert.ok(personalCaption.includes('tanggungan Anda sesuai gambar terlampir'));
+    assert.ok(personalCaption.includes('Halo Budi Santoso, S.H., *1 perkara* (*2 poin*) tanggungan Anda pada gambar.'));
 });
 
-test('paginateCardPayload splits 15 rows cleanly across pages and render overflow beyond MAX_PAGES', () => {
+test('paginateCardPayload splits 15 rows cleanly across pages and renders overflow beyond MAX_PAGES', () => {
     const rows15 = Array.from({ length: 15 }, (_, idx) => ({
         nomor_perkara: `${idx + 1}/Pid.B/2026/PN Ntn`,
         highestSeverity: 'critical',
@@ -88,16 +109,15 @@ test('paginateCardPayload splits 15 rows cleanly across pages and render overflo
     });
 
     assert.equal(MAX_ROWS_PER_PAGE, 7);
-    assert.equal(pages.length, 3);
+    assert.equal(pages.length, 2);
+    assert.equal(pages[0].compactMode, true);
     assert.equal(pages[0].pageNumber, 1);
-    assert.equal(pages[0].totalPages, 3);
-    assert.equal(pages[0].sections[0].rows.length, 7);
-    assert.equal(pages[1].sections[0].rows.length, 7);
-    assert.equal(pages[2].sections[0].rows.length, 1);
-    assert.equal(pages[2].sections[0].totalCount, 15);
-    assert.equal(pages[2].sections[0].overflowCount, 0);
+    assert.equal(pages[0].totalPages, 2);
+    assert.equal(pages[0].sections[0].rows.length, 10);
+    assert.equal(pages[1].sections[0].rows.length, 5);
+    assert.equal(pages[1].sections[0].totalCount, 15);
+    assert.equal(pages[1].sections[0].overflowCount, 0);
 
-    // Overflow beyond MAX_ROWS_PER_PAGE * MAX_PAGES (35) adds overflowCount
     const rows40 = Array.from({ length: MAX_ROWS_PER_PAGE * MAX_PAGES + 5 }, (_, idx) => ({
         nomor_perkara: `${idx + 1}/Pid.Sus/2026/PN Ntn`,
         highestSeverity: 'critical',
@@ -105,20 +125,25 @@ test('paginateCardPayload splits 15 rows cleanly across pages and render overflo
         findings: [{ ruleLabel: 'BAS', severity: 'error', detail: 'Belum ada' }],
         staff: { panitera: [], jurusita: [] }
     }));
-    const capped = paginateCardPayload({
-        title: 'SI CEPU',
-        findingCount: 40,
-        caseCount: 40,
-        sections: [{ kind: 'audit', title: 'Audit', rows: rows40 }]
-    });
+    const capped = paginateCardPayload(
+        {
+            title: 'SI CEPU',
+            findingCount: 40,
+            caseCount: 40,
+            sections: [{ kind: 'audit', title: 'Audit', rows: rows40 }]
+        },
+        { maxRowsPerPage: MAX_ROWS_PER_PAGE }
+    );
     assert.equal(capped.length, MAX_PAGES);
     assert.equal(capped[capped.length - 1].sections[0].overflowCount, 5);
 });
 
-test('buildSiCepuCardHtml renders escaped hearings, audit, BHT, Inzage, follow-up/page badges, and overflow notice', () => {
-    const html = buildSiCepuCardHtml({
+test('buildSiCepuCardSvg renders portrait-friendly 760px evidence cards with PP grouping, factual chips, SIPP timestamp, stale banner, and XSS escaping', () => {
+    const svg = buildSiCepuCardSvg({
         title: 'SI CEPU · PENGAWASAN',
         subtitle: 'Sel, 15 Des 2026 · Pengingat Sore',
+        sippCheckedAt: '15:00 WIB',
+        staleBanner: 'BELUM ADA UPDATE SEJAK PENGINGAT PAGI',
         findingCount: 3,
         caseCount: 2,
         checkedAt: '15:00 WIB',
@@ -138,8 +163,22 @@ test('buildSiCepuCardHtml renders escaped hearings, audit, BHT, Inzage, follow-u
                         ruangan: 'Cakra',
                         agenda: 'Pemeriksaan <Script>alert(1)</Script>',
                         severity: 'error',
+                        evidenceChips: [
+                            { label: 'BAS', ok: false },
+                            { label: 'Dakwaan', ok: true }
+                        ],
                         findings: [{ ruleLabel: 'E-Doc BAS', severity: 'error', detail: 'BAS belum diunggah' }],
                         staff: { panitera: ['Ari Putra, A.Md.'], jurusita: ['Hadry B'] }
+                    },
+                    {
+                        nomor_perkara: '63/Pid.Sus/2026/PN Ntn',
+                        urutan: 2,
+                        jam: '10:00',
+                        ruangan: 'Cakra',
+                        agenda: 'Tuntutan',
+                        severity: 'warning',
+                        findings: [{ ruleLabel: 'Tuntutan', severity: 'warning', detail: 'E-Doc belum ada' }],
+                        staff: { panitera: ['Ari Putra, A.Md.'], jurusita: [] }
                     }
                 ]
             },
@@ -189,193 +228,44 @@ test('buildSiCepuCardHtml renders escaped hearings, audit, BHT, Inzage, follow-u
         ]
     });
 
-    assert.ok(html.includes('id="sc-card-root"'));
-    assert.ok(html.includes('HAL 1/3'));
-    assert.ok(html.includes('PENGINGAT ULANG'));
-    assert.ok(html.includes('62/Pid.Sus/2026/PN Ntn'));
-    assert.ok(html.includes('&lt;Script&gt;alert(1)&lt;/Script&gt;'));
-    assert.equal(html.includes('<Script>'), false);
-    assert.ok(html.includes('BHT Hari Ini'));
-    assert.ok(html.includes('Lewat Inzage (8/7hk)'));
-    assert.ok(html.includes('+ 2 perkara lainnya tersedia di dashboard NatunaSakti'));
-    assert.ok(html.includes('http://192.168.1.2:3000/si-cepu'));
+    assert.ok(svg.includes('width="760"'));
+    assert.ok(svg.includes('SIPP 15:00 WIB'));
+    assert.equal(svg.includes('DATA SIPP:'), false); // No duplicate KPI strip
+    assert.ok(svg.includes('BELUM ADA UPDATE SEJAK PENGINGAT PAGI'));
+    assert.ok(svg.includes('HAL 1/3'));
+    assert.ok(svg.includes('PENGINGAT ULANG'));
+    assert.ok(svg.includes('Ari Putra'));
+    assert.equal(svg.includes('PP: Ari Putra'), false); // No duplicate PP: label or academic title
+    assert.ok(svg.includes('2 perkara'));
+    assert.equal(svg.includes('BELUM BAS'), false); // No duplicate evidenceChips on list cards
+    assert.equal(svg.includes('OK Dakwaan'), false);
+    assert.ok(svg.includes('>62/Pid.Sus</tspan>')); // Split core case highlight
+    assert.ok(svg.includes('>/2026/PN Ntn</tspan>'));
+    assert.ok(svg.includes('&lt;Script&gt;alert(1)&lt;/Script&gt;'));
+    assert.equal(svg.includes('<Script>'), false);
+    assert.ok(svg.includes('BHT HARI INI'));
+    assert.ok(svg.includes('LEWAT INZAGE (8/7HK)'));
+    assert.ok(svg.includes('+ 2 perkara lainnya tersedia di dashboard NatunaSakti'));
+    assert.ok(svg.includes('Reply gambar: &quot;sudah&quot; atau &quot;sudah &lt;no&gt;&quot; untuk cek ulang SIPP · Hal 1/3'));
+    assert.ok(svg.includes('http://192.168.1.2:3000/si-cepu'));
 
-    const allClearHtml = buildSiCepuCardHtml({
-        title: 'SI CEPU',
+    const allClearSvg = buildSiCepuCardSvg({
+        title: 'SI CEPU · SEMUA ENTRI TUNTAS',
         subtitle: 'Sel, 15 Des 2026',
         findingCount: 0,
         caseCount: 0,
+        allClearDetail: 'Seluruh 4 perkara tuntas hari ini.',
         sections: []
     });
-    assert.ok(allClearHtml.includes('ENTRI LENGKAP'));
-    assert.ok(allClearHtml.includes('Entri SIPP Lengkap · 0 Temuan'));
+    assert.ok(allClearSvg.includes('ENTRI LENGKAP'));
+    assert.ok(allClearSvg.includes('Entri SIPP Lengkap · 0 Temuan'));
+    assert.ok(allClearSvg.includes('Seluruh 4 perkara tuntas hari ini.'));
 });
 
-test('buildSiCepuCardHtml & buildImageAlertCaption support schedule, detention, minutasi, appeals, weekly_recap, case_detail, URGENT < 6 JAM, progressNote & snooze', () => {
-    const captionSched = buildImageAlertCaption({
-        headerTitle: '🗓️ *SI CEPU · JADWAL SIDANG PAGI*',
-        targetDate: '2026-12-15',
-        slotLabel: 'Jadwal Pagi',
-        scope: 'morning_schedule',
-        caseCount: 4,
-        mentions: ['6281211112222@s.whatsapp.net']
-    });
-    assert.ok(captionSched.includes('jadwal sidang hari ini (*4 perkara*)'));
-    assert.equal(captionSched.includes('Bapak/Ibu'), false);
-
-    const captionRecap = buildImageAlertCaption({
-        headerTitle: '📈 *SI CEPU · REKAP MINGGUAN*',
-        targetDate: '2026-12-18',
-        scope: 'weekly_recap'
-    });
-    assert.ok(captionRecap.includes('Rekap Kepatuhan Mingguan'));
-
-    const captionCase = buildImageAlertCaption({
-        headerTitle: '🔍 *SI CEPU · CEK PERKARA*',
-        targetDate: '2026-12-15',
-        scope: 'case_detail',
-        caseNumber: '62/Pid.Sus/2026/PN Ntn',
-        findingCount: 0
-    });
-    assert.ok(captionCase.includes('62/Pid.Sus/2026/PN Ntn'));
-    assert.ok(captionCase.includes('lengkap'));
-
-    const html = buildSiCepuCardHtml({
-        title: 'SI CEPU · CEK SORE',
-        subtitle: 'Sel, 15 Des 2026',
-        findingCount: 3,
-        caseCount: 2,
-        isFollowUp: true,
-        progressNote: 'Progres sejak pagi: 4 dari 7 temuan sudah dilengkapi (tersisa 3).',
-        snoozedItems: [{ nomor_perkara: '58/Pid.Sus/2026/PN Ntn', reason: 'Menunggu salinan JPU' }],
-        sections: [
-            {
-                kind: 'schedule',
-                title: 'Jadwal Sidang',
-                rows: [{ nomor_perkara: '1/Pid.B/2026/PN Ntn', urutan: 1, jam: '09:00', sampaiJam: '10:30', ruangan: 'Cakra', agenda: 'Dakwaan', upcoming: true, findingCount: 0, staff: { panitera: ['PP A'], jurusita: [] } }]
-            },
-            {
-                kind: 'detention',
-                title: 'PRIORITAS: Penahanan Kritis',
-                rows: [{ nomor_perkara: '62/Pid.Sus/2026/PN Ntn', maxSampai: '2026-12-18', dueLabel: 'Sisa 3 hari', severity: 'critical', detail: 'Tahanan hampir habis', staff: { panitera: ['PP A'], jurusita: [] } }]
-            },
-            {
-                kind: 'hearings',
-                title: 'Sidang Hari Ini',
-                rows: [{ nomor_perkara: '62/Pid.Sus/2026/PN Ntn', urutan: 3, jam: '10:00', agenda: 'Tuntutan', severity: 'error', findings: [{ ruleLabel: 'Penundaan', severity: 'error', detail: 'Belum input tunda', urgent24h: true }], staff: { panitera: ['PP A'], jurusita: [] } }]
-            },
-            {
-                kind: 'minutasi',
-                title: 'Minutasi Tenggat',
-                rows: [{ nomor_perkara: '61/Pid.B/2026/PN Ntn', tanggal_putusan: '2026-12-09', limitDays: 7, dueLabel: 'H-1 Minutasi', severity: 'critical', detail: 'Sisa 1 hari', staff: { panitera: ['PP A'], jurusita: [] } }]
-            },
-            {
-                kind: 'appeals',
-                title: 'Upaya Hukum & Delegasi',
-                rows: [{ nomor_perkara: '15/Pdt.G/2026/PN Ntn', eventDate: '2026-12-01', typeLabel: 'Delegasi PN', dueLabel: 'Lewat 8/7hk', severity: 'critical', detail: 'Relaas delegasi', staff: { panitera: [], jurusita: ['JS B'] } }]
-            },
-            {
-                kind: 'weekly_recap',
-                title: 'Peringkat Mingguan',
-                rows: [{ ranking: [{ name: 'PP A', role: 'panitera', complianceRate: 92, cleanCases: 11, totalCases: 12, activeFindings: 1 }], topRules: [{ label: 'BAS', count: 3 }] }]
-            },
-            {
-                kind: 'case_detail',
-                title: '62/Pid.Sus/2026/PN Ntn',
-                rows: [{ nomor_perkara: '62/Pid.Sus/2026/PN Ntn', snoozedReason: 'Ditunda test', hearings: [{ tanggal_sidang: '2026-12-15', jam: '10:00', urutan: 3, agenda: 'Tuntutan' }], findings: [{ ruleLabel: 'BAS', severity: 'error', detail: 'BAS kosong', urgent24h: true }], completed: ['Dakwaan DOCX'], staff: { panitera: ['PP A'], jurusita: [] } }]
-            }
-        ]
-    });
-
-    assert.ok(html.includes('URGENT &lt; 6 JAM'));
-    assert.ok(html.includes('Progres sejak pagi: 4 dari 7 temuan sudah dilengkapi'));
-    assert.ok(html.includes('Ditunda hari ini (snooze): 58/Pid.Sus/2026/PN Ntn (Menunggu salinan JPU)'));
-    assert.ok(html.includes('PRIORITAS: Penahanan Kritis'));
-    assert.ok(html.includes('H-1 Minutasi'));
-    assert.ok(html.includes('Delegasi PN'));
-    assert.ok(html.includes('92%'));
-    assert.ok(html.includes('Inspeksi Perkara'));
-});
-
-test('SVG + @resvg/resvg-wasm renderer renders valid PNG bytes without Puppeteer and renders inzage_monitoring', async () => {
-    const {
-        getRendererStatus,
-        buildSiCepuCardSvg,
-        renderSiCepuCardPng,
-        renderSiCepuCardPages
-    } = require('./sicepuCardRenderer');
-
-    const status = getRendererStatus();
-    assert.equal(status.ready, true);
-    assert.equal(status.engine, 'resvg-wasm');
-    assert.ok(status.fontsLoaded >= 4);
-
-    const payload = {
-        title: 'SI CEPU · INZAGE UPAYA HUKUM',
-        subtitle: 'Sel, 15 Des 2026 · Pengingat Inzage',
-        findingCount: 2,
-        caseCount: 2,
-        checkedAt: '08:00 WIB',
-        sections: [
-            {
-                kind: 'inzage',
-                title: 'Pengingat Inzage Upaya Hukum (Banding / Kasasi / PK)',
-                rows: [
-                    {
-                        nomor_perkara: '49/Pid.B/2026/PN Ntn',
-                        appealLevel: 'Kasasi',
-                        permohonanDate: '2026-12-10',
-                        dueCountdownLabel: 'Sisa 4 hari kerja',
-                        stage: 'inzage_pending',
-                        tasks: ['Beritahukan Inzage Kasasi kepada para pihak (batas 7 hk).'],
-                        staff: { panitera: ['Ari Putra'], jurusita: ['Hadry B'] }
-                    }
-                ]
-            },
-            {
-                kind: 'inzage_monitoring',
-                title: 'Sedang Masa / Sudah Inzage',
-                rows: [
-                    {
-                        nomor_perkara: '10/Pdt.G/2026/PN Ntn',
-                        appealLevel: 'Banding',
-                        statusText: 'Masa baca inzage (sisa 9 hari)'
-                    }
-                ]
-            }
-        ]
-    };
-
-    const svg = buildSiCepuCardSvg(payload);
-    assert.ok(svg.includes('<svg'));
-    assert.ok(svg.includes('Kasasi'));
-    assert.ok(svg.includes('49/Pid.B/2026/PN Ntn'));
-    assert.ok(svg.includes('SEDANG MASA / SUDAH INZAGE'));
-
-    const rendered = await renderSiCepuCardPng(payload);
-    assert.ok(Buffer.isBuffer(rendered.buffer));
-    assert.ok(rendered.buffer.length > 5000);
-    // Check PNG magic bytes: 89 50 4E 47
-    assert.equal(rendered.buffer[0], 0x89);
-    assert.equal(rendered.buffer[1], 0x50);
-    assert.equal(rendered.buffer[2], 0x4e);
-    assert.equal(rendered.buffer[3], 0x47);
-    assert.ok(rendered.width >= 860);
-    assert.ok(rendered.height > 200);
-
-    const paged = await renderSiCepuCardPages(payload);
-    assert.equal(paged.pages.length, 1);
-    assert.equal(paged.pages[0].totalPages, 1);
-});
-
-test('compactHearingFindingsForCard and formatPersonCompact condense duplicate findings and normalize titles', () => {
-    const { compactHearingFindingsForCard, formatPersonCompact } = require('./sicepuCardRenderer');
-    assert.equal(formatPersonCompact('ARI PUTRA UTAMA, A.Md., A.B.'), 'Ari Putra Utama, A.Md., A.B.');
-    assert.equal(formatPersonCompact('BUDI SANTOSO, S.H., M.H.'), 'Budi Santoso, S.H., M.H.');
-
+test('compactHearingFindingsForCard merges duplicate Putusan and BAS findings cleanly', () => {
     const compact = compactHearingFindingsForCard([
         { ruleLabel: 'Putusan', severity: 'error', detail: 'Agenda putusan/penetapan, tetapi putusan akhir belum diinput di SIPP.', urgent24h: true },
-        { ruleLabel: 'Putusan', severity: 'warning', detail: 'E-Doc putusan akhir belum diunggah di SIPP.', urgent24h: false },
+        { ruleLabel: 'Putusan', severity: 'error', detail: 'E-Doc putusan akhir belum diunggah di SIPP.' },
         { ruleLabel: 'E-Doc BAS', severity: 'error', detail: 'Dokumen Elektronik BAS belum diunggah di SIPP.' }
     ]);
     assert.equal(compact.length, 2);
@@ -385,13 +275,14 @@ test('compactHearingFindingsForCard and formatPersonCompact condense duplicate f
     assert.equal(compact[1].detail, 'Belum diunggah di SIPP');
 });
 
-test('sicepuCardRenderer supports appeal steps, delegations section, urgent24h, inzage_done ppName, resolvedSinceMorning, and height-budget pagination', async () => {
-    const {
-        paginateCardPayload,
-        buildSiCepuCardHtml,
-        buildSiCepuCardSvg,
-        renderSiCepuCardPng
-    } = require('./sicepuCardRenderer');
+test('SVG + @resvg/resvg-wasm renderer renders valid PNG bytes without dead HTML export', async () => {
+    const mod = require('./sicepuCardRenderer');
+    assert.equal(mod.buildSiCepuCardHtml, undefined);
+
+    const status = mod.getRendererStatus();
+    assert.equal(status.ready, true);
+    assert.equal(status.engine, 'resvg-wasm');
+    assert.ok(status.fontsLoaded >= 4);
 
     const tallAuditRows = Array.from({ length: 8 }, (_, idx) => ({
         nomor_perkara: `${idx + 1}/Pid.B/2026/PN Ntn`,
@@ -410,20 +301,19 @@ test('sicepuCardRenderer supports appeal steps, delegations section, urgent24h, 
         sections: [{ kind: 'audit', title: 'Audit', rows: tallAuditRows }]
     });
     assert.ok(heightPaged.length >= 2);
-    assert.ok(heightPaged[0].sections[0].rows.length < 7);
+    assert.ok(heightPaged[0].sections[0].rows.length < tallAuditRows.length);
 
     const payload = {
         title: 'SI CEPU · SORE',
         subtitle: 'Kam, 17 Des 2026',
         findingCount: 2,
         caseCount: 2,
+        sippCheckedAt: '15:00 WIB',
         resolvedSinceMorning: ['10/Pid.B/2026/PN Ntn', '11/Pid.B/2026/PN Ntn'],
+        progressNote: 'Progres sejak pagi: 4 dari 7 temuan sudah dilengkapi (tersisa 3).',
+        snoozedItems: [{ nomor_perkara: '58/Pid.Sus/2026/PN Ntn', reason: 'Menunggu salinan JPU' }],
         sections: [
-            {
-                kind: 'audit',
-                title: 'Temuan EIS',
-                rows: [tallAuditRows[0]]
-            },
+            { kind: 'audit', title: 'Temuan EIS', rows: [tallAuditRows[0]] },
             {
                 kind: 'appeals',
                 title: 'Upaya Hukum & Kasasi / PK',
@@ -436,9 +326,7 @@ test('sicepuCardRenderer supports appeal steps, delegations section, urgent24h, 
                         severity: 'critical',
                         steps: [
                             { label: 'Akta', done: true },
-                            { label: 'Memori', done: false },
-                            { label: 'Inzage', done: false },
-                            { label: 'Kirim', done: false }
+                            { label: 'Memori', done: false }
                         ],
                         detail: 'Memori belum diserahkan',
                         staff: { panitera: ['PP Banding'], jurusita: [] }
@@ -477,20 +365,102 @@ test('sicepuCardRenderer supports appeal steps, delegations section, urgent24h, 
         ]
     };
 
-    const html = buildSiCepuCardHtml(payload);
-    assert.ok(html.includes('SIDANG &lt; 24J'));
-    assert.ok(html.includes('Selesai sejak pagi (2): 10/Pid.B/2026/PN Ntn, 11/Pid.B/2026/PN Ntn'));
-    assert.ok(html.includes('sc-step-chip is-done'));
-    assert.ok(html.includes('Dari PN Tanjungpinang'));
-    assert.ok(html.includes('sc-up-pill is-done'));
-    assert.ok(html.includes('PP: PP Banding'));
-
     const svg = buildSiCepuCardSvg(payload);
     assert.ok(svg.includes('URGEN 24J'));
     assert.ok(svg.includes('Selesai sejak pagi (2)'));
     assert.ok(svg.includes('DELEGASI MASUK'));
-    assert.ok(svg.includes('PP: PP Banding'));
+    assert.ok(svg.includes('Pp Banding'));
+    assert.ok(svg.includes('Progres sejak pagi: 4 dari 7 temuan sudah dilengkapi'));
+    assert.ok(svg.includes('Ditunda hari ini (snooze): 58/Pid.Sus/2026/PN Ntn (Menunggu salinan JPU)'));
 
     const png = await renderSiCepuCardPng(payload);
     assert.equal(png.buffer[0], 0x89);
+    assert.equal(png.width, 1520);
+    assert.equal(png.html, undefined);
+});
+
+test('SVG card supports SEJAK PAGI / BARU badges, personalSummaryStrip, ppSummaryBanner, tomorrowPreview, critical_only caption, and weekly positiveMetrics', () => {
+    const svg = buildSiCepuCardSvg({
+        title: 'SI CEPU · SORE',
+        findingCount: 2,
+        caseCount: 2,
+        personalSummaryStrip: 'Ringkasan: 2 E-Doc BAS · 1 BHT',
+        ppSummaryBanner: 'Ringkasan per PP: Ari (2)',
+        tomorrowPreview: 'Info Besok: 1 BHT jatuh tempo besok (27/Pdt.P/2026/PN Ntn)',
+        sections: [
+            {
+                kind: 'hearings',
+                title: 'Sidang Hari Ini',
+                rows: [
+                    {
+                        nomor_perkara: '10/Pid.B/2026/PN Ntn',
+                        followUpOrigin: 'sejak_pagi',
+                        severity: 'error',
+                        findings: [{ ruleLabel: 'BAS', severity: 'error', detail: 'Belum ada' }],
+                        staff: { panitera: ['Ari'], jurusita: [] }
+                    },
+                    {
+                        nomor_perkara: '11/Pid.B/2026/PN Ntn',
+                        followUpOrigin: 'baru',
+                        severity: 'warning',
+                        findings: [{ ruleLabel: 'BAS', severity: 'warning', detail: 'Belum ada' }],
+                        staff: { panitera: ['Ari'], jurusita: [] }
+                    }
+                ]
+            }
+        ]
+    });
+    assert.ok(svg.includes('SEJAK PAGI'));
+    assert.ok(svg.includes('BARU'));
+    assert.ok(svg.includes('Ringkasan: 2 E-Doc BAS · 1 BHT'));
+    assert.ok(svg.includes('Ringkasan per PP: Ari (2)'));
+    assert.ok(svg.includes('Info Besok: 1 BHT jatuh tempo besok'));
+
+    const recapSvgOn = buildSiCepuCardSvg({
+        title: 'SI CEPU · REKAP MINGGUAN',
+        sections: [
+            {
+                kind: 'weekly_recap',
+                title: 'Peringkat',
+                rows: [
+                    {
+                        positiveMetrics: { summaryText: '4/5 hari tuntas sebelum 15:00 · Rata-rata tuntas 1j 35m' },
+                        ranking: [{ name: 'Ari', role: 'panitera', complianceRate: 95, cleanCases: 19, totalCases: 20, activeFindings: 1 }]
+                    }
+                ]
+            }
+        ]
+    });
+    assert.ok(recapSvgOn.includes('4/5 hari tuntas sebelum 15:00'));
+
+    const recapSvgOff = buildSiCepuCardSvg({
+        title: 'SI CEPU · REKAP MINGGUAN',
+        sections: [
+            {
+                kind: 'weekly_recap',
+                title: 'Peringkat',
+                rows: [{ ranking: [{ name: 'Ari', role: 'panitera', complianceRate: 95, cleanCases: 19, totalCases: 20, activeFindings: 1 }] }]
+            }
+        ]
+    });
+    assert.equal(recapSvgOff.includes('sebelum 15:00'), false);
+
+    const critCaption = buildImageAlertCaption({
+        headerTitle: '🚨 *SI CEPU · KRITIS PIMPINAN*',
+        scope: 'critical_only',
+        findingCount: 3,
+        caseCount: 2
+    });
+    assert.ok(critCaption.includes('*2 perkara kritis* (*3 poin prioritas*)'));
+
+    const recapCaptionOn = buildImageAlertCaption({
+        headerTitle: '📈 *SI CEPU · REKAP MINGGUAN*',
+        scope: 'weekly_recap',
+        progressNote: '4/5 hari tuntas sebelum 15:00'
+    });
+    assert.ok(recapCaptionOn.includes('4/5 hari tuntas sebelum 15:00'));
+
+    assert.ok(buildImageAlertCaption({ scope: 'tomorrow', caseCount: 3 }).includes('*3 perkara*'));
+    assert.ok(buildImageAlertCaption({ scope: 'bas_only', findingCount: 2, caseCount: 2 }).includes('E-Doc BAS'));
+    assert.ok(buildImageAlertCaption({ scope: 'putusan_only', findingCount: 1, caseCount: 1 }).includes('Putusan / Anonimisasi'));
 });

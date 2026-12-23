@@ -174,14 +174,14 @@ onBeforeUnmount(() => {
     }
 }
 
-:global(html.ns-reduced-motion) .ns-caustic-slash,
-:global(html.ns-reduced-motion) .ns-caustic-wave-a,
-:global(html.ns-reduced-motion) .ns-caustic-wave-b,
-:global(html.ns-reduced-motion) .ns-caustic-mote {
+html.ns-reduced-motion .ns-caustic-slash,
+html.ns-reduced-motion .ns-caustic-wave-a,
+html.ns-reduced-motion .ns-caustic-wave-b,
+html.ns-reduced-motion .ns-caustic-mote {
     animation: none !important;
 }
 
-:global(html.ns-reduced-motion) .ns-caustic-mote {
+html.ns-reduced-motion .ns-caustic-mote {
     display: none;
 }
 </style>

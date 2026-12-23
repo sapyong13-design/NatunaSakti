@@ -164,8 +164,8 @@ onBeforeUnmount(() => {
     }
 }
 
-:global(html.ns-reduced-motion) .sc-anim-num.is-delta-up,
-:global(html.ns-reduced-motion) .sc-anim-num.is-delta-down {
+html.ns-reduced-motion .sc-anim-num.is-delta-up,
+html.ns-reduced-motion .sc-anim-num.is-delta-down {
     animation: none;
 }
 </style>

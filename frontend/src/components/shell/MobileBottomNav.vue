@@ -14,7 +14,7 @@ const route = useRoute()
 const NAV_ITEMS = [
     { id: 'data', label: 'Data', icon: 'chartBar', to: '/data' },
     { id: 'eis', label: 'EIS', icon: 'fileCheck', to: '/monitoring-eis' },
-    { id: 'sicepu', label: 'Si Cepu', icon: 'bell', to: '/si-cepu' },
+    { id: 'si-cepu', label: 'Si Cepu', icon: 'bell', to: '/si-cepu' },
     { id: 'sinkron', label: 'Sinkron', icon: 'clock', to: '/monitor-sinkron' }
 ]
 
@@ -106,7 +106,7 @@ const activeIndex = computed(() => NAV_ITEMS.findIndex(item => isActive(item.to)
         color: rgba(214, 228, 248, 0.72);
         text-decoration: none;
         font-family: inherit;
-        font-size: 10.5px;
+        font-size: 11.5px;
         font-weight: 600;
         letter-spacing: 0.01em;
         cursor: pointer;
@@ -143,7 +143,7 @@ const activeIndex = computed(() => NAV_ITEMS.findIndex(item => isActive(item.to)
         box-shadow: 0 0 8px rgba(56, 189, 248, 0.8);
     }
 
-    :global(html.ns-reduced-motion) .ns-bnav-indicator {
+    html.ns-reduced-motion .ns-bnav-indicator {
         transition: none;
     }
 
@@ -172,12 +172,12 @@ const activeIndex = computed(() => NAV_ITEMS.findIndex(item => isActive(item.to)
         position: absolute;
         top: -5px;
         right: -11px;
-        min-width: 15px;
-        height: 15px;
+        min-width: 16px;
+        height: 16px;
         padding: 0 4px;
         border-radius: 999px;
         font-family: var(--font-mono);
-        font-size: 9px;
+        font-size: 10px;
         font-weight: 700;
         line-height: 15px;
         text-align: center;

@@ -39,7 +39,7 @@ import {
 } from '../lib/sicepuApi'
 import { formatRelativeCheckAge, formatTimestamp, humanizeOperationalError } from '../lib/sicepuFormat'
 
-const heroArtUrl = `${import.meta.env.BASE_URL}art/hero-judicial-cutout.png`
+const heroArtUrl = `${import.meta.env.BASE_URL}art/mahkamah-agung-hero.jpg`
 
 const VALID_TABS = ['pantauan', 'audit', 'statistik', 'pengaturan']
 
@@ -774,20 +774,44 @@ onMounted(async () => {
     if (overview.value?.waStatus?.connected && !adminWriteLocked.value) {
         void loadGroups()
     }
+    let lastSiCepuVisPoll = Date.now()
+    const refreshSiCepuRealtime = () => {
+        lastSiCepuVisPoll = Date.now()
+        void loadOverview(selectedDate.value, true)
+        if (activeTab.value === 'statistik') void loadStats()
+    }
+    const onSiCepuSippSynced = () => {
+        if (document.visibilityState === 'visible') refreshSiCepuRealtime()
+    }
+    const onSiCepuVisibility = () => {
+        if (document.visibilityState === 'visible' && Date.now() - lastSiCepuVisPoll >= 10_000) {
+            refreshSiCepuRealtime()
+        }
+    }
+    window.addEventListener('sipp-synced', onSiCepuSippSynced)
+    document.addEventListener('visibilitychange', onSiCepuVisibility)
     overviewPollTimer = window.setInterval(() => {
         if (document.visibilityState === 'visible') {
-            void loadOverview(selectedDate.value, true)
+            refreshSiCepuRealtime()
         }
-    }, 60000)
+    }, 30000)
     ageTickTimer = window.setInterval(() => {
         nowTick.value = Date.now()
     }, 30000)
+    cleanupRealtimeListeners = () => {
+        window.removeEventListener('sipp-synced', onSiCepuSippSynced)
+        document.removeEventListener('visibilitychange', onSiCepuVisibility)
+    }
 })
+
+let cleanupRealtimeListeners = null
 
 onBeforeUnmount(() => {
     tabsResizeObserver?.disconnect()
     overviewAbort?.abort()
     previewAbort?.abort()
+    cleanupRealtimeListeners?.()
+    cleanupRealtimeListeners = null
     window.removeEventListener('ns-cmd-action', onCmdAction)
     if (typeof window !== 'undefined') window.clearTimeout(tabGlideTimer)
     if (waPollTimer) window.clearInterval(waPollTimer)
@@ -816,55 +840,74 @@ onBeforeUnmount(() => {
                         TUNTAS · 0 TEMUAN
                     </span>
                 </div>
+                <div class="sc-mobile-status-bar">
+                    <div class="sc-mobile-status-text">
+                        <span class="sc-dot" :class="`is-${waBadge.tone}`" />
+                        <span>{{ waStatus.connected ? 'WA Aktif' : 'WA Off' }}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{{ overview?.config?.group_name ? 'Grup OK' : 'Grup —' }}</span>
+                        <template v-if="snapshot?.checkedAt || audit?.checkedAt">
+                            <span aria-hidden="true">·</span>
+                            <span :class="{ 'is-stale-txt': lastCheckMeta.isStale }">{{ lastCheckMeta.label }}</span>
+                        </template>
+                        <template v-if="snoozes.length > 0">
+                            <span aria-hidden="true">·</span>
+                            <span>{{ snoozes.length }} tunda</span>
+                        </template>
+                    </div>
+                    <button
+                        type="button"
+                        class="sc-mobile-status-btn"
+                        @click="setActiveTab('pengaturan', 'whatsapp')"
+                    >
+                        Atur
+                    </button>
+                </div>
                 <div class="sc-status-strip">
                     <button
                         type="button"
                         class="sc-chip is-interactive"
                         :class="`is-${waBadge.tone}`"
-                        title="Buka pengaturan koneksi WhatsApp"
+                        :title="`Pengaturan WhatsApp${waStatus.connected && waStatus.me?.phone ? ` (+${waStatus.me.phone})` : ''}${overview?.config?.group_name ? ` · Grup: ${overview.config.group_name}` : ''}`"
                         @click="setActiveTab('pengaturan', 'whatsapp')"
                     >
                         <span class="sc-dot" />
                         {{ waBadge.label }}
-                        <template v-if="waStatus.connected && waStatus.me?.phone"> · +{{ waStatus.me.phone }}</template>
                     </button>
                     <button
                         type="button"
-                        class="sc-chip is-interactive"
-                        :class="overview?.config?.auto_send_enabled ? 'is-success' : 'is-warn'"
+                        class="sc-meta-link-btn"
                         title="Buka pengaturan jadwal alarm"
                         @click="setActiveTab('pengaturan', 'jadwal')"
                     >
-                        {{ overview?.config?.auto_send_enabled ? 'Alarm Otomatis Aktif' : 'Mode Pantau' }}
+                        {{ overview?.config?.auto_send_enabled ? 'Alarm Otomatis' : 'Mode Pantau' }}
                     </button>
                     <button
+                        v-if="!overview?.config?.group_name"
                         type="button"
-                        class="sc-chip is-interactive sc-group-chip"
-                        :class="{ 'is-warn': !overview?.config?.group_name }"
+                        class="sc-meta-link-btn is-warn-txt"
                         title="Pilih grup tujuan WhatsApp"
                         @click="setActiveTab('pengaturan', 'whatsapp')"
                     >
-                        <span>Grup: <strong>{{ overview?.config?.group_name || 'Belum dipilih' }}</strong></span>
+                        · Grup belum dipilih
                     </button>
                     <button
                         v-if="snoozes.length > 0"
                         type="button"
-                        class="sc-chip is-interactive is-muted"
+                        class="sc-meta-link-btn"
                         title="Lihat perkara yang sedang ditunda hari ini"
                         @click="setActiveTab('pengaturan', 'jadwal')"
                     >
-                        {{ snoozes.length }} Ditunda
+                        · {{ snoozes.length }} ditunda
                     </button>
                     <span
                         v-if="snapshot?.checkedAt || audit?.checkedAt"
                         class="sc-meta-inline sc-last-check"
                         :class="{ 'is-stale': lastCheckMeta.isStale }"
+                        :title="`Cek terakhir: ${formatTimestamp(snapshot?.checkedAt || audit?.checkedAt)}`"
                         aria-live="polite"
                     >
-                        Cek: <strong>{{ formatTimestamp(snapshot?.checkedAt || audit?.checkedAt) }}</strong>
-                        <span class="sc-age-pill" :class="{ 'is-stale': lastCheckMeta.isStale }">
-                            {{ lastCheckMeta.label }}<template v-if="lastCheckMeta.isStale"> · Perlu cek ulang</template>
-                        </span>
+                        · Cek {{ lastCheckMeta.label }}<template v-if="lastCheckMeta.isStale"> · Perlu cek ulang</template>
                     </span>
                 </div>
             </div>
@@ -877,12 +920,16 @@ onBeforeUnmount(() => {
                     </span>
                     <Icon v-else name="refresh" :size="15" />
                     <Transition name="ns-slot-flip" mode="out-in">
-                        <span :key="checking ? 'checking' : 'idle'">{{ checking ? 'Memeriksa SIPP…' : 'Cek SIPP Sekarang' }}</span>
+                        <span :key="checking ? 'checking' : 'idle'">
+                            <span class="sc-btn-label-full">{{ checking ? 'Memeriksa SIPP…' : 'Cek SIPP Sekarang' }}</span>
+                            <span class="sc-btn-label-short">{{ checking ? 'Memeriksa…' : 'Cek SIPP' }}</span>
+                        </span>
                     </Transition>
                 </button>
-                <button type="button" class="sc-btn sc-btn-ghost" :disabled="loading || previewBusy" @click="openPreview()">
+                <button type="button" class="sc-btn sc-btn-ghost sc-btn-wa-preview" :disabled="loading || previewBusy" @click="openPreview()">
                     <Icon name="bell" :size="15" />
-                    <span>Pratinjau &amp; Kirim WA</span>
+                    <span class="sc-btn-label-full">Pratinjau &amp; Kirim WA</span>
+                    <span class="sc-btn-label-short">Kirim WA</span>
                 </button>
             </div>
         </header>
@@ -897,7 +944,8 @@ onBeforeUnmount(() => {
                 :aria-selected="activeTab === 'pantauan'"
                 @click="setActiveTab('pantauan')"
             >
-                Sidang Hari Ini
+                <span class="sc-tab-label-full">Sidang Hari Ini</span>
+                <span class="sc-tab-label-short">Hari Ini</span>
                 <span v-if="summary.caseWithFindings > 0" class="sc-tab-badge is-danger">{{ summary.caseWithFindings }}</span>
             </button>
             <button
@@ -908,7 +956,8 @@ onBeforeUnmount(() => {
                 :aria-selected="activeTab === 'audit'"
                 @click="setActiveTab('audit')"
             >
-                Audit EIS &amp; BHT
+                <span class="sc-tab-label-full">Audit EIS &amp; BHT</span>
+                <span class="sc-tab-label-short">Audit</span>
                 <span
                     v-if="auditSummary.totalCases > 0"
                     class="sc-tab-badge"
@@ -935,7 +984,8 @@ onBeforeUnmount(() => {
                 :aria-selected="activeTab === 'pengaturan'"
                 @click="setActiveTab('pengaturan')"
             >
-                Pengaturan WA
+                <span class="sc-tab-label-full">Pengaturan WA</span>
+                <span class="sc-tab-label-short">WA</span>
                 <span v-if="adminWriteLocked" class="sc-tab-badge">PIN</span>
             </button>
         </nav>

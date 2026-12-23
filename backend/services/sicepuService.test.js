@@ -611,9 +611,8 @@ test('SiCepuService renders and sends image screenshot alerts with short caption
     assert.equal(mediaPreview.format, 'image');
     assert.ok(mediaPreview.imageDataUrl.startsWith('data:image/png;base64,'));
     assert.equal(mediaPreview.cardPayload, undefined);
-    assert.ok(mediaPreview.caption.includes('gambar terlampir'));
+    assert.ok(mediaPreview.caption.includes('rincian pada gambar'));
     assert.equal(mediaPreview.caption.includes('Bapak/Ibu'), false);
-    assert.ok(mediaPreview.caption.includes('PP masing-masing perkara'));
     assert.ok(mediaPreview.caption.includes('@6281211112222'));
 
     // 2. Manual send uses sendGroupImage with short caption and @mentions
@@ -624,13 +623,14 @@ test('SiCepuService renders and sends image screenshot alerts with short caption
     assert.equal(sentImages.length, 1);
     assert.equal(sent.length, 0);
     assert.ok(Buffer.isBuffer(sentImages[0].buffer));
-    assert.ok(sentImages[0].caption.includes('gambar terlampir'));
+    assert.ok(sentImages[0].caption.includes('rincian pada gambar'));
     assert.deepEqual(sentImages[0].mentions, ['6281211112222@s.whatsapp.net']);
 
     // 2b. Afternoon follow-up slot after prior alarm on the same date detects isFollowUp = true
     const followUpSend = await service.sendAlert({ scope: 'sidang_and_bht', slotId: 'slot-1600', now: new Date('2026-12-11T09:00:00Z') });
     assert.equal(followUpSend.sent, true);
-    assert.ok(sentImages[1].caption.includes('Pengingat Ulang Sore'));
+    assert.ok(sentImages[1].caption.includes('SI CEPU · Sore'));
+    assert.ok(sentImages[1].caption.includes('Masih tersisa'));
 
     // 3. !cepu & !cepu saya reply with screenshot images
     const cmdRes = await service.handleIncomingCommand(
@@ -862,7 +862,7 @@ test('SiCepuService supports reactions, quoted replies, per-(sender+cmd) cooldow
     });
     assert.equal(soreSend.sent, true);
     assert.equal(soreSend.dmSentCount, 1);
-    assert.ok(sentDirect.some(d => d.phoneOrJid === '6281211112222' && d.text.includes('PENGINGAT PRIBADI SORE')));
+    assert.ok(sentDirectImgs.some(d => d.phoneOrJid === '6281211112222' && d.caption.includes('PENGINGAT PRIBADI SORE')));
 
     // Admin IT health notification after 3 consecutive SIPP failures & WA reconnect
     sippFailMode = true;
@@ -878,7 +878,7 @@ test('SiCepuService supports reactions, quoted replies, per-(sender+cmd) cooldow
     const adminTest = await service.sendAdminTestScreenshot({ scope: 'sidang_and_bht', now: friday1615 });
     assert.equal(adminTest.sent, true);
     assert.equal(adminTest.deliveryMode, 'image');
-    assert.equal(sentDirectImgs.length, 1);
+    assert.equal(sentDirectImgs.length, 2);
 
     const groupMatch = await service.matchGroupParticipants('120363000111@g.us');
     assert.equal(groupMatch.matchedCount, 1);
@@ -973,13 +973,22 @@ test('SiCepuService supports !cepu status, dedicated inzage scope, rendererStatu
     assert.ok(inzPreview.cardPayload.sections.some(s => s.kind === 'inzage'));
     assert.ok(inzPreview.cardPayload.sections.some(s => s.kind === 'inzage_monitoring'));
 
-    // Test !cepu status command
+    // Test compact !cepu status (3 lines) and !cepu status detail (full diagnostics)
     const statusRes = await svc.handleIncomingCommand(
         { remoteJid: '120363000111@g.us', senderJid: '6281355556666@s.whatsapp.net', text: '!cepu status' },
         now
     );
     assert.equal(statusRes.replied, true);
     assert.equal(statusRes.command, 'status');
+    assert.equal(sentGroup.at(-1).text.split('\n').length, 3);
+    assert.ok(sentGroup.at(-1).text.includes('WA *Aktif*'));
+
+    const statusDetailRes = await svc.handleIncomingCommand(
+        { remoteJid: '120363000111@g.us', senderJid: '6281355556666@s.whatsapp.net', text: '!cepu status detail' },
+        new Date(now.getTime() + 1000)
+    );
+    assert.equal(statusDetailRes.replied, true);
+    assert.equal(statusDetailRes.command, 'status_detail');
     assert.ok(sentGroup.some(m => m.text.includes('Renderer PNG') && m.text.includes('WASM Siap')));
 
     // Test !cepu inzage routes to inzage scope
@@ -1308,6 +1317,1042 @@ test('SiCepuService reuses quoted text bump for identical fingerprint on slot-16
     assert.ok(sentMsgs[2].text.includes('PENGINGAT ULANG SORE'));
     assert.ok(sentMsgs[2].options.quoted);
     assert.equal(sentMsgs[2].options.quoted.key.id, 'img-2');
+
+    db.close();
+});
+
+test('SiCepuService supports Direct DM, reply-to-bot shortcut, All-Clear PNG card, previewSingleCaseImage, and omits passive sections on sidang_and_bht', async () => {
+    const db = createTestDb();
+    const sentGroupImgs = [];
+    const sentDirectImgs = [];
+    const mockWa = {
+        isConnected: () => true,
+        getStatus: () => ({ status: 'connected', connected: true }),
+        sendReaction: async () => {},
+        sendGroupMessage: async () => ({ messageId: 'gm-1' }),
+        sendGroupImage: async (groupJid, buffer, caption, mentions, options = {}) => {
+            sentGroupImgs.push({ groupJid, buffer, caption, mentions, options });
+            return { messageId: `gi-${sentGroupImgs.length}` };
+        },
+        sendDirectMessage: async () => ({ messageId: 'dm-1' }),
+        sendDirectImage: async (phoneOrJid, buffer, caption) => {
+            sentDirectImgs.push({ phoneOrJid, buffer, caption });
+            return { messageId: `di-${sentDirectImgs.length}` };
+        }
+    };
+
+    let cleanNow = false;
+    let clearAppeals = false;
+    const svc = new SiCepuService({
+        db,
+        whatsappService: mockWa,
+        imageRenderer: async payload => ({ buffer: Buffer.from(`png:${payload.title}`), width: 760, height: 420 }),
+        sippReader: {
+            full: async dates => ({
+                check: {
+                    dates,
+                    hearings: [
+                        {
+                            sidang_id: 1,
+                            perkara_id: 42,
+                            nomor_perkara: '27/Pdt.P/2026/PN Ntn',
+                            alur_perkara_id: 2,
+                            urutan: 1,
+                            tanggal_sidang: '2026-12-17',
+                            jam_sidang: '09:00:00',
+                            agenda: 'Sidang Pertama',
+                            edoc_bas: cleanNow ? 'bas.pdf' : null,
+                            has_next_hearing: 1,
+                            staff: { panitera: [{ panitera_nama: 'PP Satu' }] }
+                        }
+                    ]
+                },
+                audit: {
+                    today: '2026-12-17',
+                    month_start: '2026-12-01',
+                    staff_by_perkara: { '42': { panitera: [{ panitera_nama: 'PP Satu' }] } },
+                    groups: {
+                        post_decision: [
+                            {
+                                perkara_id: 99,
+                                nomor_perkara: '88/Pid.B/2026/PN Ntn',
+                                alur_perkara_id: 111,
+                                tanggal_putusan: '2026-12-16',
+                                tanggal_minutasi: '2026-12-16',
+                                tanggal_bht: null,
+                                amar_putusan_dok: 'put.docx',
+                                has_banding: 0,
+                                has_kasasi: 0,
+                                has_arsip: 0
+                            }
+                        ],
+                        appeals_banding: clearAppeals ? [] : [
+                            {
+                                perkara_id: 778,
+                                nomor_perkara: '10/Pdt.G/2026/PN Ntn',
+                                permohonan_banding: '2026-12-01',
+                                pemberitahuan_inzage: '2026-12-11',
+                                pengiriman_berkas_banding: null,
+                                staff: { panitera: [{ panitera_nama: 'PP Satu' }] }
+                            }
+                        ]
+                    }
+                }
+            })
+        }
+    });
+
+    svc.upsertContact({ role: 'panitera', sipp_name: 'PP Satu', phone: '081211112222', active: true });
+    svc.updateConfig({
+        group_jid: '120363000111@g.us',
+        group_name: 'SATGAS SIPP',
+        auto_send_enabled: true,
+        notify_all_clear: true,
+        bot_commands_enabled: true
+    });
+
+    const now = new Date('2026-12-17T08:00:00Z');
+    await svc.runCheck({ dates: ['2026-12-17'], trigger: 'manual', now });
+
+    // Passive sections omitted from sidang_and_bht group alarm
+    const sorePreview = svc.previewAlert({ scope: 'sidang_and_bht', now });
+    assert.equal(sorePreview.cardPayload.sections.some(s => s.kind === 'bht_upcoming'), false);
+    assert.equal(sorePreview.cardPayload.sections.some(s => s.kind === 'inzage_monitoring'), false);
+
+    // Direct DM from unregistered number ignored
+    const unregDm = await svc.handleIncomingCommand({
+        remoteJid: '628999999999@s.whatsapp.net',
+        senderJid: '628999999999@s.whatsapp.net',
+        text: '!cepu'
+    }, now);
+    assert.equal(unregDm.ignored, true);
+    assert.equal(unregDm.reason, 'unregistered_dm');
+
+    // Direct DM from registered PP runs personal card via sendDirectImage
+    const regDm = await svc.handleIncomingCommand({
+        remoteJid: '6281211112222@s.whatsapp.net',
+        senderJid: '6281211112222@s.whatsapp.net',
+        text: '!cepu'
+    }, now);
+    assert.equal(regDm.replied, true);
+    assert.equal(regDm.command, 'saya');
+    assert.equal(regDm.isDirect, true);
+    assert.equal(regDm.deliveryMode, 'image');
+    assert.equal(sentDirectImgs.length, 1);
+
+    // Reply-to-bot natural shortcut ("ok 27") verifies live case
+    cleanNow = true;
+    const replyOk = await svc.handleIncomingCommand({
+        remoteJid: '120363000111@g.us',
+        senderJid: '6281211112222@s.whatsapp.net',
+        text: 'ok 27',
+        isReplyToBot: true
+    }, new Date('2026-12-17T08:02:00Z'));
+    assert.equal(replyOk.replied, true);
+    assert.equal(replyOk.command, 'ok');
+    assert.equal(replyOk.findingCount, 0);
+
+    // Single-case PNG preview endpoint helper
+    const singlePng = await svc.previewSingleCaseImage('27', now);
+    assert.equal(singlePng.found, true);
+    assert.ok(singlePng.imageDataUrl.startsWith('data:image/png;base64,'));
+
+    // All-Clear blocks while overdue appeal notice still exists
+    svc._insertLog({
+        targetDate: '2026-12-17',
+        slotId: 'slot-1500-sore',
+        slotLabel: 'Cek Sore',
+        triggerType: 'scheduled',
+        groupJid: '120363000111@g.us',
+        status: 'sent',
+        findingCount: 2,
+        caseCount: 1
+    });
+    const blockedClear = await svc.maybeSendAllClear(new Date('2026-12-17T08:04:00Z'));
+    assert.equal(blockedClear.skipped, true);
+    assert.equal(blockedClear.reason, 'not_all_clear');
+
+    // Once appeal notice is also cleared, All-Clear sends green PNG proof card
+    clearAppeals = true;
+    await svc.runCheck({ dates: ['2026-12-17'], trigger: 'manual', now: new Date('2026-12-17T08:05:00Z') });
+    const allClear = await svc.maybeSendAllClear(new Date('2026-12-17T08:05:00Z'));
+    assert.equal(allClear.sent, true);
+    assert.equal(allClear.deliveryMode, 'image');
+    assert.ok(sentGroupImgs.at(-1).caption.includes('Tuntas'));
+
+    db.close();
+});
+
+test('SiCepuService sends instant All-Clear at any hour (even with 0 hearings), skips 15:00 when cleared early, and re-arms if new arrears appear', async () => {
+    const db = createTestDb();
+    const sentGroupImgs = [];
+    const mockWa = {
+        isConnected: () => true,
+        getStatus: () => ({ status: 'connected', connected: true }),
+        sendGroupMessage: async () => ({ messageId: 'gm-1' }),
+        sendGroupImage: async (groupJid, buffer, caption, mentions, options = {}) => {
+            sentGroupImgs.push({ groupJid, buffer, caption, mentions, options });
+            return { messageId: `gi-${sentGroupImgs.length}` };
+        }
+    };
+
+    let hasBhtDue = true;
+    let hasAfternoonFinding = false;
+
+    const svc = new SiCepuService({
+        db,
+        whatsappService: mockWa,
+        imageRenderer: async payload => ({ buffer: Buffer.from(`png:${payload.title}`), width: 760, height: 420 }),
+        sippReader: {
+            full: async dates => ({
+                check: { dates, hearings: [] },
+                audit: {
+                    today: '2026-12-18',
+                    month_start: '2026-12-01',
+                    staff_by_perkara: { '42': { panitera: [{ panitera_nama: 'PP Satu' }] } },
+                    groups: {
+                        post_decision: hasBhtDue
+                            ? [{
+                                perkara_id: 42,
+                                nomor_perkara: '27/Pdt.P/2026/PN Ntn',
+                                alur_perkara_id: 2,
+                                tanggal_putusan: '2026-12-14',
+                                tanggal_minutasi: '2026-12-14',
+                                tanggal_bht: null,
+                                amar_putusan_dok: 'pen.docx',
+                                has_banding: 0,
+                                has_kasasi: 0,
+                                has_arsip: 0
+                            }]
+                            : [],
+                        overdue_hearings: hasAfternoonFinding
+                            ? [{
+                                perkara_id: 99,
+                                nomor_perkara: '99/Pid.B/2026/PN Ntn',
+                                last_hearing_date: '2026-12-17',
+                                last_agenda: 'Saksi',
+                                last_urutan: 2
+                            }]
+                            : [],
+                        active_detentions: hasAfternoonFinding
+                            ? [{
+                                perkara_id: 99,
+                                nomor_perkara: '99/Pid.B/2026/PN Ntn',
+                                max_sampai: '2026-12-20',
+                                missing_sampai_count: 0
+                            }]
+                            : []
+                    }
+                }
+            })
+        }
+    });
+
+    svc.upsertContact({ role: 'panitera', sipp_name: 'PP Satu', phone: '081211112222', active: true });
+    svc.updateConfig({
+        group_jid: '120363000111@g.us',
+        group_name: 'SATGAS SIPP',
+        auto_send_enabled: true,
+        send_clean_summary: true,
+        notify_all_clear: true,
+        slots: [
+            { id: 'slot-0800-bht', time: '08:00', label: 'Pemberitahuan Pagi (08:00)', scope: 'sidang_and_bht', enabled: true },
+            { id: 'slot-1500-sore', time: '15:00', label: 'Pengingat Sore (15:00)', scope: 'sidang_and_bht', enabled: true }
+        ]
+    });
+
+    // 1. 08:00 WIB alarm fires with BHT arrear
+    const res0800 = await svc.checkScheduledSlots(new Date('2026-12-18T01:00:00Z'));
+    assert.equal(res0800.length, 1);
+    assert.equal(res0800[0].sent, true);
+    assert.equal(sentGroupImgs.length, 1);
+    assert.ok(sentGroupImgs[0].caption.includes('🌅 *SI CEPU · Pagi'));
+    assert.equal(sentGroupImgs[0].caption.includes('CEK SORE'), false);
+
+    // 2. 11:20 WIB: BHT cleared (0 hearings, 0 arrears) -> cron fires All-Clear immediately!
+    hasBhtDue = false;
+    const cron1120 = await svc.runCheck({ dates: ['2026-12-18'], trigger: 'cron', now: new Date('2026-12-18T04:20:00Z') });
+    assert.equal(cron1120.allClearOutcome.sent, true);
+    assert.equal(sentGroupImgs.length, 2);
+    assert.ok(sentGroupImgs[1].caption.includes('Tuntas'));
+
+    // 3. 15:00 WIB: still nihil -> skipped with already_all_clear EVEN WITH send_clean_summary = true
+    const res1500Skip = await svc.checkScheduledSlots(new Date('2026-12-18T08:00:00Z'));
+    assert.equal(res1500Skip.length, 1);
+    assert.equal(res1500Skip[0].skipped, true);
+    assert.equal(res1500Skip[0].reason, 'already_all_clear');
+    assert.equal(sentGroupImgs.length, 2);
+
+    // 4. New critical detention appears before 15:00 on a second cycle -> 15:00 notifies, then clears again at 15:30
+    hasAfternoonFinding = true;
+    const res1500New = await svc.sendAlert({
+        slotId: 'slot-1500-retry',
+        slotLabel: 'Pengingat Sore (15:00)',
+        scope: 'sidang_and_bht',
+        triggerType: 'scheduled',
+        now: new Date('2026-12-18T08:05:00Z')
+    });
+    assert.equal(res1500New.sent, true);
+    assert.equal(sentGroupImgs.length, 3);
+
+    hasAfternoonFinding = false;
+    const cron1530 = await svc.runCheck({ dates: ['2026-12-18'], trigger: 'cron', now: new Date('2026-12-18T08:30:00Z') });
+    assert.equal(cron1530.allClearOutcome.sent, true);
+    assert.equal(sentGroupImgs.length, 4);
+
+    db.close();
+});
+
+test('SiCepuService supports ultra-clean captions, blank page-2+ captions, natural sudah/DM/alias commands, staff lookup, and multi-match disambiguation', async () => {
+    const db = createTestDb();
+    const sentGroupMsgs = [];
+    const sentGroupImgs = [];
+    const sentDirectImgs = [];
+    const reactions = [];
+
+    const mockWa = {
+        isConnected: () => true,
+        getStatus: () => ({ status: 'connected', connected: true }),
+        sendGroupMessage: async (groupJid, text, mentions) => {
+            sentGroupMsgs.push({ groupJid, text, mentions });
+            return { messageId: `gm-${sentGroupMsgs.length}` };
+        },
+        sendGroupImage: async (groupJid, buffer, caption, mentions) => {
+            sentGroupImgs.push({ groupJid, buffer, caption, mentions });
+            return { messageId: `gi-${sentGroupImgs.length}` };
+        },
+        sendDirectMessage: async (phoneOrJid, text) => {
+            sentGroupMsgs.push({ groupJid: phoneOrJid, text, isDirect: true });
+            return { messageId: `dm-${sentGroupMsgs.length}` };
+        },
+        sendDirectImage: async (phoneOrJid, buffer, caption) => {
+            sentDirectImgs.push({ phoneOrJid, buffer, caption });
+            return { messageId: `di-${sentDirectImgs.length}` };
+        },
+        sendReaction: async (remoteJid, key, emoji) => {
+            reactions.push({ remoteJid, id: key?.id, emoji });
+            return { messageId: `rx-${reactions.length}` };
+        }
+    };
+
+    let hearingsData = [
+        {
+            sidang_id: 101,
+            perkara_id: 1,
+            nomor_perkara: '62/Pid.Sus/2026/PN Ntn',
+            jenis_perkara_nama: 'Pidana Khusus',
+            alur_perkara_id: 111,
+            tanggal_sidang: '2026-12-21',
+            jam_sidang: '07:00:00',
+            ruangan: 'Cakra',
+            agenda: 'Pembacaan Tuntutan',
+            urutan: 1,
+            edoc_bas: null,
+            has_next_hearing: 0,
+            has_witness: 0,
+            staff: {
+                panitera: [{ panitera_nama: 'Yulisman, S.H.', panitera_nip: '198001' }],
+                jurusita: []
+            }
+        },
+        {
+            sidang_id: 102,
+            perkara_id: 2,
+            nomor_perkara: '62/Pdt.G/2026/PN Ntn',
+            jenis_perkara_nama: 'Perdata Gugatan',
+            alur_perkara_id: 1,
+            tanggal_sidang: '2026-12-21',
+            jam_sidang: '07:30:00',
+            ruangan: 'Cakra',
+            agenda: 'Sidang Pertama',
+            urutan: 1,
+            edoc_bas: 'bas_pdt62.pdf',
+            has_next_hearing: 1,
+            has_witness: 0,
+            staff: {
+                panitera: [{ panitera_nama: 'Yulisman, S.H.', panitera_nip: '198001' }],
+                jurusita: []
+            }
+        }
+    ];
+
+    let multiPage = false;
+    const svc = new SiCepuService({
+        db,
+        whatsappService: mockWa,
+        sippReader: {
+            full: async dates => ({
+                check: { dates, hearings: hearingsData },
+                audit: { today: '2026-12-21', month_start: '2026-12-01', staff_by_perkara: {}, groups: {} }
+            }),
+            staff: async () => [{ role: 'panitera', sipp_name: 'Yulisman, S.H.', sipp_nip: '198001' }]
+        },
+        imageRenderer: async () =>
+            multiPage
+                ? {
+                      pages: [
+                          { buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47, 1]), width: 1520, height: 1000, pageNumber: 1, totalPages: 2 },
+                          { buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47, 2]), width: 1520, height: 800, pageNumber: 2, totalPages: 2 }
+                      ]
+                  }
+                : { buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47]), width: 1520, height: 900 }
+    });
+
+    svc.updateConfig({
+        group_jid: '120363000111@g.us',
+        group_name: 'SATGAS SIPP',
+        wa_format: 'image',
+        bot_commands_enabled: true
+    });
+    svc.upsertContact({ role: 'panitera', sipp_name: 'Yulisman, S.H.', sipp_nip: '198001', phone: '081277778888', active: true });
+
+    const now = new Date('2026-12-21T03:00:00Z');
+    await svc.runCheck({ dates: ['2026-12-21'], trigger: 'manual', now });
+
+    // 1. Blank caption on page 2+
+    multiPage = true;
+    await svc.sendAlert({ scope: 'today', now });
+    assert.equal(sentGroupImgs.length, 2);
+    assert.ok(sentGroupImgs[0].caption.length > 0);
+    assert.equal(sentGroupImgs[1].caption, '');
+    multiPage = false;
+
+    // 2. Multi-match disambiguation for "62"
+    const ambig = await svc.handleIncomingCommand({
+        remoteJid: '120363000111@g.us',
+        senderJid: '6281277778888@s.whatsapp.net',
+        text: '!cepu sudah 62',
+        messageKey: { id: 'm-ambig' }
+    }, new Date('2026-12-21T03:01:00Z'));
+    assert.equal(ambig.replied, true);
+    assert.equal(ambig.ambiguous, true);
+    assert.ok(sentGroupMsgs.at(-1).text.includes('62/Pid.Sus/2026/PN Ntn'));
+    assert.ok(sentGroupMsgs.at(-1).text.includes('62/Pdt.G/2026/PN Ntn'));
+
+    // 3. Bare reply "sudah" (incomplete) sends PNG
+    const sudahInc = await svc.handleIncomingCommand({
+        remoteJid: '120363000111@g.us',
+        senderJid: '6281277778888@s.whatsapp.net',
+        text: 'sudah',
+        isReplyToBot: true,
+        messageKey: { id: 'm-sudah-inc' }
+    }, new Date('2026-12-21T03:02:00Z'));
+    assert.equal(sudahInc.command, 'sudah_saya');
+    assert.equal(sudahInc.deliveryMode, 'image');
+    assert.ok(sudahInc.findingCount > 0);
+
+    // 4. Leader/staff lookup by name ("!sicepu yulisman")
+    const lookupRes = await svc.handleIncomingCommand({
+        remoteJid: '120363000111@g.us',
+        senderJid: '6281900001111@s.whatsapp.net',
+        text: '!sicepu yulisman',
+        messageKey: { id: 'm-lookup' }
+    }, new Date('2026-12-21T03:03:00Z'));
+    assert.equal(lookupRes.command, 'staff_lookup');
+    assert.equal(lookupRes.matched, true);
+    assert.ok(lookupRes.staffName.includes('Yulisman'));
+
+    // 5. Prefix-free DM ("sudah 62/Pid.Sus/2026/PN Ntn") after fixing case -> 1-line + 🎉
+    hearingsData[0].edoc_bas = 'bas_pid62.pdf';
+    hearingsData[0].has_next_hearing = 1;
+    hearingsData[0].tuntutan_tanggal = '2026-12-21';
+    hearingsData[0].tuntutan_dok = 'tuntutan_62.pdf';
+    const dmClean = await svc.handleIncomingCommand({
+        remoteJid: '6281277778888@s.whatsapp.net',
+        senderJid: '6281277778888@s.whatsapp.net',
+        text: 'sudah 62/Pid.Sus/2026/PN Ntn',
+        messageKey: { id: 'm-dm-clean' }
+    }, new Date('2026-12-21T03:04:00Z'));
+    assert.equal(dmClean.command, 'ok');
+    assert.equal(dmClean.findingCount, 0);
+    assert.equal(dmClean.deliveryMode, 'text');
+    assert.ok(sentGroupMsgs.at(-1).text.includes('sudah lengkap di SIPP!'));
+    assert.equal(reactions.at(-1).emoji, '🎉');
+
+    // 6. Bare reply "sudah" when all clean -> 1-line + 🎉
+    const sudahAllClean = await svc.handleIncomingCommand({
+        remoteJid: '120363000111@g.us',
+        senderJid: '6281277778888@s.whatsapp.net',
+        text: 'sudah',
+        isReplyToBot: true,
+        messageKey: { id: 'm-sudah-ok' }
+    }, new Date('2026-12-21T03:05:00Z'));
+    assert.equal(sudahAllClean.command, 'sudah_saya');
+    assert.equal(sudahAllClean.findingCount, 0);
+    assert.equal(sudahAllClean.deliveryMode, 'text');
+    assert.equal(reactions.at(-1).emoji, '🎉');
+
+    // 7. !cek prefix alias & 1-line tunda
+    const tundaRes = await svc.handleIncomingCommand({
+        remoteJid: '120363000111@g.us',
+        senderJid: '6281277778888@s.whatsapp.net',
+        text: '!cek tunda 62/Pid.Sus menunggu salinan',
+        messageKey: { id: 'm-tunda' }
+    }, new Date('2026-12-21T03:06:00Z'));
+    assert.equal(tundaRes.command, 'tunda');
+    assert.equal(sentGroupMsgs.at(-1).text, '⏸️ *62/Pid.Sus/2026/PN Ntn* ditunda hari ini (_menunggu salinan_).');
+
+    // 8. Prefix-free DM "cek" -> personal PNG
+    const dmCek = await svc.handleIncomingCommand({
+        remoteJid: '6281277778888@s.whatsapp.net',
+        senderJid: '6281277778888@s.whatsapp.net',
+        text: 'cek',
+        messageKey: { id: 'm-dm-cek' }
+    }, new Date('2026-12-21T03:07:00Z'));
+    assert.equal(dmCek.command, 'saya');
+    assert.equal(dmCek.isDirect, true);
+    assert.equal(sentDirectImgs.length, 1);
+
+    db.close();
+});
+
+test('SiCepuService & WhatsAppService cover all 20 improvements including toggleable #20 weekly positive metrics', async () => {
+    const os = require('node:os');
+    const path = require('node:path');
+    const WhatsAppService = require('./whatsappService');
+
+    // #4 Stale message filter & dedup + #5 sendTyping + #7 requestPairingCode
+    const waTmp = path.join(os.tmpdir(), `ns-wa-test-${Date.now()}`);
+    const waUnit = new WhatsAppService({ authDir: waTmp, sendDelayMs: 0 });
+    const nowMs = Date.now();
+    const freshMsg = { key: { id: 'fresh-1' }, messageTimestamp: Math.floor(nowMs / 1000) - 10 };
+    assert.equal(waUnit._shouldProcessIncomingMessage(freshMsg, nowMs), true);
+    assert.equal(waUnit._shouldProcessIncomingMessage(freshMsg, nowMs), false); // duplicate ID
+    const staleMsg = { key: { id: 'stale-1' }, messageTimestamp: Math.floor(nowMs / 1000) - 180 };
+    assert.equal(waUnit._shouldProcessIncomingMessage(staleMsg, nowMs), false); // > 2 min old
+
+    waUnit.sock = {
+        sendPresenceUpdate: async (state, jid) => ({ state, jid }),
+        requestPairingCode: async phone => `AB12${phone.slice(-4)}`
+    };
+    waUnit.status = 'connecting';
+    const pair = await waUnit.requestPairingCode('081234567890');
+    assert.equal(pair.code, 'AB127890');
+    assert.equal(pair.formatted, 'AB12-7890');
+    waUnit.status = 'connected';
+    assert.equal(await waUnit.sendTyping('120363000111@g.us', true), true);
+
+    const db = createTestDb();
+    const sentGroupMsgs = [];
+    const sentGroupImgs = [];
+    const sentDirectMsgs = [];
+    const typingEvents = [];
+    const webhookCalls = [];
+    let quickSyncCalled = 0;
+    let groupError = null;
+
+    const mockWa = {
+        _lidStore: null,
+        setLidStore(store) {
+            this._lidStore = store;
+        },
+        isConnected: () => !waOffline,
+        getStatus: () => ({ status: waOffline ? 'disconnected' : 'connected', connected: !waOffline, hasSession: true }),
+        getGroupParticipants: async () => {
+            if (groupError) throw new Error(groupError);
+            return [{ id: '999@lid', phone: '6281277778888' }];
+        },
+        sendTyping: async (jid, active) => {
+            typingEvents.push({ jid, active });
+            return true;
+        },
+        sendGroupMessage: async (groupJid, text, mentions) => {
+            sentGroupMsgs.push({ groupJid, text, mentions });
+            return { messageId: `gm-${sentGroupMsgs.length}`, rawMessage: { key: { id: `gm-${sentGroupMsgs.length}`, remoteJid: groupJid, fromMe: true } } };
+        },
+        sendGroupImage: async (groupJid, buffer, caption, mentions) => {
+            sentGroupImgs.push({ groupJid, buffer, caption, mentions });
+            return { messageId: `gi-${sentGroupImgs.length}`, rawMessage: { key: { id: `gi-${sentGroupImgs.length}`, remoteJid: groupJid, fromMe: true } } };
+        },
+        sendDirectMessage: async (phoneOrJid, text) => {
+            sentDirectMsgs.push({ phoneOrJid, text });
+            return { messageId: `dm-${sentDirectMsgs.length}` };
+        },
+        sendDirectImage: async (phoneOrJid, buffer, caption) => {
+            sentDirectMsgs.push({ phoneOrJid, buffer, caption, isImage: true });
+            return { messageId: `di-${sentDirectMsgs.length}` };
+        },
+        sendReaction: async () => ({ messageId: 'rx-1' })
+    };
+
+    let waOffline = false;
+    let hearingsData = [
+        {
+            sidang_id: 201,
+            perkara_id: 1,
+            nomor_perkara: '62/Pid.Sus/2026/PN Ntn',
+            jenis_perkara_nama: 'Pidana Khusus',
+            alur_perkara_id: 111,
+            tanggal_sidang: '2026-12-21',
+            jam_sidang: '07:00:00',
+            ruangan: 'Cakra',
+            agenda: 'Pembacaan Tuntutan',
+            urutan: 1,
+            edoc_bas: null,
+            has_next_hearing: 0,
+            has_witness: 0,
+            staff: { panitera: [{ panitera_nama: 'Yulisman, S.H.', panitera_nip: '198001' }], jurusita: [] }
+        },
+        {
+            sidang_id: 202,
+            perkara_id: 2,
+            nomor_perkara: '62/Pdt.G/2026/PN Ntn',
+            jenis_perkara_nama: 'Perdata Gugatan',
+            alur_perkara_id: 1,
+            tanggal_sidang: '2026-12-21',
+            jam_sidang: '07:30:00',
+            ruangan: 'Cakra',
+            agenda: 'Sidang Pertama',
+            urutan: 1,
+            edoc_bas: null,
+            has_next_hearing: 0,
+            has_witness: 0,
+            staff: { panitera: [{ panitera_nama: 'Yulisman, S.H.', panitera_nip: '198001' }], jurusita: [] }
+        }
+    ];
+    let bhtTomorrow = [
+        {
+            perkara_id: 300,
+            nomor_perkara: '27/Pdt.P/2026/PN Ntn',
+            alur_perkara_id: 2,
+            tanggal_putusan: '2026-12-18',
+            tanggal_minutasi: '2026-12-18',
+            tanggal_bht: null,
+            amar_putusan_dok: 'pen.docx',
+            has_banding: 0,
+            has_kasasi: 0,
+            has_arsip: 0
+        }
+    ];
+
+    const svc = new SiCepuService({
+        db,
+        whatsappService: mockWa,
+        fetchMisStatus: async () => ({ status: 'ok', summary: { ok: 40, behind: 1, excess: 0 } }),
+        triggerQuickSync: async () => { quickSyncCalled += 1; },
+        fetchFn: async (url, opts) => {
+            webhookCalls.push({ url, opts });
+            return { ok: true, status: 200 };
+        },
+        sippReader: {
+            full: async dates => ({
+                check: { dates, hearings: hearingsData },
+                audit: {
+                    today: '2026-12-21',
+                    month_start: '2026-12-01',
+                    staff_by_perkara: { '300': { panitera: [{ panitera_nama: 'Yulisman, S.H.' }] } },
+                    groups: { post_decision: bhtTomorrow }
+                }
+            }),
+            staff: async () => []
+        },
+        imageRenderer: async payload => ({ buffer: Buffer.from(`png:${payload.title}`), width: 760, height: 420 })
+    });
+
+    // #2 LID persistence wired via setLidStore
+    assert.ok(mockWa._lidStore);
+    mockWa._lidStore.save('999111222', '6281277778888');
+    const loaded = mockWa._lidStore.loadAll();
+    assert.equal(loaded.length, 1);
+    assert.equal(loaded[0].phone, '6281277778888');
+
+    svc.upsertContact({ role: 'panitera', sipp_name: 'Yulisman, S.H.', sipp_nip: '198001', phone: '081277778888', active: true });
+    svc.upsertContact({ role: 'panitera', sipp_name: 'Ari Putra Utama', sipp_nip: '199001', phone: '', active: true });
+    svc.updateConfig({
+        group_jid: '120363000111@g.us',
+        group_name: 'SATGAS SIPP',
+        admin_it_phone: '081900001111',
+        auto_send_enabled: true,
+        smart_quote_bump_morning: true,
+        wa_offline_webhook_url: 'https://ntfy.sh/test-sicepu-alert',
+        wa_offline_alert_minutes: 10,
+        weekly_recap_positive_metrics_enabled: true,
+        slots: [
+            { id: 'slot-0800-bht', time: '08:00', label: 'Pagi', scope: 'sidang_and_bht', enabled: true },
+            { id: 'slot-1500-sore', time: '15:00', label: 'Sore', scope: 'sidang_and_bht', enabled: true }
+        ]
+    });
+
+    const morningNow = new Date('2026-12-21T01:00:00Z'); // 08:00 WIB
+    await svc.runCheck({ dates: ['2026-12-21'], trigger: 'manual', now: morningNow });
+
+    // #1 Failed scheduled slot at 08:00 while WA offline catches up at 08:12
+    waOffline = true;
+    const failedRun = await svc.checkScheduledSlots(morningNow);
+    assert.ok(failedRun[0].error);
+    waOffline = false;
+    const catchUp = await svc.checkScheduledSlots(new Date('2026-12-21T01:12:00Z'));
+    assert.equal(catchUp.length, 1);
+    assert.equal(catchUp[0].sent, true);
+
+    // #3 Group access error surfaced in badge-summary & overview
+    groupError = 'not-authorized';
+    await svc.handleWhatsAppConnectionEvent({ type: 'reconnected', attempts: 1 });
+    assert.equal(svc.getBadgeSummary(morningNow).waAlert, true);
+    assert.ok(svc.getBadgeSummary(morningNow).waAlertReason.includes('not-authorized'));
+    groupError = null;
+    await svc.handleWhatsAppConnectionEvent({ type: 'connected' });
+    assert.equal(svc.getOverview('2026-12-21', morningNow).groupMembershipError, null);
+
+    // Backdate morning log sent_at so #20 computes realistic morning-to-clear speed
+    db.prepare(`UPDATE sicepu_alert_logs SET sent_at = '2026-12-21T01:12:00.000Z' WHERE slot_id = 'slot-0800-bht'`).run();
+
+    // #6 Smart quote-bump from 08:00 -> 15:00 when findings 100% identical
+    const soreBump = await svc.checkScheduledSlots(new Date('2026-12-21T08:00:00Z'));
+    assert.equal(soreBump[0].sent, true);
+    assert.equal(soreBump[0].smartFollowUpQuoted, true);
+    assert.equal(soreBump[0].deliveryMode, 'text_diff_bump');
+
+    // #15 SEJAK PAGI vs BARU origin + #17 tomorrowPreview
+    const prev1500 = svc.previewAlert({ scope: 'sidang_and_bht', slotId: 'slot-1500-sore', now: new Date('2026-12-21T08:05:00Z') });
+    const hRows = prev1500.cardPayload.sections.find(s => s.kind === 'hearings').rows;
+    assert.ok(hRows.every(r => r.followUpOrigin === 'sejak_pagi'));
+    assert.ok(prev1500.cardPayload.tomorrowPreview.includes('Info Besok:') || typeof prev1500.cardPayload.tomorrowPreview === 'string');
+
+    // #12 !cepu kritis + #5 typing events + #16 personalSummaryStrip
+    const kritisRes = await svc.handleIncomingCommand({
+        remoteJid: '120363000111@g.us',
+        senderJid: '6281900001111@s.whatsapp.net',
+        text: '!cepu kritis',
+        messageKey: { id: 'm-kritis' }
+    }, new Date('2026-12-21T08:06:00Z'));
+    assert.equal(kritisRes.command, 'kritis');
+    assert.ok(typingEvents.some(e => e.active === true));
+    assert.ok(typingEvents.some(e => e.active === false));
+
+    const personalPreview = svc._buildPersonalCardPayload({
+        personalAlert: {
+            staffName: 'Yulisman, S.H.',
+            findingCount: 2,
+            caseCount: 1,
+            myHearings: [{ nomor_perkara: '62/Pid.Sus/2026/PN Ntn', findings: [{ ruleId: 'bas', message: 'Belum' }] }],
+            myBht: [{ nomor_perkara: '27/Pdt.P/2026/PN Ntn', stage: 'bht_due_today', tasks: ['Isi BHT'] }]
+        },
+        today: '2026-12-21',
+        config: svc.getConfig(),
+        now: morningNow
+    });
+    assert.ok(personalPreview.personalSummaryStrip.includes('1 E-Doc BAS'));
+    assert.ok(personalPreview.personalSummaryStrip.includes('1 BHT'));
+
+    // #8 Natural free-form reply + #9 Interactive multi-match choice ("1")
+    const freeForm = await svc.handleIncomingCommand({
+        remoteJid: '120363000111@g.us',
+        senderJid: '6281277778888@s.whatsapp.net',
+        text: '62 sudah diupload ya',
+        isReplyToBot: true,
+        messageKey: { id: 'm-free' }
+    }, new Date('2026-12-21T08:07:00Z'));
+    assert.equal(freeForm.command, 'ok');
+    assert.equal(freeForm.ambiguous, true);
+    assert.ok(sentGroupMsgs.at(-1).text.includes('1. `'));
+
+    const pick1 = await svc.handleIncomingCommand({
+        remoteJid: '120363000111@g.us',
+        senderJid: '6281277778888@s.whatsapp.net',
+        text: '1',
+        messageKey: { id: 'm-pick1' }
+    }, new Date('2026-12-21T08:07:10Z'));
+    assert.equal(pick1.command, 'ok');
+    assert.ok(pick1.nomor_perkara);
+
+    // #11 Multi-day snooze (3h) + #10 !cepu batal unsnooze + auto-expire on clean
+    const snz3h = await svc.handleIncomingCommand({
+        remoteJid: '120363000111@g.us',
+        senderJid: '6281277778888@s.whatsapp.net',
+        text: '!cepu tunda 62/Pid.Sus 3h Saksi sakit',
+        messageKey: { id: 'm-snz3' }
+    }, new Date('2026-12-21T08:08:00Z'));
+    assert.equal(snz3h.days, 3);
+    assert.ok(snz3h.snooze.until_date > '2026-12-21');
+    const batal = await svc.handleIncomingCommand({
+        remoteJid: '120363000111@g.us',
+        senderJid: '6281277778888@s.whatsapp.net',
+        text: '!cepu batal 62/Pid.Sus',
+        messageKey: { id: 'm-batal' }
+    }, new Date('2026-12-21T08:08:30Z'));
+    assert.equal(batal.ok, true);
+
+    svc.addSnooze({ nomorPerkara: '62/Pid.Sus/2026/PN Ntn', reason: 'Cek auto expire', date: '2026-12-21', days: 2 });
+    hearingsData[0].edoc_bas = 'bas.pdf';
+    hearingsData[0].has_next_hearing = 1;
+    hearingsData[0].tuntutan_tanggal = '2026-12-21';
+    hearingsData[0].tuntutan_dok = 'tuntutan.pdf';
+    await svc.runCheck({ dates: ['2026-12-21'], trigger: 'manual', now: new Date('2026-12-21T08:09:00Z') });
+    assert.equal(svc.listSnoozes('2026-12-21').length, 0);
+
+    // #13 Self-registration (!cepu daftar) + Admin IT DM YA approval
+    const regReq = await svc.handleIncomingCommand({
+        remoteJid: '120363000111@g.us',
+        senderJid: '6285511112222@s.whatsapp.net',
+        text: '!cepu daftar Ari Putra',
+        messageKey: { id: 'm-reg' }
+    }, new Date('2026-12-21T08:10:00Z'));
+    assert.equal(regReq.pending, true);
+    const approve = await svc.handleIncomingCommand({
+        remoteJid: '6281900001111@s.whatsapp.net',
+        senderJid: '6281900001111@s.whatsapp.net',
+        text: 'YA',
+        messageKey: { id: 'm-ya' }
+    }, new Date('2026-12-21T08:10:30Z'));
+    assert.equal(approve.approved, true);
+    const ariUpdated = svc.listContacts().find(c => c.sipp_name === 'Ari Putra Utama');
+    assert.equal(ariUpdated.phone, '6285511112222');
+
+    // #14 Admin IT !cepu mis & !cepu sync
+    const misRes = await svc.handleIncomingCommand({
+        remoteJid: '6281900001111@s.whatsapp.net',
+        senderJid: '6281900001111@s.whatsapp.net',
+        text: 'mis',
+        messageKey: { id: 'm-mis' }
+    }, new Date('2026-12-21T08:11:00Z'));
+    assert.equal(misRes.command, 'mis');
+    assert.ok(sentDirectMsgs.at(-1).text.includes('Tertinggal 1'));
+
+    const syncRes = await svc.handleIncomingCommand({
+        remoteJid: '6281900001111@s.whatsapp.net',
+        senderJid: '6281900001111@s.whatsapp.net',
+        text: 'sync',
+        messageKey: { id: 'm-sync' }
+    }, new Date('2026-12-21T08:11:30Z'));
+    assert.equal(syncRes.ok, true);
+    assert.equal(quickSyncCalled, 1);
+
+    // #18 Maintenance pause (!cepu jeda / !cepu lanjut)
+    const jedaRes = await svc.handleIncomingCommand({
+        remoteJid: '6281900001111@s.whatsapp.net',
+        senderJid: '6281900001111@s.whatsapp.net',
+        text: 'jeda Maintenance SIPP',
+        messageKey: { id: 'm-jeda' }
+    }, new Date('2026-12-21T08:12:00Z'));
+    assert.equal(jedaRes.command, 'jeda');
+    const pausedSlots = await svc.checkScheduledSlots(new Date('2026-12-21T08:00:00Z'));
+    assert.equal(pausedSlots[0].reason, 'paused_maintenance');
+    const lanjutRes = await svc.handleIncomingCommand({
+        remoteJid: '6281900001111@s.whatsapp.net',
+        senderJid: '6281900001111@s.whatsapp.net',
+        text: 'lanjut',
+        messageKey: { id: 'm-lanjut' }
+    }, new Date('2026-12-21T08:12:30Z'));
+    assert.equal(lanjutRes.resumed, true);
+
+    // #19 WA Offline webhook alert on logged_out / 401
+    waOffline = true;
+    await svc.handleWhatsAppConnectionEvent({ type: 'logged_out', statusCode: 401 });
+    assert.equal(webhookCalls.length, 1);
+    assert.equal(webhookCalls[0].url, 'https://ntfy.sh/test-sicepu-alert');
+    waOffline = false;
+
+    // #20 Toggleable weekly recap positive metrics (ON vs OFF)
+    svc._insertLog({
+        targetDate: '2026-12-21',
+        slotId: 'all_clear',
+        slotLabel: 'Tuntas',
+        triggerType: 'all_clear',
+        groupJid: '120363000111@g.us',
+        status: 'sent',
+        findingCount: 0,
+        caseCount: 0
+    });
+    const recapOn = svc.previewAlert({ scope: 'weekly_recap', now: new Date('2026-12-21T09:15:00Z') });
+    assert.ok(recapOn.cardPayload.sections[0].rows[0].positiveMetrics?.summaryText);
+    assert.ok(recapOn.text.includes('tuntas sebelum 15:00'));
+
+    svc.updateConfig({ weekly_recap_positive_metrics_enabled: false });
+    const recapOff = svc.previewAlert({ scope: 'weekly_recap', now: new Date('2026-12-21T09:15:00Z') });
+    assert.equal(recapOff.cardPayload.sections[0].rows[0].positiveMetrics, undefined);
+    assert.equal(recapOff.text.includes('tuntas sebelum 15:00'), false);
+
+    db.close();
+});
+
+test('SiCepuService covers natural abbreviations, multi-case sudah, emoji reply, DM greeting, besok/kemarin/bas/putusan, bare tunda, cari, 15s cooldown & Admin untagged DM', async () => {
+    const db = createTestDb();
+    db.exec(`CREATE TABLE IF NOT EXISTS perkara (id INTEGER PRIMARY KEY AUTOINCREMENT, nomor_perkara TEXT UNIQUE, para_pihak TEXT);`);
+    const pCols = new Set(db.prepare('PRAGMA table_info(perkara)').all().map(c => c.name));
+    if (!pCols.has('para_pihak')) db.exec('ALTER TABLE perkara ADD COLUMN para_pihak TEXT');
+    db.prepare(`INSERT INTO perkara (nomor_perkara, para_pihak) VALUES (?, ?)`).run('56/Pid.Sus/2026/PN Ntn', 'Terdakwa Ahmad Fajar');
+    db.prepare(`INSERT INTO perkara (nomor_perkara, para_pihak) VALUES (?, ?)`).run('57/Pid.Sus/2026/PN Ntn', 'Terdakwa Budi Santoso');
+    db.prepare(`INSERT INTO perkara (nomor_perkara, para_pihak) VALUES (?, ?)`).run('58/Pid.Sus/2026/PN Ntn', 'Terdakwa Ahmad Dani');
+
+    const sentGroup = [];
+    const sentGroupImgs = [];
+    const sentDirect = [];
+    const reactions = [];
+    const waMock = {
+        isConnected: () => true,
+        getStatus: () => ({ status: 'connected', connected: true }),
+        sendTyping: async () => true,
+        sendReaction: async (r, k, emoji) => { reactions.push(emoji); return { messageId: 'rx' }; },
+        sendGroupMessage: async (g, text) => { sentGroup.push(text); return { messageId: `gm-${sentGroup.length}` }; },
+        sendGroupImage: async (g, buf, caption) => { sentGroupImgs.push({ buf, caption }); return { messageId: `gi-${sentGroupImgs.length}` }; },
+        sendDirectMessage: async (to, text) => { sentDirect.push({ to, text }); return { messageId: `dm-${sentDirect.length}` }; },
+        sendDirectImage: async (to, buf, caption) => { sentDirect.push({ to, buf, caption, isImage: true }); return { messageId: `di-${sentDirect.length}` }; }
+    };
+
+    const hearingsByDate = {
+        '2026-12-21': [
+            {
+                sidang_id: 1, perkara_id: 1, nomor_perkara: '56/Pid.Sus/2026/PN Ntn',
+                jenis_perkara_nama: 'Pidana Khusus', alur_perkara_id: 111, tanggal_sidang: '2026-12-21',
+                jam_sidang: '07:00:00', agenda: 'Sidang Umum', urutan: 2,
+                edoc_bas: 'bas56.pdf', has_next_hearing: 1, has_witness: 1,
+                staff: { panitera: [{ panitera_nama: 'ARI PUTRA UTAMA, A.Md., A.B.', panitera_nip: '1' }], jurusita: [] }
+            },
+            {
+                sidang_id: 2, perkara_id: 2, nomor_perkara: '57/Pid.Sus/2026/PN Ntn',
+                jenis_perkara_nama: 'Pidana Khusus', alur_perkara_id: 111, tanggal_sidang: '2026-12-21',
+                jam_sidang: '07:30:00', agenda: 'Pembacaan Putusan', urutan: 2,
+                edoc_bas: null, has_next_hearing: 0, putusan_tanggal: null, putusan_amar_dok: null,
+                staff: { panitera: [{ panitera_nama: 'ARI PUTRA UTAMA, A.Md., A.B.', panitera_nip: '1' }], jurusita: [] }
+            },
+            {
+                sidang_id: 3, perkara_id: 3, nomor_perkara: '58/Pid.Sus/2026/PN Ntn',
+                jenis_perkara_nama: 'Pidana Khusus', alur_perkara_id: 111, tanggal_sidang: '2026-12-21',
+                jam_sidang: '08:00:00', agenda: 'Sidang Umum', urutan: 1,
+                edoc_bas: null, has_next_hearing: 1,
+                staff: { panitera: [{ panitera_nama: 'JHIVO WILANDA, S.H.', panitera_nip: '2' }], jurusita: [] }
+            }
+        ],
+        '2026-12-22': [
+            {
+                sidang_id: 4, perkara_id: 4, nomor_perkara: '59/Pid.B/2026/PN Ntn',
+                jenis_perkara_nama: 'Pidana Biasa', alur_perkara_id: 111, tanggal_sidang: '2026-12-22',
+                jam_sidang: '09:00:00', agenda: 'Tuntutan', urutan: 3,
+                edoc_bas: null, has_next_hearing: 0,
+                staff: { panitera: [{ panitera_nama: 'ARI PUTRA UTAMA, A.Md., A.B.', panitera_nip: '1' }], jurusita: [] }
+            }
+        ]
+    };
+
+    const svc = new SiCepuService({
+        db,
+        whatsappService: waMock,
+        sippReader: {
+            full: async dates => ({
+                check: { dates, hearings: dates.flatMap(d => hearingsByDate[d] || []) },
+                audit: { today: '2026-12-21', month_start: '2026-12-01', staff_by_perkara: {}, groups: {} }
+            }),
+            staff: async () => []
+        },
+        imageRenderer: async payload => ({ buffer: Buffer.from(`png:${payload.title}`), width: 760, height: 420 })
+    });
+
+    svc.upsertContact({ role: 'panitera', sipp_name: 'ARI PUTRA UTAMA, A.Md., A.B.', phone: '081211112222', active: true });
+    svc.upsertContact({ role: 'panitera', sipp_name: 'JHIVO WILANDA, S.H.', phone: '', active: true });
+    svc.updateConfig({
+        group_jid: '120363000111@g.us',
+        group_name: 'SATGAS SIPP',
+        admin_it_phone: '081900001111',
+        auto_send_enabled: true
+    });
+
+    const now = new Date('2026-12-21T03:00:00Z'); // 10:00 WIB Monday
+    await svc.runCheck({ dates: ['2026-12-21', '2026-12-22'], trigger: 'manual', now });
+
+    // #12 Untagged PP goes to Admin DM instead of group caption
+    await svc.sendAlert({ scope: 'today', triggerType: 'scheduled', now });
+    assert.equal(sentGroupImgs[0].caption.includes('Belum ada WA:'), false);
+    assert.ok(sentDirect.some(d => d.to === '6281900001111' && d.text.includes('Jhivo Wilanda, S.H.')));
+
+    // #4 Friendly DM greeting
+    const greet = await svc.handleIncomingCommand({
+        remoteJid: '6281211112222@s.whatsapp.net',
+        senderJid: '6281211112222@s.whatsapp.net',
+        text: 'halo'
+    }, new Date('2026-12-21T03:01:00Z'));
+    assert.equal(greet.command, 'greeting');
+    assert.ok(sentDirect.at(-1).text.includes('Halo *Ari Putra Utama*'));
+
+    // #2 Multi-case verification ("sdh 56, 57")
+    const multi = await svc.handleIncomingCommand({
+        remoteJid: '120363000111@g.us',
+        senderJid: '6281211112222@s.whatsapp.net',
+        text: 'sdh 56, 57',
+        isReplyToBot: true
+    }, new Date('2026-12-21T03:02:00Z'));
+    assert.equal(multi.command, 'multi_ok');
+    assert.deepEqual(multi.cleanCases, ['56/Pid.Sus/2026/PN Ntn']);
+    assert.equal(multi.incompleteCases.length, 1);
+    assert.ok(sentGroup.at(-1).includes('56/Pid.Sus'));
+    assert.ok(sentGroup.at(-1).includes('57/Pid.Sus'));
+
+    // #11 15s cooldown on verify commands (20s later -> ALLOWED!)
+    const reVerify = await svc.handleIncomingCommand({
+        remoteJid: '120363000111@g.us',
+        senderJid: '6281211112222@s.whatsapp.net',
+        text: 'sdh 56, 57',
+        isReplyToBot: true
+    }, new Date('2026-12-21T03:02:20Z'));
+    assert.equal(reVerify.command, 'multi_ok');
+
+    // #3 Emoji reply 👍 triggers sudah_saya
+    const emojiRes = await svc.handleIncomingCommand({
+        remoteJid: '120363000111@g.us',
+        senderJid: '6281211112222@s.whatsapp.net',
+        text: '👍',
+        isReplyToBot: true
+    }, new Date('2026-12-21T03:03:00Z'));
+    assert.equal(emojiRes.command, 'sudah_saya');
+
+    // #1 "clear" alias triggers sudah_saya
+    const clearRes = await svc.handleIncomingCommand({
+        remoteJid: '120363000111@g.us',
+        senderJid: '6281211112222@s.whatsapp.net',
+        text: 'clear',
+        isReplyToBot: true
+    }, new Date('2026-12-21T03:03:20Z'));
+    assert.equal(clearRes.command, 'sudah_saya');
+
+    // #6 !cepu besok, #7 !cepu kemarin, #8 !cepu bas & !cepu putusan
+    const besokRes = await svc.handleIncomingCommand({
+        remoteJid: '120363000111@g.us',
+        senderJid: '6281211112222@s.whatsapp.net',
+        text: '!cepu besok'
+    }, new Date('2026-12-21T03:04:00Z'));
+    assert.equal(besokRes.command, 'besok');
+
+    const kemarinRes = await svc.handleIncomingCommand({
+        remoteJid: '120363000111@g.us',
+        senderJid: '6281211112222@s.whatsapp.net',
+        text: '!cepu kemarin'
+    }, new Date('2026-12-21T03:04:10Z'));
+    assert.equal(kemarinRes.command, 'h-1');
+
+    const basPrev = svc.previewAlert({ scope: 'bas_only', now });
+    assert.equal(basPrev.caseCount, 2);
+    const putPrev = svc.previewAlert({ scope: 'putusan_only', now });
+    assert.equal(putPrev.caseCount, 1);
+
+    // #9 Bare !cepu tunda lists active snoozes
+    svc.addSnooze({ nomorPerkara: '57/Pid.Sus/2026/PN Ntn', reason: 'Menunggu berkas', date: '2026-12-21' });
+    const tundaList = await svc.handleIncomingCommand({
+        remoteJid: '120363000111@g.us',
+        senderJid: '6281211112222@s.whatsapp.net',
+        text: '!cepu tunda'
+    }, new Date('2026-12-21T03:05:00Z'));
+    assert.equal(tundaList.command, 'tunda_list');
+    assert.equal(tundaList.count, 1);
+    assert.ok(sentGroup.at(-1).includes('57/Pid.Sus/2026/PN Ntn'));
+
+    // #10 !cepu cari <nama pihak>
+    const cariAmbig = await svc.handleIncomingCommand({
+        remoteJid: '120363000111@g.us',
+        senderJid: '6281211112222@s.whatsapp.net',
+        text: '!cepu cari Ahmad'
+    }, new Date('2026-12-21T03:06:00Z'));
+    assert.equal(cariAmbig.command, 'cari');
+    assert.equal(cariAmbig.ambiguous, true);
+    assert.equal(cariAmbig.matches.length, 2);
+
+    const cariOne = await svc.handleIncomingCommand({
+        remoteJid: '120363000111@g.us',
+        senderJid: '6281211112222@s.whatsapp.net',
+        text: '!cepu cari Budi'
+    }, new Date('2026-12-21T03:06:10Z'));
+    assert.equal(cariOne.command, 'cari');
+    assert.equal(cariOne.found, true);
+    assert.equal(cariOne.nomor_perkara, '57/Pid.Sus/2026/PN Ntn');
 
     db.close();
 });

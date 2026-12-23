@@ -108,6 +108,12 @@ const DEFAULT_CONFIG = {
     notify_all_clear: true,
     bot_commands_enabled: true,
     dm_escalation_enabled: false,
+    smart_quote_bump_morning: false,
+    paused_until_date: '',
+    pause_reason: '',
+    wa_offline_webhook_url: '',
+    wa_offline_alert_minutes: 10,
+    weekly_recap_positive_metrics_enabled: true,
     admin_it_phone: '',
     rules: { ...DEFAULT_RULES },
     slots: DEFAULT_SLOTS.map(slot => ({ ...slot }))
@@ -227,8 +233,18 @@ function resolveEscalationHeader({ scope = 'today', slotLabel = '', slotTime = '
     if (scope === 'bht_morning') return '🌅 *SI CEPU · BHT PAGI*';
     if (scope === 'inzage') return '⚖️ *SI CEPU · INZAGE UPAYA HUKUM*';
     if (scope === 'prev_workday') return '🚨 *SI CEPU · ESKALASI H+1*';
-    if (scope === 'sidang_and_bht') return '🕒 *SI CEPU · CEK SORE*';
+    if (scope === 'sidang_and_bht') {
+        const hhmm = parseTimeHHMM(slotTime) || '';
+        if ((hhmm && hhmm < '12:00') || /pagi/i.test(String(slotLabel || ''))) {
+            return '🌅 *SI CEPU · Pagi*';
+        }
+        return '⏰ *SI CEPU · Sore*';
+    }
     if (scope === 'weekly_recap') return '📈 *SI CEPU · REKAP MINGGUAN*';
+    if (scope === 'critical_only') return '🚨 *SI CEPU · KRITIS PIMPINAN*';
+    if (scope === 'tomorrow') return '📆 *SI CEPU · BESOK*';
+    if (scope === 'bas_only') return '📄 *SI CEPU · BELUM BAS*';
+    if (scope === 'putusan_only') return '⚖️ *SI CEPU · PUTUSAN & ANONIM*';
     if (scope === 'audit_all') return '📋 *SI CEPU · AUDIT EIS*';
     if (scope === 'combined') return '📋 *SI CEPU · SIDANG & AUDIT*';
     const hhmm = parseTimeHHMM(slotTime) || '';

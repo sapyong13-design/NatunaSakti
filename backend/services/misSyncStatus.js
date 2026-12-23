@@ -42,7 +42,7 @@ const INDICATOR_MIS_TABLES = new Map([
     ['tanda tangan elektronik salinan putusan perkara perdata', ['dirput_dokumen', 'perkara_putusan']],
     ['tanda tangan elektronik salinan putusan perkara pidana', ['dirput_dokumen', 'perkara_putusan']],
     ['dokumen elektronik putusan anonimisasi', ['dirput_dokumen', 'perkara_putusan']],
-    ['pencatatan saksi', ['perkara_keterangan_saksi', 'perkara_jadwal_sidang']],
+    ['pencatatan saksi', ['perkara_pihak5', 'perkara_keterangan_saksi', 'perkara_jadwal_sidang']],
     ['pelaksanaan mediasi', ['perkara_mediasi', 'perkara_jadwal_mediasi']],
     ['data lapor mediasi', ['perkara_mediasi', 'perkara_jadwal_mediasi']],
     ['data diversi', ['perkara_diversi', 'diversi_register']],

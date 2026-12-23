@@ -131,3 +131,78 @@ test('readSource retries once on transient connection errors and throws directly
     assert.equal(fatalAttempts, 1);
   } finally { db.close(); }
 });
+
+test('content-hash diffing skips rewriting unchanged rows while updating MAX(sipp_last_sync), and updates old cases when changed', async () => {
+  const db = database();
+  try {
+    const service = new SIPPSyncService(db);
+    const oldCase = {
+      perkara: [
+        {
+          perkara_id: 101, nomor_perkara: '10/Pdt.G/2018/PN Ntn',
+          jenis_perkara_nama: 'Wanprestasi', tanggal_pendaftaran: '2018-02-01',
+          pihak1_text: 'Penggugat Lama', pihak2_text: 'Tergugat Lama',
+          pihak_dipublikasikan: 'Y', proses_terakhir_text: 'Minutasi'
+        },
+        {
+          perkara_id: 102, nomor_perkara: '1/Pid.B/2026/PN Ntn',
+          jenis_perkara_nama: 'Penipuan', tanggal_pendaftaran: '2026-01-01',
+          pihak1_text: 'Jaksa', pihak2_text: 'Terdakwa',
+          pihak_dipublikasikan: 'T', proses_terakhir_text: 'Sidang'
+        }
+      ],
+      jadwal: [
+        { perkara_id: 101, tanggal_sidang: '2018-03-01', agenda: 'Putusan' },
+        { perkara_id: 102, tanggal_sidang: '2026-02-01', agenda: 'Pemeriksaan' }
+      ],
+      putusan: [
+        { perkara_id: 101, tanggal_putusan: '2018-03-01', tanggal_minutasi: '2018-03-10' }
+      ],
+      terdakwa: [], hakim: []
+    };
+
+    service.readSource = async () => oldCase;
+    await service.saveToDatabase(await service.fetchSIPPData());
+    const initialSyncTs = db.prepare('SELECT MAX(sipp_last_sync) ts FROM perkara').get().ts;
+    const initialPutusanFetch = db.prepare("SELECT fetched_at FROM putusan_perkara WHERE nomor_perkara = '10/Pdt.G/2018/PN Ntn'").get().fetched_at;
+    const initialJadwalFetch = db.prepare("SELECT fetched_at FROM jadwal_sidang WHERE nomor_perkara = '1/Pid.B/2026/PN Ntn'").get().fetched_at;
+
+    // Install trigger that would fail if jadwal_sidang or putusan_perkara are rewritten on identical data
+    await new Promise(resolve => setTimeout(resolve, 15));
+    db.exec("CREATE TRIGGER block_rewrite_putusan BEFORE UPDATE ON putusan_perkara BEGIN SELECT RAISE(ABORT,'should not rewrite unchanged putusan'); END");
+    db.exec("CREATE TRIGGER block_rewrite_jadwal BEFORE DELETE ON jadwal_sidang BEGIN SELECT RAISE(ABORT,'should not rewrite unchanged jadwal'); END");
+
+    await service.saveToDatabase(await service.fetchSIPPData());
+    const secondSyncTs = db.prepare('SELECT MAX(sipp_last_sync) ts FROM perkara').get().ts;
+    assert.ok(secondSyncTs > initialSyncTs, 'MAX(sipp_last_sync) must advance even when zero rows changed');
+    assert.equal(
+      db.prepare("SELECT fetched_at FROM putusan_perkara WHERE nomor_perkara = '10/Pdt.G/2018/PN Ntn'").get().fetched_at,
+      initialPutusanFetch
+    );
+    assert.equal(
+      db.prepare("SELECT fetched_at FROM jadwal_sidang WHERE nomor_perkara = '1/Pid.B/2026/PN Ntn'").get().fetched_at,
+      initialJadwalFetch
+    );
+
+    // Drop triggers and change 1 field on the old 2018 case — it MUST update immediately
+    db.exec('DROP TRIGGER block_rewrite_putusan; DROP TRIGGER block_rewrite_jadwal;');
+    const updatedOldCase = {
+      ...oldCase,
+      perkara: [
+        { ...oldCase.perkara[0], proses_terakhir_text: 'PK Terdaftar' },
+        oldCase.perkara[1]
+      ]
+    };
+    service.readSource = async () => updatedOldCase;
+    await service.saveToDatabase(await service.fetchSIPPData());
+    assert.equal(
+      db.prepare("SELECT sipp_status FROM perkara WHERE nomor_perkara = '10/Pdt.G/2018/PN Ntn'").get().sipp_status,
+      'PK Terdaftar'
+    );
+    assert.equal(
+      db.prepare("SELECT fetched_at FROM jadwal_sidang WHERE nomor_perkara = '1/Pid.B/2026/PN Ntn'").get().fetched_at,
+      initialJadwalFetch,
+      'unchanged 2026 case jadwal must remain untouched'
+    );
+  } finally { db.close(); }
+});

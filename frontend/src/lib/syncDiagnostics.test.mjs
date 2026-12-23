@@ -7,7 +7,9 @@ import { parse, compileScript } from '@vue/compiler-sfc';
 import {
     classifyStageDiagnostics,
     summarizeStageMutations,
-    computeStageProgress
+    computeStageProgress,
+    isEisCoreTable,
+    isUpstreamSchemaDriftError
 } from './syncDiagnostics.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -17,12 +19,19 @@ test('classifyStageDiagnostics groups errors into actionable buckets', () => {
         { id: '1', kind: 'error', failed: true, table: 'Persiapan', message: "error in your SQL syntax near '672948.sinkronisasi'" },
         { id: '2', kind: 'sja', failed: true, table: 'perkara_pk', error: "Definition mismatch for 'varchar(500)' column" },
         { id: '3', kind: 'sja', failed: true, table: 'jenis_biaya', error: 'HTTP Error 502 gateway timeout' },
-        { id: '4', kind: 'mis', failed: false, table: 'perkara', outcome: 'accepted' }
+        { id: '4', kind: 'sja', failed: true, table: 'ecourt_pengacara', error: "The server, while acting as a gateway or proxy, received an invalid response from the upstream server. - Could not get FIELD information for 'ecourt_pengacara' in the TARGET database" },
+        { id: '5', kind: 'mis', failed: false, table: 'perkara', outcome: 'accepted' }
     ]);
     assert.equal(groups.length, 3);
-    assert.deepEqual(groups.map(g => g.key), ['vendor_sql', 'schema_mismatch', 'network_tunnel']);
+    assert.deepEqual(groups.map(g => g.key), ['vendor_sql', 'upstream_schema_drift', 'network_tunnel']);
     assert.deepEqual(groups[0].tables, ['Persiapan']);
     assert.equal(groups[1].count, 1);
+    assert.equal(groups[2].count, 2);
+    assert.deepEqual(groups[2].tables, ['jenis_biaya', 'ecourt_pengacara']);
+    assert.equal(isEisCoreTable('perkara_proses'), true);
+    assert.equal(isEisCoreTable('usulan_kurator'), false);
+    assert.equal(isUpstreamSchemaDriftError("Field count not equal for 'perkara_pk' table"), true);
+    assert.equal(isUpstreamSchemaDriftError("The server, while acting as a gateway - Could not get FIELD information"), false);
 });
 
 test('summarizeStageMutations aggregates SJA inserts/updates/deletes and MIS row growth', () => {

@@ -248,9 +248,10 @@ async function reconcileEisPeriod({
                         tidak: cohort.tidak,
                         unknown: 0
                     };
+                    fixedAfterSnapshot = cohort.recordedAfterSnapshotCount ?? 0;
                     for (const h of cohort.rows || []) {
                         const isIssue = (!h.recorded && !h.upcoming) || (h.missingFields?.length > 0);
-                        if (!isIssue) continue;
+                        if (!isIssue && !h.recordedAfterSnapshot) continue;
                         pushCase({
                             id: h.id,
                             nomorPerkara: h.nomorPerkara,
@@ -260,14 +261,18 @@ async function reconcileEisPeriod({
                             js: h.js,
                             hasWaContact: h.hasWaContact,
                             eventAt: h.tanggal,
-                            comparisonAt: null,
-                            state: 'review',
-                            fixable: true,
-                            updatedAfterSnapshot: false,
-                            deltaBadge: !h.recorded ? 'Saksi belum diinput' : 'Kolom saksi kurang',
-                            note: !h.recorded
-                                ? `Sidang ${h.tanggal} (${h.agenda || 'saksi'}) belum memiliki catatan saksi bernama.`
-                                : `Catatan saksi belum lengkap: ${h.missingFields.join(', ')}.`
+                            comparisonAt: h.firstWitnessInputAt ? String(h.firstWitnessInputAt).slice(0, 10) : null,
+                            state: isIssue ? 'review' : 'matched',
+                            fixable: isIssue,
+                            updatedAfterSnapshot: Boolean(h.recordedAfterSnapshot),
+                            deltaBadge: !isIssue && h.recordedAfterSnapshot
+                                ? 'Pasca-snapshot'
+                                : !h.recorded ? 'Saksi belum diinput' : 'Kolom saksi kurang',
+                            note: !isIssue && h.recordedAfterSnapshot
+                                ? `Saksi diinput setelah snapshot EIS (${String(h.firstWitnessInputAt || '').replace('T', ' ').slice(0, 16)} WIB); menunggu sinkron MIS & pembaruan EIS.`
+                                : !h.recorded
+                                    ? `Sidang ${h.tanggal} (${h.agenda || 'saksi'}) belum memiliki catatan saksi bernama.`
+                                    : `Catatan saksi belum lengkap: ${h.missingFields.join(', ')}.`
                         });
                     }
                 } else if (normLabel === 'dokumen elektronik berita acara sidang' && idx === 0 && sippAvailable && batchResult.audits?.bas) {
@@ -337,7 +342,8 @@ async function reconcileEisPeriod({
                         };
                         fixedAfterSnapshot = ctx.fixedAfterSnapshotCount ?? 0;
                         for (const r of ctx.rows || []) {
-                            if (r.state !== 'review' && !(r.updatedAfterSnapshot && r.state === 'matched')) continue;
+                            const isUnassessedWithEis = r.state === 'unknown' && eisCounts.jumlah !== null && eisCounts.jumlah > 0 && localCounts.jumlah === 0;
+                            if (r.state !== 'review' && !(r.updatedAfterSnapshot && r.state === 'matched') && !isUnassessedWithEis) continue;
                             pushCase({
                                 id: r.id,
                                 nomorPerkara: r.nomorPerkara,
@@ -387,10 +393,15 @@ async function reconcileEisPeriod({
                             misTables: misExcess
                         };
                     } else if (fixedAfterSnapshot > 0 && differing) {
+                        const matchedAtSnap =
+                            (eisCounts.jumlah === null || eisCounts.jumlah === localCounts.jumlah) &&
+                            (eisCounts.tidak === null || localCounts.tidak + fixedAfterSnapshot === eisCounts.tidak);
                         partDiagnosis = {
                             code: 'fixed_waiting_eis',
                             tone: 'info',
-                            label: `${fixedAfterSnapshot} diperbaiki lokal · menunggu EIS`
+                            label: matchedAtSnap
+                                ? `Cocok di snapshot (${fixedAfterSnapshot} diisi pasca-snapshot · tunggu EIS)`
+                                : `${fixedAfterSnapshot} diperbaiki lokal · menunggu EIS`
                         };
                     } else if (localCounts && hasEisNumbers && !differing) {
                         partDiagnosis = {
@@ -399,14 +410,22 @@ async function reconcileEisPeriod({
                             label: 'Cocok 100% dengan EIS'
                         };
                     } else if (differing) {
-                        const diffs = [];
-                        if (eisCounts.jumlah !== null && eisCounts.jumlah !== localCounts.jumlah) diffs.push(`Jml ${localCounts.jumlah - eisCounts.jumlah > 0 ? '+' : ''}${localCounts.jumlah - eisCounts.jumlah}`);
-                        if (eisCounts.tidak !== null && eisCounts.tidak !== localCounts.tidak) diffs.push(`Tidak ${localCounts.tidak - eisCounts.tidak > 0 ? '+' : ''}${localCounts.tidak - eisCounts.tidak}`);
-                        partDiagnosis = {
-                            code: 'diff',
-                            tone: 'warn',
-                            label: `Selisih lokal vs EIS (${diffs.join(', ')})`
-                        };
+                        if (localCounts.jumlah === 0 && localCounts.unknown > 0 && eisCounts.jumlah > 0) {
+                            partDiagnosis = {
+                                code: 'missing_reference',
+                                tone: 'warn',
+                                label: `${localCounts.unknown} perkara tgl acuan kosong`
+                            };
+                        } else {
+                            const diffs = [];
+                            if (eisCounts.jumlah !== null && eisCounts.jumlah !== localCounts.jumlah) diffs.push(`Jml ${localCounts.jumlah - eisCounts.jumlah > 0 ? '+' : ''}${localCounts.jumlah - eisCounts.jumlah}`);
+                            if (eisCounts.tidak !== null && eisCounts.tidak !== localCounts.tidak) diffs.push(`Tidak ${localCounts.tidak - eisCounts.tidak > 0 ? '+' : ''}${localCounts.tidak - eisCounts.tidak}`);
+                            partDiagnosis = {
+                                code: 'diff',
+                                tone: 'warn',
+                                label: `Selisih lokal vs EIS (${diffs.join(', ')})`
+                            };
+                        }
                     } else if (localCounts && !hasEisNumbers) {
                         partDiagnosis = {
                             code: 'unrated',

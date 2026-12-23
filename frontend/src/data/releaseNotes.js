@@ -1,4 +1,4 @@
-export const CURRENT_VERSION = 'v0.2.4'
+export const CURRENT_VERSION = 'v0.2.5'
 
 export const APP_CREDITS = {
     author: 'Faris',
@@ -39,10 +39,26 @@ export const APP_QUICK_NOTES = {
 
 export const RELEASE_HISTORY = [
     {
-        version: 'v0.2.4',
-        date: '17 Desember 2026',
+        version: 'v0.2.5',
+        date: '23 Desember 2026',
         badge: 'Terbaru',
         badgeTone: 'accent',
+        summary: 'Overhaul kartu bukti PNG Si Cepu ramah layar HP & bot WA 2-arah (08:00 & 15:00, All-Clear seketika, DM & reply cepat), percepatan sinkron paralel 2 gelombang tanpa ubah file vendor SJA/XML, content-hash diffing auto-sync 10 menit, diagnostik selisih EIS, serta overhaul UI mobile & decluttering menyeluruh.',
+        changes: [
+            { tag: 'BARU', tone: 'cobalt', text: 'Bot WhatsApp Si Cepu (Bukti Gambar PNG & Simplicity): kartu bukti PNG portrait-friendly (760px × 2x) dengan checklist faktual OK/BELUM per perkara, pengelompokan per Panitera Pengganti, cap waktu DATA SIPP, stempel belum update sejak pagi, kartu hijau PNG All-Clear otomatis di jam berapa pun (sidang + BHT/Inzage/Tahanan/Minutasi/Upaya Hukum), skip otomatis slot 15:00 bila sudah tuntas, 4 perintah utama + japri DM + reply cepat (ok <nomor>), 3 preset (Ringkas 08:00 & 15:00, Ketat EIS, Manual Saja), tombol Salin Gambar & Unduh PNG per perkara, penghapusan dead-code HTML Puppeteer, serta graceful shutdown WA pada SIGTERM/SIGINT.' },
+            { tag: 'BARU', tone: 'cobalt', text: 'Percepatan & Keandalan Monitoring Sinkron (tanpa mengubah SJA.exe maupun XML vendor): jalur paralel 2 gelombang (MA + Web) → (PT-Kepri + MIS), MIS Badilum newest-first + fast probe bulan berjalan + split-queue concurrency, mode Sinkron Kilat EIS (~33 tabel inti via XML temporer read-only), auto-retry selektif tabel gagal hingga tuntas, pre-warm Xvfb/wineserver CentOS, perbaikan false-alarm selisih SJA, dan penghapusan kartu ekspor XML/CSV.' },
+            { tag: 'EIS', tone: 'success', text: 'Auto-Sync 10 Menit Lokal Lebih Cepat & Real-Time: content-hash diffing di SQLite (sippSyncService) melewati penulisan ulang perkara identik tanpa melewatkan 1 perubahan pun termasuk perkara lama, penyatuan jadwal 10 menit Dashboard + Si Cepu + Monitoring EIS secara paralel, serta pembaruan real-time di antarmuka.' },
+            { tag: 'EIS', tone: 'success', text: 'Diagnostik Selisih Monitoring EIS: pemetaan langsung penyebab selisih antara angka resmi EIS Badilum dan SIPP lokal serta penataan tab Bisa Diperbaiki sebagai tampilan utama.' },
+            { tag: 'UI', tone: 'cyan', text: 'Overhaul UI Mobile & Decluttering Lintas Modul: penyederhanaan Dashboard, Si Cepu, Monitoring EIS, Monitoring Sinkron, Laporan, dan Kasir bebas kotak clutter, z-index modal aman di HP, guard anti-zoom iOS 16px, serta tata letak kartu vertikal responsif.' },
+            { tag: 'BARU', tone: 'cobalt', text: 'Peningkatan Bot WA Natural & Kartu PNG: singkatan (sdh/udh/beres semua), multi-perkara (sudah 56 57), balas emoji (👍/✅), sapaan DM, perintah baru (!cepu besok, kemarin, bas, putusan, kritis, cari, daftar, batal, jeda), pairing code 8 digit, snooze multi-hari (1-5h), catch-up 30 menit + auto-retry, webhook admin offline, toggle metrik positif mingguan, serta upgrade kartu PNG (hero banner ringkas, nomor perkara ter-highlight, mode auto-compact >5 baris).' },
+            { tag: 'UI', tone: 'cyan', text: '29 Penyempurnaan Declutter & Animasi UI: header modal pratinjau WA 1 baris + optgroup cakupan, DetailPanel header flat aksen atas 3px + transisi ↑/↓ + Minutasi ringkas, PerkaraTable kolom Anon & No lebih tenang + quick preview 140ms, TopBar cross-fade + LiveIndicator ringkas, penyatuan filter & chip ringkasan Laporan + highlight riwayat export, bar saldo horizontal tunggal + optgroup buku di KasirView, kartu statis flat hairline, micro-press taktil, transisi tema 200ms, dan shape-matched skeleton loaders.' }
+        ]
+    },
+    {
+        version: 'v0.2.4',
+        date: '17 Desember 2026',
+        badge: 'Rilis',
+        badgeTone: 'muted',
         summary: 'Migrasi penuh renderer kartu WA Si Cepu ke @resvg/resvg-wasm (tanpa Chromium/Puppeteer), pendeteksian Inzage/Upaya Hukum/Verstek/Delegasi/Eksekusi yang lebih akurat, panel rekonsiliasi Monitoring EIS, penguatan Monitoring Sinkron, serta pemolesan UI dan animasi.',
         changes: [
             { tag: 'BARU', tone: 'cobalt', text: 'Renderer kartu PNG WhatsApp Si Cepu berbasis @resvg/resvg-wasm + font Geist TTF terbundel tanpa ketergantungan Puppeteer/Chromium (identik & ringan di Windows maupun CentOS 7), dilengkapi paginasi dinamis berbasis tinggi piksel, chip tahapan upaya hukum, tabel terpisah Delegasi Masuk, banner Selesai sejak pagi, dan pengingat ulang 16:00 WIB pintar (quoted bump bila temuan identik dengan 15:00 WIB).' },

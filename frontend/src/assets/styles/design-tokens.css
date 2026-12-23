@@ -11,6 +11,7 @@ body {
   padding: 0;
   background: var(--bg);
   color: var(--text);
+  transition: background-color 200ms ease, color 200ms ease, border-color 200ms ease;
 }
 
 html[data-mode="dark"] {
@@ -88,11 +89,11 @@ body::-webkit-scrollbar-thumb:hover,
   width: 100%;
   height: 100vh;
   font-family: var(--font-sans);
-  font-size: 0.94rem;
+  font-size: 0.96rem;
   color: var(--text);
   background: var(--gradient-bg);
   overflow: hidden;
-  line-height: 1.5;
+  line-height: 1.55;
   letter-spacing: 0;
   text-rendering: optimizeLegibility;
 }
@@ -167,7 +168,7 @@ body::-webkit-scrollbar-thumb:hover,
 
 .ns-brand-text { display: flex; flex-direction: column; gap: 0; min-width: 0; }
 .ns-brand-title { font-size: 0.9375rem; font-weight: 700; letter-spacing: 0; }
-.ns-brand-sub { font-size: 0.71875rem; color: var(--text-3); letter-spacing: 0.02em; text-transform: uppercase; }
+.ns-brand-sub { font-size: 0.75rem; color: var(--text-3); letter-spacing: 0.02em; text-transform: uppercase; }
 
 .ns-nav { position: relative; display: flex; flex-direction: column; gap: 2px; flex: 1; overflow-y: auto; }
 .ns-nav::-webkit-scrollbar { width: 4px; }
@@ -233,7 +234,7 @@ body::-webkit-scrollbar-thumb:hover,
 .ns-nav-icon { display: grid; place-items: center; flex-shrink: 0; color: #9CB2D1; transition: color 150ms; }
 .ns-nav-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ns-nav-badge {
-  font-size: 0.65625rem; font-weight: 700; letter-spacing: 0.03em; text-transform: uppercase;
+  font-size: 0.75rem; font-weight: 700; letter-spacing: 0.03em; text-transform: uppercase;
   padding: 2px 6px; border-radius: 4px;
   background: var(--accent-soft); color: var(--accent);
 }
@@ -265,13 +266,13 @@ body::-webkit-scrollbar-thumb:hover,
 .ns-avatar {
   width: 32px; height: 32px; border-radius: 50%;
   background: linear-gradient(135deg, var(--accent), var(--accent-2));
-  color: white; font-size: 0.6875rem; font-weight: 700;
+  color: white; font-size: 0.75rem; font-weight: 700;
   display: grid; place-items: center; flex-shrink: 0;
   letter-spacing: 0.02em;
 }
 .ns-user-info { flex: 1; min-width: 0; }
 .ns-user-name { font-size: 0.8125rem; font-weight: 700; }
-.ns-user-role { font-size: 0.71875rem; color: var(--text-3); }
+.ns-user-role { font-size: 0.75rem; color: var(--text-3); }
 .ns-collapse-btn { margin-left: auto; }
 .ns-expand-btn { width: 100%; }
 .is-collapsed .ns-user-card { padding: 4px; justify-content: center; }
@@ -457,15 +458,16 @@ body::-webkit-scrollbar-thumb:hover,
 .ns-filter-chip { position: relative; }
 .ns-chip-btn {
   display: inline-flex; align-items: center; gap: 6px;
-  height: 36px; padding: 0 13px;
+  min-height: 36px; height: 36px; padding: 0 13px;
   background: var(--control-bg, var(--surface-2));
   border: 1px solid var(--control-border, var(--border));
   box-shadow: var(--control-shadow, none);
   border-radius: 8px;
   font: inherit; font-size: 0.88rem; color: var(--text);
   cursor: pointer;
-  transition: all 150ms;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, box-shadow 150ms ease, transform 80ms ease;
 }
+.ns-chip-btn:active:not(:disabled) { transform: scale(0.97); }
 .ns-chip-btn:hover { border-color: var(--p3-cyan, var(--accent)); }
 .ns-chip-btn.is-open { border-color: var(--p3-cyan, var(--accent)); box-shadow: 0 0 0 3px var(--accent-soft); }
 .ns-chip-label { color: var(--text-3); font-weight: 500; }
@@ -509,10 +511,10 @@ body::-webkit-scrollbar-thumb:hover,
   border: 1px solid transparent; border-radius: 8px; cursor: pointer;
   font: inherit; font-size: 0.86rem; font-weight: 600;
   text-decoration: none; white-space: nowrap;
-  transition: all 150ms var(--p3-ease, ease);
+  transition: background-color 150ms var(--p3-ease, ease), border-color 150ms var(--p3-ease, ease), color 150ms var(--p3-ease, ease), box-shadow 150ms var(--p3-ease, ease), transform 80ms ease;
 }
 .ns-btn-sm {
-  height: 30px; padding: 0 10px; border-radius: 7px; font-size: 0.8rem;
+  height: 30px; padding: 0 10px; border-radius: 8px; font-size: 0.8rem;
 }
 .ns-btn:disabled { opacity: 0.6; cursor: not-allowed; }
 .ns-btn-primary,
@@ -1025,7 +1027,7 @@ html.ns-reduced-motion .ns-pop-leave-active {
   padding: 2px 11px;
   clip-path: polygon(6px 0, 100% 0, calc(100% - 6px) 100%, 0 100%);
   font-family: var(--font-mono);
-  font-size: 0.72rem;
+  font-size: 0.75rem;
   font-weight: 700;
   letter-spacing: 0.03em;
   text-transform: uppercase;
@@ -1118,7 +1120,7 @@ details[open] > :not(summary) {
 }
 
 [data-mode="light"] :is(.ns-c-big-card, .ns-c-mini-card, .ns-c-avg-card, .ns-c-page-stats-strip, .ns-register, .sc-card, .sc-kpi, .sc-cat-card, .sc-table-wrap, .eis-hero, .eis-register, .sync-last-bar, .sync-detail) {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), var(--card-shadow);
+  box-shadow: none;
 }
 
 .ns-detail-head {
@@ -1191,7 +1193,7 @@ details[open] > :not(summary) {
   background: var(--surface-2);
   border: 1.5px solid var(--border);
   color: var(--text-3);
-  font-size: 0.6875rem; font-weight: 600;
+  font-size: 0.75rem; font-weight: 600;
   flex-shrink: 0;
 }
 .ns-timeline-step.is-done .ns-timeline-marker {
@@ -1204,7 +1206,7 @@ details[open] > :not(summary) {
 .ns-timeline-content { display: flex; flex-direction: column; }
 .ns-timeline-label { font-size: 0.8125rem; font-weight: 500; }
 .ns-timeline-step:not(.is-done):not(.is-current) .ns-timeline-label { color: var(--text-3); }
-.ns-timeline-meta { font-size: 0.6875rem; color: var(--accent); margin-top: 1px; }
+.ns-timeline-meta { font-size: 0.75rem; color: var(--accent); margin-top: 1px; }
 .ns-timeline-line {
   position: absolute; left: 12.5px; top: 26px; width: 1.5px; height: 20px;
   background: var(--border);
@@ -1252,12 +1254,18 @@ details[open] > :not(summary) {
 /* Button press effect */
 .ns-btn {
   position: relative;
-  transition: transform var(--duration-fast) var(--ease-out-cubic),
-              box-shadow var(--duration-fast) var(--ease-out-cubic);
+  transition: transform 80ms ease,
+              box-shadow var(--duration-fast) var(--ease-out-cubic),
+              background-color var(--duration-fast) var(--ease-out-cubic),
+              border-color var(--duration-fast) var(--ease-out-cubic),
+              color var(--duration-fast) var(--ease-out-cubic);
 }
 
-.ns-btn:active:not(:disabled) {
-  transform: scale(0.98);
+.ns-btn:active:not(:disabled),
+.ns-icon-btn:active:not(:disabled),
+.ns-summary-chip:active:not(:disabled),
+.sc-chip:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 /* Card hover effect */
@@ -1532,7 +1540,7 @@ details[open] > :not(summary) {
   border-radius: 20px;
   background: var(--surface);
   color: var(--text2);
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
   font-weight: 500;
   cursor: pointer;
   transition: all 150ms;
@@ -1559,7 +1567,7 @@ details[open] > :not(summary) {
   padding: 0 5px;
   background: rgba(0, 0, 0, 0.1);
   border-radius: 10px;
-  font-size: 0.65625rem;
+  font-size: 0.75rem;
   font-weight: 600;
 }
 
@@ -1576,7 +1584,7 @@ details[open] > :not(summary) {
   border: 1px solid var(--border);
   border-radius: 4px;
   background: var(--surface2);
-  font-size: 0.65625rem;
+  font-size: 0.75rem;
   font-weight: 500;
   font-family: var(--font-mono);
   color: var(--text3);
@@ -1667,6 +1675,53 @@ details[open] > :not(summary) {
 :where(button, a, input, select, textarea, summary, [tabindex]):focus-visible {
   outline: 2px solid var(--p3-cyan, var(--accent));
   outline-offset: 2px;
+  border-radius: 6px;
+}
+
+/* Smooth theme surface color transitions */
+.ns-app,
+.ns-sidebar,
+.ns-topbar-c,
+.ns-panel,
+.ns-table-card,
+.ns-toolbar {
+  transition: background-color 200ms ease, color 200ms ease, border-color 200ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html,
+  body,
+  .ns-app,
+  .ns-sidebar,
+  .ns-topbar-c,
+  .ns-panel,
+  .ns-table-card,
+  .ns-toolbar {
+    transition: none;
+  }
+  .ns-btn:active:not(:disabled),
+  .ns-chip-btn:active:not(:disabled),
+  .ns-icon-btn:active:not(:disabled),
+  .ns-summary-chip:active:not(:disabled),
+  .sc-btn:active:not(:disabled),
+  .sc-chip:active:not(:disabled) {
+    transform: none !important;
+  }
+}
+
+html.ns-reduced-motion,
+html.ns-reduced-motion body,
+html.ns-reduced-motion .ns-app,
+html.ns-reduced-motion .ns-sidebar,
+html.ns-reduced-motion .ns-topbar-c,
+html.ns-reduced-motion .ns-panel,
+html.ns-reduced-motion .ns-table-card,
+html.ns-reduced-motion .ns-toolbar {
+  transition: none;
+}
+
+html.ns-reduced-motion :is(.ns-btn, .ns-chip-btn, .ns-icon-btn, .ns-summary-chip, .sc-btn, .sc-chip):active:not(:disabled) {
+  transform: none !important;
 }
 
 :where(button, a, input, select, textarea, summary, [tabindex]):focus:not(:focus-visible) {

@@ -171,12 +171,12 @@ const artUrl = `${import.meta.env.BASE_URL}art/victory-clear-banner.png`
     }
 }
 
-:global(html.ns-reduced-motion) .ns-victory-banner,
-:global(html.ns-reduced-motion) .ns-victory-slash {
+html.ns-reduced-motion .ns-victory-banner,
+html.ns-reduced-motion .ns-victory-slash {
     animation: none !important;
 }
 
-:global(html.ns-reduced-motion) .ns-victory-slash {
+html.ns-reduced-motion .ns-victory-slash {
     display: none;
 }
 </style>

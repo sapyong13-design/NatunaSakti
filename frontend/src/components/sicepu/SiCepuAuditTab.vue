@@ -5,6 +5,8 @@ import TacticalEmptyArt from '../art/TacticalEmptyArt.vue'
 import VictoryClearBanner from '../art/VictoryClearBanner.vue'
 import AnimatedNumber from './AnimatedNumber.vue'
 import { useCopyText } from '../../composables/useCopyText'
+import { useToast } from '../../composables/useToast'
+import { previewSiCepuCaseImage } from '../../lib/sicepuApi'
 import {
     buildSingleCaseWaSummary,
     docTagClass,
@@ -38,9 +40,36 @@ const bhtScrolled = ref(false)
 const auditScrolled = ref(false)
 const bhtSectionRef = ref(null)
 const inzageSectionRef = ref(null)
+const detentionSectionRef = ref(null)
 const auditToolbarRef = ref(null)
 const showSafeSlaTray = ref(false)
 const { copiedKey, copyText } = useCopyText()
+const toast = useToast()
+const pngBusyKey = ref(null)
+
+async function downloadCasePng(entry) {
+    if (!entry?.nomor_perkara || pngBusyKey.value) return
+    pngBusyKey.value = entry.key
+    try {
+        const res = await previewSiCepuCaseImage(entry.nomor_perkara)
+        if (!res?.imageDataUrl) throw new Error('Gambar belum tersedia')
+        const a = document.createElement('a')
+        a.href = res.imageDataUrl
+        a.download = `sicepu-${String(entry.nomor_perkara).replace(/[^\w.-]+/g, '_')}.png`
+        document.body.appendChild(a)
+        a.click()
+        a.remove()
+        toast.success(`Bukti PNG ${entry.nomor_perkara} diunduh`)
+    } catch (err) {
+        toast.error(err.message || 'Gagal membuat gambar bukti')
+    } finally {
+        pngBusyKey.value = null
+    }
+}
+
+const activeAuditCategories = computed(() =>
+    (props.auditCategories || []).filter(cat => (props.auditSummary?.byCategory?.[cat.id]?.cases || 0) > 0)
+)
 
 const bhtIsSafe = computed(() => !(props.audit?.bhtReminders?.length) && Boolean(props.audit?.bhtUpcoming?.length))
 const inzageIsSafe = computed(() => !(props.audit?.inzageReminders?.length))
@@ -55,7 +84,11 @@ function openSlaSection(sectionType) {
             showSafeSlaTray.value = true
             return
         }
-        scrollToSection(bhtSectionRef, !props.audit?.bhtReminders?.length && !props.audit?.bhtUpcoming?.length ? 'C_minutasi_bht' : null)
+        if (bhtSectionRef.value) {
+            scrollToSection(bhtSectionRef)
+        } else {
+            scrollToSection(auditToolbarRef, 'C_minutasi_bht')
+        }
         return
     }
     if (inzageIsSafe.value) {
@@ -323,37 +356,18 @@ function groupCaseFindings(findings = []) {
 
 <template>
     <div class="sc-panel">
-        <!-- 6-Tile Category Strip (hover shows description) -->
-        <div class="sc-cat-grid">
+        <!-- Ringkasan Operasional: Penahanan Kritis, BHT & Inzage -->
+        <div class="sc-telemetry-strip sc-audit-telemetry" aria-label="Ringkasan status operasional BHT, Inzage, dan Penahanan">
             <button
-                v-for="cat in auditCategories"
-                :key="cat.id"
+                v-if="audit?.detentionReminders?.length"
                 type="button"
-                class="sc-cat-card"
-                :class="{
-                    'is-active': auditCategoryFilter === cat.id,
-                    'is-empty-cat': (auditSummary.byCategory?.[cat.id]?.cases || 0) === 0,
-                    'is-cat-critical': (auditSummary.byCategory?.[cat.id]?.critical || 0) > 0,
-                    'is-cat-active-count': (auditSummary.byCategory?.[cat.id]?.cases || 0) > 0 && !(auditSummary.byCategory?.[cat.id]?.critical > 0)
-                }"
-                :title="cat.description"
-                @click="auditCategoryFilter = auditCategoryFilter === cat.id ? 'all' : cat.id"
+                class="sc-telemetry-item is-tone-danger has-findings"
+                title="Lompat ke daftar Penahanan Kritis"
+                @click="scrollToSection(detentionSectionRef)"
             >
-                <div class="sc-cat-head">
-                    <span class="sc-cat-title">{{ cat.shortLabel }}</span>
-                    <span v-if="(auditSummary.byCategory?.[cat.id]?.critical || 0) > 0" class="sc-badge is-danger">
-                        {{ auditSummary.byCategory[cat.id].critical }} kritis
-                    </span>
-                </div>
-                <div class="sc-cat-num">
-                    <strong><AnimatedNumber :value="auditSummary.byCategory?.[cat.id]?.cases || 0" /></strong>
-                    <span>perkara ({{ auditSummary.byCategory?.[cat.id]?.findings || 0 }})</span>
-                </div>
+                <span>Penahanan</span>
+                <AnimatedNumber :value="audit.detentionReminders.length" class="sc-telemetry-val" />
             </button>
-        </div>
-
-        <!-- Ringkasan Kepatuhan BHT, Inzage & Upaya Hukum -->
-        <div class="sc-telemetry-strip sc-audit-telemetry" aria-label="Ringkasan BHT, Inzage, dan Upaya Hukum">
             <button
                 type="button"
                 class="sc-telemetry-item"
@@ -375,16 +389,6 @@ function groupCaseFindings(findings = []) {
                 <span>Inzage</span>
                 <AnimatedNumber :value="audit?.inzageReminders?.length || 0" class="sc-telemetry-val" />
                 <span v-if="inzageIsSafe" class="sc-sla-chip is-safe">Aman{{ audit?.inzageMonitoring?.length ? ` · ${audit.inzageMonitoring.length}` : '' }}</span>
-            </button>
-            <button
-                type="button"
-                class="sc-telemetry-item"
-                :class="{ 'is-active': auditCategoryFilter === 'D_upaya_hukum' }"
-                title="Filter &amp; lompat ke temuan Upaya Hukum"
-                @click="scrollToSection(auditToolbarRef, 'D_upaya_hukum')"
-            >
-                <span>Upaya Hukum</span>
-                <AnimatedNumber :value="auditSummary.activeAppealsCount ?? ((audit?.inzageReminders?.length || 0) + (audit?.inzageMonitoring?.length || 0))" class="sc-telemetry-val" />
             </button>
 
             <div v-if="bhtIsSafe || inzageIsSafe" class="sc-audit-sla-actions">
@@ -470,7 +474,7 @@ function groupCaseFindings(findings = []) {
         </div>
 
         <!-- Priority Detention Strip -->
-        <div v-if="audit?.detentionReminders?.length" class="sc-bht-strip is-danger-strip">
+        <div v-if="audit?.detentionReminders?.length" ref="detentionSectionRef" class="sc-bht-strip is-danger-strip">
             <div class="sc-bht-strip-main">
                 <span class="sc-badge is-danger">Penahanan Kritis ({{ audit.detentionReminders.length }})</span>
                 <span
@@ -892,14 +896,6 @@ function groupCaseFindings(findings = []) {
                     1×24j ({{ auditSummary.retrospectiveFindings ?? 0 }})
                 </button>
                 <button
-                    type="button"
-                    class="sc-pill"
-                    :class="{ 'is-active': auditCategoryFilter === 'D_upaya_hukum' }"
-                    @click="auditCategoryFilter = auditCategoryFilter === 'D_upaya_hukum' ? 'all' : 'D_upaya_hukum'"
-                >
-                    Inzage &amp; Upaya ({{ auditSummary.byCategory?.D_upaya_hukum?.cases ?? 0 }})
-                </button>
-                <button
                     v-if="hasActiveAuditFilters"
                     type="button"
                     class="sc-btn sc-btn-sm sc-btn-ghost"
@@ -955,6 +951,36 @@ function groupCaseFindings(findings = []) {
                     </div>
                 </div>
             </div>
+        </div>
+
+        <div v-if="activeAuditCategories.length > 0" class="sc-cat-chips" role="group" aria-label="Filter kategori EIS">
+            <button
+                type="button"
+                class="sc-cat-chip"
+                :class="{ 'is-active': auditCategoryFilter === 'all' }"
+                :aria-pressed="auditCategoryFilter === 'all'"
+                @click="auditCategoryFilter = 'all'"
+            >
+                <span>Semua</span>
+                <span class="sc-cat-chip-count">{{ auditSummary.totalCases || 0 }}</span>
+            </button>
+            <button
+                v-for="cat in activeAuditCategories"
+                :key="cat.id"
+                type="button"
+                class="sc-cat-chip"
+                :class="{
+                    'is-active': auditCategoryFilter === cat.id,
+                    'is-critical': (auditSummary.byCategory?.[cat.id]?.critical || 0) > 0
+                }"
+                :aria-pressed="auditCategoryFilter === cat.id"
+                :title="`${cat.description} (${auditSummary.byCategory?.[cat.id]?.findings || 0} temuan)`"
+                @click="auditCategoryFilter = auditCategoryFilter === cat.id ? 'all' : cat.id"
+            >
+                <span v-if="(auditSummary.byCategory?.[cat.id]?.critical || 0) > 0" class="sc-cat-chip-dot" aria-hidden="true" />
+                <span>{{ cat.shortLabel }}</span>
+                <span class="sc-cat-chip-count">{{ auditSummary.byCategory?.[cat.id]?.cases || 0 }}</span>
+            </button>
         </div>
 
         <div v-if="missingWaNames.length > 0 && audit?.hasSnapshot" class="sc-wa-hint-bar">
@@ -1061,6 +1087,17 @@ function groupCaseFindings(findings = []) {
                                     @click.stop="copyText(buildSingleCaseWaSummary(entry, { mode: 'audit' }), `wa-audit-${entry.key}`)"
                                 >
                                     <Icon :name="copiedKey === `wa-audit-${entry.key}` ? 'check' : 'bell'" :size="12" />
+                                </button>
+                                <button
+                                    v-if="entry.nomor_perkara"
+                                    type="button"
+                                    class="sc-copy-btn sc-png-btn"
+                                    :disabled="pngBusyKey === entry.key"
+                                    title="Unduh bukti gambar PNG perkara ini"
+                                    :aria-label="`Unduh PNG ${entry.nomor_perkara}`"
+                                    @click.stop="downloadCasePng(entry)"
+                                >
+                                    {{ pngBusyKey === entry.key ? '…' : 'PNG' }}
                                 </button>
                             </div>
                             <div class="sc-meta-line sc-mt">

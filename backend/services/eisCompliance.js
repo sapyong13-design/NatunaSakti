@@ -109,7 +109,84 @@ function docExt(docPath) {
 }
 
 
-function assessCompliance(mode, row) {
+const MISSING_PRESENCE_NOTES = {
+    bht: row => ({
+        note: `Tanggal BHT belum diisi di SIPP${row.event_at ? ` (Putus ${String(row.event_at).slice(0, 10)})` : ''}.`,
+        deltaBadge: 'BHT belum diisi'
+    }),
+    'kasasi-memory': row => ({
+        note: row.delivered_at
+            ? `Tanggal penerimaan memori kasasi masih kosong di SIPP, padahal tanggal penyerahan sudah terisi (${String(row.delivered_at).slice(0, 10)}).`
+            : `Tanggal penerimaan memori kasasi belum diisi di SIPP${row.event_at ? ` (Permohonan ${String(row.event_at).slice(0, 10)})` : ''}.`,
+        deltaBadge: row.delivered_at ? 'Tgl terima kosong' : 'Memori belum diterima'
+    }),
+    'pk-memory': row => ({
+        note: `Tanggal penerimaan memori PK belum diisi di SIPP${row.event_at ? ` (Permohonan ${String(row.event_at).slice(0, 10)})` : ''}.`,
+        deltaBadge: 'Memori PK kosong'
+    }),
+    'pk-counter': row => ({
+        note: `Tanggal penerimaan kontra memori PK belum diisi di SIPP${row.event_at ? ` (Permohonan ${String(row.event_at).slice(0, 10)})` : ''}.`,
+        deltaBadge: 'Kontra PK kosong'
+    }),
+    dakwaan: () => ({
+        note: 'Dokumen elektronik Dakwaan/Petitum belum diunggah di SIPP.',
+        deltaBadge: 'E-Doc kosong'
+    }),
+    'tuntutan-doc': () => ({
+        note: 'Dokumen elektronik Tuntutan belum diunggah di SIPP.',
+        deltaBadge: 'Tuntutan kosong'
+    }),
+    'putusan-doc': () => ({
+        note: 'Dokumen elektronik Putusan Akhir/Penetapan belum diunggah di SIPP.',
+        deltaBadge: 'Putusan kosong'
+    }),
+    'putusan-anonim': () => ({
+        note: 'Dokumen atau teks Anonimisasi Putusan belum diisi di SIPP.',
+        deltaBadge: 'Anonim kosong'
+    }),
+    'court-calendar': () => ({
+        note: 'Dokumen elektronik Rencana Persidangan (Court Calendar) belum diunggah di SIPP.',
+        deltaBadge: 'Court Calendar kosong'
+    }),
+    'lapor-mediasi': () => ({
+        note: 'Tanggal laporan mediator belum diisi di SIPP.',
+        deltaBadge: 'Laporan mediasi kosong'
+    }),
+    'lapor-diversi': () => ({
+        note: 'Tanggal laporan hakim diversi belum diisi di SIPP.',
+        deltaBadge: 'Laporan diversi kosong'
+    }),
+    'nilai-sengketa': () => ({
+        note: 'Nilai sengketa gugatan sederhana belum diisi (> 0) di SIPP.',
+        deltaBadge: 'Nilai sengketa kosong'
+    }),
+    'agenda-terakhir': () => ({
+        note: 'Agenda pada jadwal sidang terakhir bukan Putusan/Penetapan.',
+        deltaBadge: 'Agenda tidak sesuai'
+    }),
+    'publikasi-pihak': row => ({
+        note: `Flag publikasi pihak lokal masih "${row.flag_text || 'Y'}" — perkara wajib anonimisasi harus "T" (Tidak dipublikasikan).`,
+        deltaBadge: 'Flag bukan T'
+    }),
+    penahanan: () => ({
+        note: 'Ada baris penahanan yang belum bertanggal selesai atau berakhir sebelum tanggal putusan.',
+        deltaBadge: 'Penahanan perlu dicek'
+    }),
+    'sisa-biaya': () => ({
+        note: 'Sisa panjar biaya perkara tingkat pertama masih lebih dari Rp 0.',
+        deltaBadge: 'Sisa panjar > 0'
+    }),
+    arsip: () => ({
+        note: 'Tanggal masuk arsip lebih dari 3 hari kalender setelah tanggal BHT.',
+        deltaBadge: 'Arsip > 3 hari'
+    }),
+    evidence: () => ({
+        note: 'Isian jenis barang bukti belum tercatat di SIPP.',
+        deltaBadge: 'Barang bukti kosong'
+    })
+};
+
+function assessCompliance(mode, row, ruleKey = null) {
     // Mode tanpa acuan tanggal: diputuskan sebelum pemeriksaan tanggal.
     if (mode === 'evidence') return ['unknown', 'Bukti lokal tersedia untuk ditinjau; status tidak dapat dipastikan dari kolom ini.', null];
     if (mode === 'presence') {
@@ -117,6 +194,11 @@ function assessCompliance(mode, row) {
         if (row.present === 0) {
             if (typeof row.event_label === 'string' && row.event_label.includes('belum input relaas')) {
                 return ['review', 'Belum ada entri & unggahan E-Doc Relaas Panggilan Sidang Pertama di SIPP.', { deltaBadge: 'Relaas belum diinput' }];
+            }
+            const formatter = ruleKey ? MISSING_PRESENCE_NOTES[ruleKey] : null;
+            if (formatter) {
+                const { note, deltaBadge } = formatter(row);
+                return ['review', note, { deltaBadge }];
             }
             return ['review', 'Belum lengkap di SIPP: dokumen/isian wajib pada indikator ini masih kosong.', { deltaBadge: 'Belum diisi' }];
         }
@@ -163,7 +245,21 @@ function assessCompliance(mode, row) {
 
     // Mode berbasis tanggal.
     const start = parseLocalTimestamp(row.event_at), end = parseLocalTimestamp(row.comparison_at);
-    if (!start || !end) return ['unknown', 'Tanggal atau waktu pembanding belum lengkap.', null];
+    if (!start || !end) {
+        if (!start && end) {
+            const evLabel = row.event_label || 'Tanggal acuan';
+            const cmpLabel = row.comparison_label || 'Tanggal pembanding';
+            const cmpDate = String(row.comparison_at).slice(0, 10);
+            return ['unknown', `${evLabel} masih kosong di SIPP, sehingga ketepatan waktu ${cmpLabel} (${cmpDate}) belum bisa dihitung.`, { deltaBadge: 'Tgl acuan kosong' }];
+        }
+        if (start && !end) {
+            const evLabel = row.event_label || 'Tanggal acuan';
+            const cmpLabel = row.comparison_label || 'Tanggal pembanding';
+            const evDate = String(row.event_at).slice(0, 10);
+            return ['unknown', `${cmpLabel} masih kosong di SIPP (${evLabel}: ${evDate}).`, { deltaBadge: 'Tgl pembanding kosong' }];
+        }
+        return ['unknown', 'Tanggal atau waktu pembanding belum lengkap.', null];
+    }
     if (end.date < start.date) {
         if (mode === 'date24_early') return ['matched', 'Diinput atau diunggah sebelum tanggal acuan (dihitung sesuai di EIS).', null];
         return ['unknown', 'Urutan tanggal tidak konsisten.', null];
@@ -261,7 +357,7 @@ function evaluateComplianceData(db, key, data, expect, { cutoff = null, staffMap
 
     const rows = (data.rows || []).map(row => {
         const merged = expect && typeof expect === 'object' ? { ...row, ...expect } : row;
-        const [state, baseNote, meta] = assessCompliance(data.mode, merged);
+        const [state, baseNote, meta] = assessCompliance(data.mode, merged, key);
         const updatedAfterSnapshot = Boolean(
             !cutoff && snapshotDay && typeof row.comparison_at === 'string' &&
             row.comparison_at.slice(0, 10) >= snapshotDay

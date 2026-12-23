@@ -834,7 +834,7 @@ select {
 
 .ns-summary-grid span {
     color: var(--text3);
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 600;
     text-transform: uppercase;
 }
@@ -895,7 +895,7 @@ select {
 .ns-cash-ledger-head {
     padding: 8px 0;
     color: var(--text3);
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 800;
     text-transform: uppercase;
     border-bottom: 1px solid var(--border);
@@ -926,7 +926,7 @@ select {
 .ns-cash-nominal,
 .ns-cash-unit {
     color: var(--text3);
-    font-size: 11px;
+    font-size: 12px;
 }
 
 .ns-cash-row input {
@@ -984,7 +984,7 @@ select {
 .ns-book-table th {
     background: var(--bg-2);
     color: var(--text3);
-    font-size: 11px;
+    font-size: 12px;
     text-transform: uppercase;
 }
 

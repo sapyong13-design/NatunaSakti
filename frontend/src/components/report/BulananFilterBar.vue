@@ -86,7 +86,8 @@ onUnmounted(() => document.removeEventListener('click', handleClickOutside))
 </script>
 
 <template>
-    <div class="ns-toolbar">
+    <div class="ns-toolbar ns-report-toolbar-card">
+        <div class="ns-report-toolbar-row">
         <div class="ns-toolbar-filters">
             <div class="ns-filter-chip" ref="bulanBtn">
                 <button type="button" class="ns-chip-btn"
@@ -153,10 +154,14 @@ onUnmounted(() => document.removeEventListener('click', handleClickOutside))
                 <Icon name="clock" :size="14" />
                 Riwayat Generate
             </button>
-            <button type="button" class="ns-btn ns-btn-primary" :disabled="exporting || !canExport" @click="emit('export')">
+            <button type="button" class="ns-btn ns-btn-primary" :class="{ 'is-exporting': exporting }" :disabled="exporting || !canExport" @click="emit('export')">
                 <Icon name="filePlus" :size="14" />
                 {{ exporting ? 'Mengekspor…' : `Export ${format.toUpperCase()}` }}
             </button>
+        </div>
+        </div>
+        <div v-if="$slots.summary" class="ns-report-toolbar-summary">
+            <slot name="summary" />
         </div>
     </div>
 
@@ -211,11 +216,45 @@ onUnmounted(() => document.removeEventListener('click', handleClickOutside))
 </template>
 
 <style scoped>
-.ns-toolbar {
+.ns-toolbar.ns-report-toolbar-card {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+}
+
+.ns-report-toolbar-row {
     display: flex;
     align-items: center;
     gap: 10px;
     flex-wrap: wrap;
+}
+
+.ns-report-toolbar-summary {
+    padding-top: 10px;
+    border-top: 1px solid var(--border-soft, var(--border));
+}
+
+.ns-btn-primary.is-exporting {
+    position: relative;
+    overflow: hidden;
+}
+.ns-btn-primary.is-exporting::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.28), transparent);
+    animation: ns-export-shimmer 1.1s linear infinite;
+}
+@keyframes ns-export-shimmer {
+    from { transform: translateX(-100%); }
+    to { transform: translateX(100%); }
+}
+@media (prefers-reduced-motion: reduce) {
+    .ns-btn-primary.is-exporting::before { animation: none; }
+}
+html.ns-reduced-motion .ns-btn-primary.is-exporting::before {
+    animation: none;
 }
 
 .ns-toolbar-filters,
@@ -298,19 +337,38 @@ input:focus-visible,
         align-items: stretch;
     }
 
-    .ns-toolbar-filters,
-    .ns-report-toolbar-actions {
+    .ns-toolbar-filters {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px;
+        width: 100%;
+    }
+
+    .ns-filter-chip,
+    .ns-filter-chip-date {
+        min-width: 0;
         width: 100%;
     }
 
     .ns-report-toolbar-actions {
+        width: 100%;
         display: grid;
-        grid-template-columns: 1fr;
+        grid-template-columns: 40px minmax(0, 1fr) minmax(0, 1fr);
+        gap: 8px;
     }
 
     .ns-report-toolbar-actions .ns-btn {
         justify-content: center;
         width: 100%;
+        min-height: 40px;
+        height: 40px;
+        padding: 0 10px;
+    }
+
+    .ns-report-toolbar-actions .ns-btn-icon {
+        width: 40px;
+        min-width: 40px;
+        padding: 0;
     }
 }
 </style>

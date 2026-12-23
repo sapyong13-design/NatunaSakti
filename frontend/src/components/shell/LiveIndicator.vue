@@ -1,25 +1,44 @@
 <script setup>
-defineProps({
+import { computed } from 'vue'
+
+const props = defineProps({
     syncing: { type: Boolean, default: false },
     status: { type: String, default: 'ok' }, // 'ok' | 'warn' | 'error'
     label: { type: String, default: 'Sync OK' },
     lastSync: { type: String, default: '--' },
     title: { type: String, default: '' }
 })
+
+const shortClock = computed(() => {
+    const raw = String(props.lastSync || '').trim()
+    const match = raw.match(/(\d{1,2})[.:](\d{2})/)
+    if (match) return `${match[1].padStart(2, '0')}:${match[2]} WIB`
+    if (raw && raw !== '--') return raw
+    return props.label
+})
+
+const computedTitle = computed(() => {
+    if (props.title) return `${props.label} · ${props.title}`
+    return `${props.label} · ${props.lastSync}`
+})
 </script>
 
 <template>
-    <div class="ns-live" :class="{ 'is-syncing': syncing, [`is-${status}`]: !syncing }" :title="title || undefined">
+    <div class="ns-live" :class="{ 'is-syncing': syncing, [`is-${status}`]: !syncing }" :title="computedTitle">
         <span class="ns-live-pulse">
             <span v-if="syncing" class="ns-sonar-ring" aria-hidden="true" />
             <span v-if="syncing" class="ns-sonar-ring is-delayed" aria-hidden="true" />
             <span class="ns-pulse-dot" />
         </span>
         <Transition name="ns-slot-flip" mode="out-in">
-            <span :key="syncing ? 'sync' : label" class="ns-live-label">{{ syncing ? 'Syncing…' : label }}</span>
+            <span v-if="syncing" key="sync" class="ns-live-label">Syncing…</span>
+            <span v-else-if="status === 'ok'" key="clock" class="ns-live-time">{{ shortClock }}</span>
+            <span v-else key="warn" class="ns-live-label">{{ label }}</span>
         </Transition>
-        <span class="ns-live-sep">·</span>
-        <span class="ns-live-time">{{ lastSync }}</span>
+        <template v-if="syncing || status !== 'ok'">
+            <span class="ns-live-sep">·</span>
+            <span class="ns-live-time">{{ shortClock }}</span>
+        </template>
     </div>
 </template>
 
@@ -48,7 +67,7 @@ defineProps({
 @media (prefers-reduced-motion: reduce) {
     .ns-sonar-ring { animation: none; display: none; }
 }
-:global(html.ns-reduced-motion) .ns-sonar-ring {
+html.ns-reduced-motion .ns-sonar-ring {
     animation: none;
     display: none;
 }

@@ -5,7 +5,9 @@ import { useCopyText } from '../../composables/useCopyText'
 
 const props = defineProps({
     audit: { type: Object, required: true },
-    returnContext: { type: Object, default: () => ({}) }
+    returnContext: { type: Object, default: () => ({}) },
+    eisTidak: { type: Number, default: null },
+    eisJumlah: { type: Number, default: null }
 })
 const emit = defineEmits(['remindWa'])
 const { copiedKey, copyText } = useCopyText()
@@ -29,9 +31,21 @@ const ppOptions = computed(() => {
     return Array.from(names).sort((a, b) => a.localeCompare(b))
 })
 
+const postSnapshotCases = computed(() =>
+    (props.audit.rows || [])
+        .filter(r => r.updatedAfterSnapshot && r.state === 'matched')
+        .map(r => r.nomorPerkara)
+        .filter(Boolean)
+)
+
+const missingFromLocalReview = computed(() => {
+    if (props.eisTidak === null || props.audit?.counts?.review == null) return 0
+    return Math.max(0, props.eisTidak - props.audit.counts.review)
+})
+
 const rows = computed(() => {
     const q = searchQuery.value.trim().toLowerCase()
-    return (props.audit.rows || []).filter(row => {
+    const filtered = (props.audit.rows || []).filter(row => {
         if (row.state !== filter.value) return false
         if (trackFilter.value !== 'all' && row.track !== trackFilter.value) return false
         if (ppFilter.value && row.pp !== ppFilter.value) return false
@@ -42,6 +56,10 @@ const rows = computed(() => {
         }
         return true
     })
+    if (filter.value === 'matched') {
+        return [...filtered].sort((a, b) => Number(Boolean(b.updatedAfterSnapshot)) - Number(Boolean(a.updatedAfterSnapshot)))
+    }
+    return filtered
 })
 const dateFormat = new Intl.DateTimeFormat('id-ID', { timeZone: 'UTC', dateStyle: 'medium' })
 
@@ -58,7 +76,13 @@ function civilDate(value) {
     <section class="compliance" aria-label="Pembanding Kepatuhan SIPP lokal">
         <p class="compliance-method">{{ audit.basis }}</p>
         <p v-if="audit.fixedAfterSnapshotCount" class="compliance-post-snap" role="status">
-            <strong>{{ audit.fixedAfterSnapshotCount }} perkara</strong> sudah diinput/diperbaiki setelah snapshot EIS diambil — tinggal menunggu sinkron MIS &amp; pembaruan EIS.
+            <strong>{{ audit.fixedAfterSnapshotCount }} perkara</strong>
+            <template v-if="postSnapshotCases.length"> ({{ postSnapshotCases.slice(0, 4).join(', ') }}<template v-if="postSnapshotCases.length > 4"> +{{ postSnapshotCases.length - 4 }} lainnya</template>)</template>
+            sudah diinput/diperbaiki setelah snapshot EIS diambil — tinggal menunggu sinkron MIS &amp; pembaruan EIS.
+            <button v-if="filter !== 'matched'" type="button" class="compliance-inline-jump" @click="filter = 'matched'">Lihat →</button>
+        </p>
+        <p v-if="missingFromLocalReview > 0 && missingFromLocalReview > (audit.fixedAfterSnapshotCount || 0)" class="compliance-nonpdf" role="status">
+            EIS mencatat <strong>{{ eisTidak }} Tidak</strong>, sedangkan daftar <em>Perlu dicek</em> lokal saat ini berisi <strong>{{ audit.counts.review }} perkara</strong> (selisih {{ missingFromLocalReview }} perkara). Periksa juga tab <em>Memenuhi cek lokal</em> &amp; <em>Belum bisa dinilai</em> untuk kandidat yang berubah atau belum memiliki tanggal acuan.
         </p>
         <p v-if="audit.nonPdfCount" class="compliance-nonpdf" role="status">
             Format non-PDF: <strong>{{ audit.nonPdfCount }}</strong> berkas yang diunggah bukan PDF (EIS tetap menghitung sebagai unggahan).
@@ -109,6 +133,9 @@ function civilDate(value) {
                         <span v-if="row.updatedAfterSnapshot && row.state === 'matched'" class="compliance-badge" data-post="true">
                             Diperbaiki Pasca-Snapshot
                         </span>
+                        <span v-if="row.state === 'unknown' && row.deltaBadge" class="compliance-badge" data-fixable="false">
+                            {{ row.deltaBadge }}
+                        </span>
                     </div>
                     <span :data-state="row.state" :data-nonpdf="row.nonPdf ? 'true' : null">{{ row.note }}</span>
                 </header>
@@ -147,19 +174,19 @@ function civilDate(value) {
 .compliance-tools { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
 .compliance-search { flex: 1 1 11rem; min-width: 0; height: 2rem; padding: 0 .6rem; border: 1px solid var(--border); border-radius: 7px; background: var(--bg2); color: var(--text); font: inherit; font-size: .8rem; }
 .compliance-track-pills { display: inline-flex; gap: .25rem; }
-.compliance-track-pills button { border: 1px solid var(--border); border-radius: 6px; background: var(--bg2); color: var(--text-2); padding: .22rem .5rem; font: inherit; font-size: .74rem; }
+.compliance-track-pills button { border: 1px solid var(--border); border-radius: 6px; background: var(--bg2); color: var(--text-2); padding: .24rem .55rem; font: inherit; font-size: .75rem; }
 .compliance-track-pills button[aria-pressed='true'] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 700; }
 .compliance-pp-select { height: 2rem; max-width: 13rem; border: 1px solid var(--border); border-radius: 7px; background: var(--bg2); color: var(--text); font: inherit; font-size: .76rem; padding: 0 .45rem; }
 .compliance-fix-check { display: inline-flex; align-items: center; gap: .3rem; font-size: .76rem; color: var(--text-2); font-weight: 600; cursor: pointer; }
 .compliance-empty { border: 1px dashed var(--border); border-radius: 8px; padding: .75rem; }
-.compliance-list { margin: 0; padding: 0; list-style: none; border: 1px solid var(--border); border-radius: 8px; }
-.compliance-list li { display: grid; gap: .38rem; padding: .65rem .75rem; font-size: .83rem; }
+.compliance-list { margin: 0; padding: 0; list-style: none; border-block: 1px solid var(--border-soft, var(--border)); border-radius: 0; }
+.compliance-list li { display: grid; gap: .42rem; padding: .82rem .35rem; font-size: .86rem; }
 .compliance-list li + li { border-top: 1px solid var(--border); }
 .compliance-list header, .compliance-list dl { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .25rem .7rem; }
 .compliance-case-id { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
 .compliance-copy-btn { display: inline-grid; place-items: center; width: 20px; height: 20px; padding: 0; border-radius: 5px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text-2); cursor: pointer; }
 .compliance-copy-btn.is-copied { border-color: var(--success); color: var(--success); background: var(--success-soft); }
-.compliance-badge { display: inline-flex; align-items: center; padding: .1rem .42rem; border-radius: 5px; font-size: .71rem; font-weight: 700; background: var(--surface-2); color: var(--text-2); }
+.compliance-badge { display: inline-flex; align-items: center; padding: .15rem .5rem; border-radius: 6px; font-size: .75rem; font-weight: 700; background: var(--surface-2); color: var(--text-2); }
 .compliance-badge[data-fixable='true'] { background: var(--success-soft); color: var(--success); }
 .compliance-badge[data-fixable='false'] { background: var(--warn-soft); color: var(--warn); }
 .compliance-badge[data-post='true'] { background: var(--info-soft); color: var(--info); }
@@ -170,7 +197,9 @@ function civilDate(value) {
 .compliance-list a { color: var(--accent); font-weight: 700; }
 .compliance-list header span { color: var(--text-2); font-size: .78rem; }
 .compliance-list header [data-state='review'] { color: var(--danger); font-weight: 700; }
-.compliance-post-snap { margin: 0; padding: .48rem .65rem; border: 1px solid color-mix(in srgb, var(--info) 45%, transparent); border-radius: 7px; background: var(--info-soft); color: var(--info); font-size: .8rem; }
+.compliance-post-snap { margin: 0; padding: .48rem .65rem; border: 1px solid color-mix(in srgb, var(--info) 45%, transparent); border-radius: 7px; background: var(--info-soft); color: var(--info); font-size: .8rem; display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .45rem; }
+.compliance-inline-jump { border: 1px solid color-mix(in srgb, var(--info) 50%, transparent); border-radius: 5px; background: var(--bg2); color: var(--info); padding: .15rem .5rem; font: inherit; font-size: .75rem; font-weight: 700; cursor: pointer; }
+.compliance-inline-jump:hover { background: var(--accent-soft); }
 .compliance-nonpdf { margin: 0; padding: .48rem .65rem; border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent); border-radius: 7px; background: var(--warn-soft); color: var(--warn); font-size: .8rem; font-weight: 600; }
 .compliance-pdf-ext { color: var(--success, #16a34a); font-weight: 700; }
 .compliance-list header [data-nonpdf='true'], .compliance-nonpdf-ext { color: var(--warn); font-weight: 700; }
@@ -178,4 +207,16 @@ function civilDate(value) {
 .compliance-wa-btn { border: 1px solid color-mix(in srgb, var(--success) 45%, var(--border)); border-radius: 6px; background: var(--success-soft); color: var(--success); padding: .22rem .55rem; font: inherit; font-size: .75rem; font-weight: 700; cursor: pointer; }
 .compliance-wa-btn:hover { filter: brightness(1.06); }
 .compliance-sicepu-link { font-size: .75rem; font-weight: 600; color: var(--text-2); text-decoration: underline; text-underline-offset: .15em; }
+
+@media (max-width: 560px) {
+    .compliance-filters { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+    .compliance-filters::-webkit-scrollbar { display: none; }
+    .compliance-filters button { flex: 0 0 auto; min-height: 36px; white-space: nowrap; }
+    .compliance-list li { padding: .8rem .75rem; gap: .45rem; }
+    .compliance-list header { flex-direction: column; align-items: stretch; gap: .32rem; }
+    .compliance-copy-btn { width: 32px; height: 32px; min-height: 32px; }
+    .compliance-actions { flex-direction: column; align-items: stretch; gap: .45rem; }
+    .compliance-wa-btn { width: 100%; min-height: 40px; text-align: center; font-size: .82rem; }
+    .compliance-sicepu-link { align-self: center; padding: .2rem; }
+}
 </style>

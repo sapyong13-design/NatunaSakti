@@ -128,7 +128,7 @@ const emblemUrl = `${import.meta.env.BASE_URL}art/empty-radar-dossier.png`
     }
 }
 
-:global(html.ns-reduced-motion) .ns-empty-radar-ring {
+html.ns-reduced-motion .ns-empty-radar-ring {
     animation: none !important;
 }
 </style>

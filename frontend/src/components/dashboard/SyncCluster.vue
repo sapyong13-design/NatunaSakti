@@ -408,7 +408,7 @@ onUnmounted(() => {
 }
 
 .ns-sync-detail {
-    font-size: 0.625rem;
+    font-size: 0.75rem;
     color: var(--text3);
     overflow: hidden;
     text-overflow: ellipsis;
@@ -418,7 +418,7 @@ onUnmounted(() => {
 .ns-sync-message {
     max-width: 220px;
     color: var(--text2);
-    font-size: 0.625rem;
+    font-size: 0.75rem;
     line-height: 1.3;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -454,7 +454,7 @@ onUnmounted(() => {
     border-radius: 8px;
     background: var(--surface2);
     color: var(--text);
-    font-size: 0.6875rem;
+    font-size: 0.75rem;
     font-weight: 500;
     cursor: pointer;
     transition: all 200ms;

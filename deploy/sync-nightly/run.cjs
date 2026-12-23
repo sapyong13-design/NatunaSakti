@@ -1,8 +1,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
-const { sjaReport, misReport, misEvents, extractMisErrors, isTransientSjaNetworkError } = require('./report.cjs');
-const { checkFreeDisk, validateSjaPackage, determineSjaStageStatus, countXmlTablesReadOnly } = require('./preflight.cjs');
+const { sjaReport, misReport, misEvents, extractMisErrors, isTransientSjaMessage, isTransientSjaNetworkError } = require('./report.cjs');
+const { EIS_CORE_SYNC_TABLES, checkFreeDisk, validateSjaPackage, determineSjaStageStatus, countXmlTablesReadOnly, extractXmlTableNamesReadOnly, buildTempSubsetXml, prioritizeRetryTables } = require('./preflight.cjs');
 const logTail = require('./logTail.cjs');
 const startMisLoopback = require('./mis-loopback.cjs');
 const sequence = require('./sequence.cjs');
@@ -30,20 +30,25 @@ function readPrivateJson(filename) {
     }
 }
 
-let activeChildProcess = null;
+const activeChildren = new Set();
 
-function execute(command, args, cwd, env, output, limit) {
+function execute(command, args, cwd, env, output, limit, onChild = null) {
     return new Promise((resolve, reject) => {
         const log = fs.openSync(output, 'a', 0o600);
+        let localChild = null;
         try {
             const child = spawn('/usr/bin/timeout', ['-k', '15s', limit, command, ...args], { cwd, env, stdio: ['ignore', log, log] });
-            activeChildProcess = child;
+            localChild = child;
+            activeChildren.add(child);
+            if (typeof onChild === 'function') onChild(child);
             child.once('error', err => {
-                if (activeChildProcess === child) activeChildProcess = null;
+                if (localChild) activeChildren.delete(localChild);
+                if (typeof onChild === 'function') onChild(null);
                 reject(err);
             });
             child.once('close', code => {
-                if (activeChildProcess === child) activeChildProcess = null;
+                if (localChild) activeChildren.delete(localChild);
+                if (typeof onChild === 'function') onChild(null);
                 resolve(code ?? 1);
             });
         } finally {
@@ -52,11 +57,80 @@ function execute(command, args, cwd, env, output, limit) {
     });
 }
 
+async function startWarmWineSession(wine, wineEnv) {
+    const noop = { env: wineEnv, useDirectWine: false, cleanup() {} };
+    if (!fs.existsSync('/usr/bin/Xvfb')) return noop;
+    let displayNum = null;
+    for (let n = 90; n <= 120; n++) {
+        if (!fs.existsSync(`/tmp/.X${n}-lock`)) {
+            displayNum = n;
+            break;
+        }
+    }
+    if (displayNum === null) return noop;
+    const display = `:${displayNum}`;
+    let xvfb = null;
+    let wineserverBin = null;
+    try {
+        xvfb = spawn('/usr/bin/Xvfb', [display, '-screen', '0', '1024x768x16', '-nolisten', 'tcp'], {
+            stdio: 'ignore'
+        });
+        xvfb.on('error', () => {});
+        const socketPath = `/tmp/.X11-unix/X${displayNum}`;
+        let ready = false;
+        for (let i = 0; i < 30; i++) {
+            if (fs.existsSync(socketPath)) {
+                ready = true;
+                break;
+            }
+            if (xvfb.exitCode !== null) break;
+            await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        if (!ready) {
+            try { xvfb.kill('SIGTERM'); } catch {}
+            return noop;
+        }
+        const env = { ...wineEnv, DISPLAY: display };
+        const candidateServer = path.join(path.dirname(wine), 'wineserver');
+        if (fs.existsSync(candidateServer)) {
+            wineserverBin = candidateServer;
+            try {
+                const ws = spawn(wineserverBin, ['-p'], { env, stdio: 'ignore' });
+                ws.on('error', () => {});
+                ws.unref?.();
+            } catch {
+                wineserverBin = null;
+            }
+        }
+        return {
+            env,
+            useDirectWine: true,
+            cleanup() {
+                if (wineserverBin) {
+                    try {
+                        const killer = spawn(wineserverBin, ['-k'], { env, stdio: 'ignore' });
+                        killer.on('error', () => {});
+                    } catch {}
+                }
+                if (xvfb) {
+                    try { xvfb.kill('SIGTERM'); } catch {}
+                }
+            }
+        };
+    } catch {
+        if (xvfb) {
+            try { xvfb.kill('SIGTERM'); } catch {}
+        }
+        return noop;
+    }
+}
+
 async function observe(start, log, update, { stallTimeoutMs = 5 * 60 * 1000 } = {}) {
     const tail = logTail(log);
     let error;
     let lastActivityAt = Date.now();
     let stalled = false;
+    let localChild = null;
     const record = chunk => {
         if (chunk && chunk.length > 0) lastActivityAt = Date.now();
         update(chunk);
@@ -64,15 +138,16 @@ async function observe(start, log, update, { stallTimeoutMs = 5 * 60 * 1000 } = 
     const timer = setInterval(() => {
         if (error) return;
         try { record(tail()); } catch (failure) { error = failure; }
-        if (stallTimeoutMs > 0 && !stalled && activeChildProcess && Date.now() - lastActivityAt >= stallTimeoutMs) {
+        if (stallTimeoutMs > 0 && !stalled && localChild && Date.now() - lastActivityAt >= stallTimeoutMs) {
             stalled = true;
-            try { activeChildProcess.kill('SIGTERM'); } catch {}
+            try { localChild.kill('SIGTERM'); } catch {}
         }
     }, 250);
     try {
-        const code = await start();
+        const code = await start(child => { localChild = child; });
         return { code, stalled };
     } finally {
+        localChild = null;
         clearInterval(timer);
         if (error) throw error;
         record(tail(true));
@@ -117,7 +192,7 @@ async function main() {
             if (rawTables && /^[a-zA-Z0-9_,]+$/.test(rawTables)) args.push(`--only=${rawTables}`);
             if (process.env.SIPP_SYNC_EIS_CORE === '1') args.push('--eis-core');
             if (!check && !noReset && process.env.SIPP_SYNC_FORCE_RESET === '1') args.push('--force-reset');
-            const { code, stalled } = await observe(() => execute(process.execPath, args, misDir, { ...misEnv, SIPP_MIS_URL: url }, misLog, check ? '15m' : '45m'), misLog, update, { stallTimeoutMs: 10 * 60 * 1000 });
+            const { code, stalled } = await observe(onChild => execute(process.execPath, args, misDir, { ...misEnv, SIPP_MIS_URL: url }, misLog, check ? '15m' : '45m', onChild), misLog, update, { stallTimeoutMs: 10 * 60 * 1000 });
             if (stalled) throw new Error('Proses MIS membeku melebihi batas tunggu.');
             return { code, text: fs.readFileSync(misLog, 'utf8') };
         } finally {
@@ -153,9 +228,20 @@ async function main() {
     const partsFilter = rawPartsEnv
         ? new Set(rawPartsEnv.split(',').map(s => s.trim()).filter(p => ['before', 'delegasi', 'job', 'after'].includes(p)))
         : null;
+    const eisCoreMode = process.env.SIPP_SYNC_EIS_CORE === '1';
+    const rawTablesFilter = String(process.env.SIPP_SYNC_TABLES || '').trim();
+    const selectedSjaTables = targetStage !== 'mis' && rawTablesFilter
+        ? rawTablesFilter.split(',').map(s => s.trim()).filter(n => /^[\w]{1,128}$/.test(n))
+        : null;
+    const effectiveStageTables = (eisCoreMode || selectedSjaTables)
+        ? prioritizeRetryTables([
+            ...(eisCoreMode ? Array.from(EIS_CORE_SYNC_TABLES) : []),
+            ...(selectedSjaTables || [])
+        ])
+        : null;
     const shouldRunStage = key => selectedStages ? selectedStages.has(key) : (targetStage === 'all' || targetStage === key);
     const stages = [...syncJobs.map(([key]) => key), 'mis'].map(key => ({ key, status: 'pending', errors: [], tables: [] }));
-    const run = { id, trigger, startedAt, finishedAt: null, stages };
+    const run = { id, trigger, mode: eisCoreMode ? 'eis_core' : 'full', startedAt, finishedAt: null, stages };
     function publish() {
         fs.writeFileSync(`${reportPath}.tmp`, JSON.stringify(run), { mode: 0o600 });
         fs.chmodSync(`${reportPath}.tmp`, 0o640);
@@ -177,11 +263,14 @@ async function main() {
     }
 
     let cancelRequested = false;
+    const hasSjaStage = syncJobs.some(([key]) => shouldRunStage(key));
+    const warmWine = hasSjaStage ? await startWarmWineSession(wine, wineEnv) : { env: wineEnv, useDirectWine: false, cleanup() {} };
     const handleStop = () => {
         cancelRequested = true;
-        if (activeChildProcess) {
-            try { activeChildProcess.kill('SIGTERM'); } catch {}
+        for (const child of Array.from(activeChildren)) {
+            try { child.kill('SIGTERM'); } catch {}
         }
+        warmWine.cleanup();
         for (const s of run.stages) {
             if (s.status === 'running' || s.status === 'pending') s.status = 'cancelled';
         }
@@ -194,13 +283,30 @@ async function main() {
 
     const actions = syncJobs.map(([key, folder, parts]) => async row => {
         const cwd = path.join(root, 'jobs', folder);
-        row.steps = parts.map(part => ({
-            part,
-            status: partsFilter && !partsFilter.has(part) ? 'skipped' : 'pending'
-        }));
+        row.steps = parts.map(part => {
+            const skipByFilter = partsFilter && !partsFilter.has(part);
+            const skipForSubset = effectiveStageTables && part !== 'delegasi' && part !== 'job';
+            const skipDelegasiForEis = eisCoreMode && !partsFilter && part === 'delegasi';
+            return {
+                part,
+                status: (skipByFilter || skipForSubset || skipDelegasiForEis) ? 'skipped' : 'pending'
+            };
+        });
         row.errors = [];
         const activeParts = row.steps.filter(s => s.status !== 'skipped').map(s => s.part);
-        const expectedTables = countXmlTablesReadOnly(cwd, activeParts);
+        let expectedTables = null;
+        if (effectiveStageTables) {
+            const wantedLower = new Set(effectiveStageTables.map(name => name.toLowerCase()));
+            let matchedCount = 0;
+            for (const part of activeParts) {
+                if (part !== 'delegasi' && part !== 'job') continue;
+                const names = extractXmlTableNamesReadOnly(path.join(cwd, `${part}.xml`));
+                matchedCount += names.filter(name => wantedLower.has(name.toLowerCase())).length;
+            }
+            expectedTables = matchedCount > 0 ? matchedCount : null;
+        } else {
+            expectedTables = countXmlTablesReadOnly(cwd, activeParts);
+        }
         if (expectedTables) row.expectedTables = expectedTables;
         const preflight = validateSjaPackage(cwd, activeParts);
         if (!preflight.ok) {
@@ -211,6 +317,7 @@ async function main() {
             publish();
             return 'failed';
         }
+        let prevStepStatus = null;
         for (let i = 0; i < row.steps.length; i++) {
             if (cancelRequested) {
                 for (let j = i; j < row.steps.length; j++) {
@@ -220,31 +327,74 @@ async function main() {
             }
             const step = row.steps[i];
             if (step.status === 'skipped') continue;
+            if (prevStepStatus !== null && !cancelRequested) {
+                const cooldownMs = prevStepStatus === 'ok' ? 800 : 2500;
+                await new Promise(resolve => setTimeout(resolve, cooldownMs));
+            }
             await observeStep(step, publish, () => syncPart(step.part));
+            prevStepStatus = step.status;
         }
         if (cancelRequested) return 'cancelled';
-        return determineSjaStageStatus(row.steps);
+        return determineSjaStageStatus(row.steps, row.tables);
 
         async function syncPart(part) {
-            const runAttempt = async attemptIdx => {
-                const suffix = attemptIdx > 0 ? `-retry${attemptIdx}` : '';
+            const sourceXml = path.join(cwd, `${part}.xml`);
+            const expectedPartNames = (part === 'delegasi' || part === 'job')
+                ? extractXmlTableNamesReadOnly(sourceXml)
+                : [];
+            const scopedPartNames = (() => {
+                if (!effectiveStageTables || (part !== 'delegasi' && part !== 'job')) return expectedPartNames;
+                const wantedLower = new Set(effectiveStageTables.map(name => name.toLowerCase()));
+                return expectedPartNames.filter(name => wantedLower.has(name.toLowerCase()));
+            })();
+            const windowsPath = file => `Z:${file.replaceAll('/', '\\')}`;
+
+            const runAttempt = async (attemptIdx, { xmlFile = `${part}.xml`, isSubset = false, replaceOnSuccess = false } = {}) => {
+                const suffix = isSubset ? `-subset${attemptIdx}` : (attemptIdx > 0 ? `-retry${attemptIdx}` : '');
                 const basename = `${key}-${part}${suffix}`;
                 const log = path.join(privateDir, `${basename}.log`);
                 const session = path.join(privateDir, `${basename}.xml`);
-                const windowsPath = file => `Z:${file.replaceAll('/', '\\')}`;
                 let hadError = false;
                 let tableCount = 0;
                 const progress = {};
                 const attemptErrors = [];
-                const { code, stalled } = await observe(() => execute('/usr/bin/xvfb-run', ['-a', wine, 'SJA.exe', `${part}.xml`, `-l${windowsPath(log)}`, `-s${windowsPath(session)}`], cwd, wineEnv, `${log}.console`, '30m'), log, text => {
+                const cmd = warmWine.useDirectWine ? wine : '/usr/bin/xvfb-run';
+                const cmdArgs = warmWine.useDirectWine
+                    ? ['SJA.exe', xmlFile, `-l${windowsPath(log)}`, `-s${windowsPath(session)}`]
+                    : ['-a', wine, 'SJA.exe', xmlFile, `-l${windowsPath(log)}`, `-s${windowsPath(session)}`];
+                const { code, stalled } = await observe(onChild => execute(cmd, cmdArgs, cwd, warmWine.env, `${log}.console`, '30m', onChild), log, text => {
                     if (!text) return;
                     row.lastOutputAt = now();
                     const result = sjaReport(text, part, progress);
                     tableCount += result.tables.length;
                     if (result.hadError) row.warning = 'sja';
-                    row.tables.push(...result.tables);
+                    for (const entry of result.tables) {
+                        if (replaceOnSuccess && entry.table && !entry.error) {
+                            const prevIdx = row.tables.findIndex(item => item.table === entry.table && item.part === part && item.error);
+                            if (prevIdx !== -1) {
+                                row.tables[prevIdx] = { ...entry, retriedOk: true };
+                                row.errors = row.errors.filter(item => !(item.table === entry.table && item.part === part));
+                                continue;
+                            }
+                        }
+                        if (replaceOnSuccess && entry.table && entry.error) {
+                            const prevIdx = row.tables.findIndex(item => item.table === entry.table && item.part === part && item.error);
+                            if (prevIdx !== -1) {
+                                row.tables[prevIdx] = { ...entry };
+                                continue;
+                            }
+                        }
+                        row.tables.push(entry);
+                    }
                     for (const err of result.errors) {
                         attemptErrors.push(err);
+                        if (replaceOnSuccess && err.table) {
+                            const existingErrIdx = row.errors.findIndex(item => item.table === err.table && item.part === part);
+                            if (existingErrIdx !== -1) {
+                                row.errors[existingErrIdx] = err;
+                                continue;
+                            }
+                        }
                         if (row.errors.length < 50) row.errors.push(err);
                     }
                     hadError ||= result.hadError;
@@ -257,11 +407,14 @@ async function main() {
                     if (!message) continue;
                     const errObj = { table, part, message };
                     attemptErrors.push(errObj);
-                    if (row.errors.length < 50 && !row.errors.some(item => item.message === message && item.table === table)) row.errors.push(errObj);
+                    if (row.errors.length < 50 && !row.errors.some(item => item.message === message && item.table === table && item.part === part)) row.errors.push(errObj);
                     if (table) {
                         const existing = row.tables.find(item => item.table === table && item.part === part);
-                        if (existing) existing.error ||= message;
-                        else row.tables.push({ table, part, source: null, target: null, inserted: null, updated: null, deleted: null, error: message });
+                        if (existing) {
+                            if (replaceOnSuccess || !existing.error) existing.error = message;
+                        } else {
+                            row.tables.push({ table, part, source: null, target: null, inserted: null, updated: null, deleted: null, error: message });
+                        }
                     }
                 }
                 const needsTables = part === 'job' || part === 'delegasi';
@@ -272,10 +425,83 @@ async function main() {
                 return { failed, stalled, tableCount, attemptErrors };
             };
 
-            let res = await runAttempt(0);
-            if (!cancelRequested && (res.stalled || (res.failed && res.tableCount === 0 && isTransientSjaNetworkError(res.attemptErrors)))) {
+            const useSubsetMode = Boolean(effectiveStageTables && (part === 'delegasi' || part === 'job'));
+            let res;
+            if (useSubsetMode) {
+                if (!scopedPartNames.length) return 'skipped';
+                const initialTempXml = path.join(privateDir, `${key}-${part}-subset0.xml`);
+                const builtInitial = buildTempSubsetXml(sourceXml, scopedPartNames, initialTempXml);
+                if (!builtInitial.ok) return 'skipped';
+                try {
+                    res = await runAttempt(0, { xmlFile: windowsPath(initialTempXml), isSubset: true, replaceOnSuccess: true });
+                } finally {
+                    try { fs.unlinkSync(initialTempXml); } catch {}
+                }
+            } else {
+                res = await runAttempt(0);
+            }
+            if (!useSubsetMode && !cancelRequested && (res.stalled || (res.failed && res.tableCount === 0 && isTransientSjaNetworkError(res.attemptErrors)))) {
                 await new Promise(resolve => setTimeout(resolve, res.stalled ? 1000 : 5000));
+                row.errors = row.errors.filter(item => item.part !== part || !isTransientSjaMessage(item.message));
                 res = await runAttempt(1);
+            }
+
+            if (!cancelRequested && (part === 'delegasi' || part === 'job') && res.failed) {
+                const MAX_PASSES = Math.max(1, Math.min(12, Number(process.env.SIPP_SYNC_MAX_RETRIES) || 8));
+                const BACKOFF_MS = [8000, 12000, 18000, 25000, 35000, 45000, 60000, 60000];
+                const MAX_STAGNANT_PASSES = 3;
+                const MAX_RETRY_WINDOW_MS = 12 * 60 * 1000;
+                const retryStartedAt = Date.now();
+                let stagnantPasses = 0;
+
+                const getPendingRetryTables = () => {
+                    const partTables = row.tables.filter(t => t.part === part);
+                    const recordedSet = new Set(partTables.map(t => String(t.table || '').toLowerCase()));
+                    const transientErrTables = partTables
+                        .filter(t => t.error && isTransientSjaMessage(t.error))
+                        .map(t => t.table);
+                    const missingTables = scopedPartNames.filter(name => !recordedSet.has(name.toLowerCase()));
+                    return prioritizeRetryTables([...transientErrTables, ...missingTables]);
+                };
+
+                for (let retryPass = 1; retryPass <= MAX_PASSES && !cancelRequested; retryPass++) {
+                    const retryList = getPendingRetryTables();
+                    if (!retryList.length) break;
+                    if ((Date.now() - retryStartedAt) >= MAX_RETRY_WINDOW_MS) break;
+
+                    const tempXml = path.join(privateDir, `${key}-${part}-subset${retryPass}.xml`);
+                    const built = buildTempSubsetXml(sourceXml, retryList, tempXml);
+                    if (!built.ok) break;
+
+                    await new Promise(resolve => setTimeout(resolve, BACKOFF_MS[retryPass - 1] ?? BACKOFF_MS[BACKOFF_MS.length - 1]));
+                    if (cancelRequested) {
+                        try { fs.unlinkSync(tempXml); } catch {}
+                        break;
+                    }
+                    try {
+                        await runAttempt(retryPass, { xmlFile: windowsPath(tempXml), isSubset: true, replaceOnSuccess: true });
+                    } finally {
+                        try { fs.unlinkSync(tempXml); } catch {}
+                    }
+
+                    const remainingAfter = getPendingRetryTables();
+                    if (remainingAfter.length === 0) break;
+                    if (remainingAfter.length < retryList.length) {
+                        stagnantPasses = 0;
+                    } else {
+                        stagnantPasses++;
+                        if (stagnantPasses >= MAX_STAGNANT_PASSES) break;
+                    }
+                }
+                const finalPartTables = row.tables.filter(t => t.part === part);
+                const finalRecordedSet = new Set(finalPartTables.map(t => String(t.table || '').toLowerCase()));
+                const remainingErrs = finalPartTables.some(t => Boolean(t.error));
+                const remainingMissing = scopedPartNames.some(name => !finalRecordedSet.has(name.toLowerCase()));
+                if (!remainingErrs && !remainingMissing && finalPartTables.length > 0) {
+                    row.errors = row.errors.filter(item => item.part !== part || !isTransientSjaMessage(item.message));
+                    return 'ok';
+                }
+                return 'failed';
             }
             return res.failed ? 'failed' : 'ok';
         }
@@ -295,7 +521,10 @@ async function main() {
             publish();
         });
         row.tables = misReport(text);
-        const extracted = extractMisErrors(text, { includeSkipped: code !== 0 || row.tables.some(t => t.outcome === 'skipped') });
+        const extracted = extractMisErrors(text, {
+            includeSkipped: code !== 0 || row.tables.some(t => t.outcome === 'skipped'),
+            ignoreNoResetSkip: noReset
+        });
         for (const err of extracted) {
             if (row.errors.length < 50 && !row.errors.some(item => item.message === err.message && item.table === err.table)) {
                 row.errors.push(err);
@@ -312,9 +541,11 @@ async function main() {
         ...syncJobs.map(([key], index) => shouldRunStage(key) ? actions[index] : null),
         shouldRunStage('mis') ? misAction : null
     ];
+    const sequenceOptions = process.env.SIPP_SYNC_SEQUENTIAL === '1' ? {} : { waves: [[0, 2], [1, 3]] };
     try {
-        process.exitCode = await sequence(run, planned, publish, (key, error) => console.error(`${key}: ${error.message}`));
+        process.exitCode = await sequence(run, planned, publish, (key, error) => console.error(`${key}: ${error.message}`), sequenceOptions);
     } finally {
+        warmWine.cleanup();
         pruneOldRuns(reportDir, path.join(root, 'private'), { maxAgeDays: 30, keepMin: 100 });
     }
 }

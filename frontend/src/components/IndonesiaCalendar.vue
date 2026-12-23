@@ -277,7 +277,7 @@ function fmtDisplay(iso) {
 .ns-cal-dow {
     text-align: center;
     font-family: var(--font-sans);
-    font-size: 0.6875rem;
+    font-size: 0.75rem;
     font-weight: 600;
     color: var(--text);
     padding: 5px 0 6px;
@@ -411,7 +411,7 @@ function fmtDisplay(iso) {
     padding-top: 10px;
     margin-top: 8px;
     border-top: 1px solid var(--border);
-    font-size: 0.6875rem;
+    font-size: 0.75rem;
     color: var(--text);
 }
 .ns-cal-leg {
@@ -447,5 +447,19 @@ function fmtDisplay(iso) {
 [data-mode="dark"] .ns-cal-legend {
     color: var(--text-2);
     border-top-color: #374151;
+}
+@media (max-width: 640px) {
+    .ns-cal {
+        width: min(336px, calc(100vw - 24px));
+        padding: 14px;
+    }
+    .ns-cal-nav-btn {
+        width: 36px;
+        height: 36px;
+    }
+    .ns-cal-cell {
+        min-height: 36px;
+        height: 36px;
+    }
 }
 </style>

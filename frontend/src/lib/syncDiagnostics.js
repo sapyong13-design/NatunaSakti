@@ -3,6 +3,44 @@
  * and estimating live table completion progress & ETA in Monitoring Sinkron.
  */
 
+const EIS_CORE_TABLES = new Set([
+    'perkara',
+    'perkara_proses',
+    'perkara_jadwal_sidang',
+    'perkara_putusan',
+    'perkara_pihak1',
+    'perkara_pihak2',
+    'perkara_pihak3',
+    'perkara_pihak4',
+    'perkara_pihak5',
+    'perkara_biaya',
+    'perkara_mediasi',
+    'perkara_banding',
+    'perkara_kasasi',
+    'perkara_pk',
+    'perkara_penahanan',
+    'perkara_pelaksanaan_relaas',
+    'perkara_minutasi',
+    'perkara_ikrar_talak',
+    'perkara_saksi',
+    'perkara_putusan_pemberitahuan_putusan',
+    'dirput_antrian',
+    'dirput_dokumen',
+    'pihak'
+]);
+
+const UPSTREAM_SCHEMA_DRIFT_RE = /(?:Field count not equal|Definition mismatch|column count doesn't match|Column NAME mismatch|(?:primary|unique) key mismatch|Unknown column)/i;
+const GATEWAY_ERR_RE = /(?:acting as a gateway|HTTP Error|Error\s+No\.\s*10\b|Could not connect to the tunneling URL|502|503|504)/i;
+
+export function isEisCoreTable(tableName) {
+    return EIS_CORE_TABLES.has(String(tableName || '').trim().toLowerCase());
+}
+
+export function isUpstreamSchemaDriftError(msg) {
+    const text = String(msg || '');
+    return UPSTREAM_SCHEMA_DRIFT_RE.test(text) && !GATEWAY_ERR_RE.test(text);
+}
+
 const DIAGNOSTIC_RULES = [
     {
         key: 'vendor_sql',
@@ -12,11 +50,25 @@ const DIAGNOSTIC_RULES = [
         test: msg => /error in your SQL syntax[\s\S]*\b\d+\.sinkronisasi\b/i.test(msg)
     },
     {
+        key: 'network_tunnel',
+        title: 'Gangguan Tunnel HTTP / Koneksi / Timeout',
+        tone: 'danger',
+        advice: 'Periksa koneksi internet kantor, VPN/tunnel server tujuan, atau status layanan web tujuan menggunakan tombol Tes Koneksi. Tabel yang gagal bisa diulang terpisah via tombol Ulangi Tabel Gagal.',
+        test: msg => /(?:Error\s+No\.\s*10\b|Could not connect to the tunneling URL|HTTP Error|Error in tunneling|Can't connect|Lost connection|502|503|504|gateway|BELUM TERKONFIRMASI|timeout|membeku)/i.test(msg)
+    },
+    {
+        key: 'upstream_schema_drift',
+        title: 'Beda Skema di Server Tujuan',
+        tone: 'warn',
+        advice: 'Perbedaan struktur kolom di database server tujuan (bukan kendala lokal); perlu penyesuaian admin TI tujuan atau paket SJA resmi terbaru dan tidak perlu di-retry.',
+        test: msg => UPSTREAM_SCHEMA_DRIFT_RE.test(msg)
+    },
+    {
         key: 'schema_mismatch',
-        title: 'Perbedaan Struktur Kolom / Skema SIPP',
+        title: 'Gagal Membaca Struktur Kolom / Key Tabel',
         tone: 'danger',
         advice: 'Periksa kesesuaian versi SIPP & skema tabel di server tujuan (tipe kolom, jumlah kolom, atau primary/unique key).',
-        test: msg => /(?:Definition mismatch|Field count not equal|column count doesn't match|Column NAME mismatch|(?:primary|unique) key mismatch|Unknown column|Could not get (?:FIELD|key) information)/i.test(msg)
+        test: msg => /Could not get (?:FIELD|key) information/i.test(msg)
     },
     {
         key: 'data_length',
@@ -24,13 +76,6 @@ const DIAGNOSTIC_RULES = [
         tone: 'danger',
         advice: 'Panjang karakter data lokal melebihi kapasitas kolom server tujuan; cek kolom yang disebut di log.',
         test: msg => /(?:Data too long for|Data truncated for|Error\s+No\.\s*1406)/i.test(msg)
-    },
-    {
-        key: 'network_tunnel',
-        title: 'Gangguan Tunnel HTTP / Koneksi / Timeout',
-        tone: 'danger',
-        advice: 'Periksa koneksi internet kantor, VPN/tunnel server tujuan, atau status layanan web tujuan menggunakan tombol Tes Koneksi.',
-        test: msg => /(?:HTTP Error|Error in tunneling|Can't connect|Lost connection|502|503|504|gateway|BELUM TERKONFIRMASI|timeout|membeku)/i.test(msg)
     },
     {
         key: 'mis_guardrail',

@@ -151,7 +151,7 @@ const active = computed(() => containsRoute(props.item, props.activePath))
     padding: 0 6px;
     border-radius: 999px;
     font-family: var(--font-mono);
-    font-size: 0.68rem;
+    font-size: 0.75rem;
     font-weight: 700;
     font-variant-numeric: tabular-nums;
 }
@@ -217,7 +217,7 @@ const active = computed(() => containsRoute(props.item, props.activePath))
     flex-shrink: 0;
     padding: 1px 5px;
     border-radius: 4px;
-    font-size: 0.64rem;
+    font-size: 0.75rem;
     font-weight: 600;
     background: rgba(148, 197, 255, 0.10);
     color: #9CB2D1;
@@ -252,7 +252,7 @@ const active = computed(() => containsRoute(props.item, props.activePath))
         animation: none !important;
     }
 }
-:global(html.ns-reduced-motion) .ns-nav-children > .ns-nav-nested {
+html.ns-reduced-motion .ns-nav-children > .ns-nav-nested {
     animation: none !important;
 }
 

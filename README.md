@@ -1,4 +1,4 @@
-# NatunaSakti v0.2.4
+# NatunaSakti v0.2.5
 
 NatunaSakti adalah aplikasi kerja internal untuk membantu Pengadilan Negeri Natuna memantau data perkara, jadwal sidang, putusan, laporan akurasi SIPP, dan administrasi kasir.
 

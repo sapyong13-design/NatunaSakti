@@ -223,18 +223,21 @@ onBeforeUnmount(() => {
     <Transition name="ns-cp-fade">
         <div v-if="open" class="cp-backdrop" @click.self="hide">
             <div class="cp" role="dialog" aria-modal="true" aria-label="Pencarian cepat">
-                <input
-                    ref="input"
-                    v-model="query"
-                    type="text"
-                    class="cp-input"
-                    role="combobox"
-                    aria-expanded="true"
-                    aria-controls="cp-list"
-                    aria-autocomplete="list"
-                    placeholder="Cari nomor perkara, pihak, atau halaman…"
-                    @keydown="onKeydown"
-                >
+                <div class="cp-input-row">
+                    <input
+                        ref="input"
+                        v-model="query"
+                        type="text"
+                        class="cp-input"
+                        role="combobox"
+                        aria-expanded="true"
+                        aria-controls="cp-list"
+                        aria-autocomplete="list"
+                        placeholder="Cari nomor perkara, pihak, atau halaman…"
+                        @keydown="onKeydown"
+                    >
+                    <button type="button" class="cp-close-btn" aria-label="Tutup pencarian" @click="hide">Tutup</button>
+                </div>
                 <div v-if="items.length" class="cp-section-head">
                     {{ query.trim() ? 'Hasil Pencarian' : 'Pintasan Cepat' }}
                 </div>
@@ -298,15 +301,17 @@ onBeforeUnmount(() => {
 .ns-cp-fade-enter-from, .ns-cp-fade-leave-to { opacity: 0; }
 .ns-cp-fade-enter-from .cp { opacity: 0; transform: scaleY(0.08) translateY(-8px); }
 .ns-cp-fade-leave-to .cp { opacity: 0; transform: scaleY(0.92) translateY(-4px); }
-.cp-input { width: 100%; padding: 1rem 1.2rem; border: 0; border-bottom: 1px solid var(--border-soft, var(--border)); background: transparent; color: var(--text); font: inherit; font-size: 1.05rem; outline: none; }
+.cp-input-row { display: flex; align-items: center; border-bottom: 1px solid var(--border-soft, var(--border)); }
+.cp-input { flex: 1 1 auto; min-width: 0; width: 100%; padding: 1rem 1.2rem; border: 0; background: transparent; color: var(--text); font: inherit; font-size: 1.05rem; outline: none; }
+.cp-close-btn { display: none; }
 .cp-input::placeholder { color: var(--text-2); }
 .cp-section-head { padding: .5rem 1.2rem .15rem; font-size: .72rem; font-weight: 700; text-transform: uppercase; letter-spacing: .07em; color: var(--text-3); }
 .cp-list { position: relative; margin: 0; padding: .35rem .45rem .45rem; list-style: none; max-height: 48vh; overflow: auto; }
 .cp-glider { position: absolute; left: .45rem; right: .45rem; top: 0; border-radius: 8px; background: var(--p3-cobalt-soft, var(--accent-soft)); border: 1px solid color-mix(in srgb, var(--p3-cyan, var(--accent)) 36%, transparent); pointer-events: none; z-index: 0; transition: transform 145ms cubic-bezier(0.16, 1, 0.3, 1), height 145ms cubic-bezier(0.16, 1, 0.3, 1), opacity 110ms ease; }
 .cp-glider::after { content: ''; position: absolute; inset: 0; border-radius: inherit; background: linear-gradient(180deg, color-mix(in srgb, var(--p3-cyan, #38bdf8) 18%, transparent), transparent); opacity: 0; pointer-events: none; }
 .cp-glider.is-gliding::after { opacity: 1; animation: ns-slider-smear-y 180ms cubic-bezier(0.16, 1, 0.3, 1) both; }
-:global(html.ns-reduced-motion) .cp::before,
-:global(html.ns-reduced-motion) .cp-glider.is-gliding::after { animation: none !important; }
+html.ns-reduced-motion .cp::before,
+html.ns-reduced-motion .cp-glider.is-gliding::after { animation: none !important; }
 .cp-list li { position: relative; z-index: 1; display: grid; grid-template-columns: 5.5rem minmax(0, 1fr); gap: .15rem .7rem; padding: .6rem .85rem; border-radius: 8px; cursor: pointer; align-items: baseline; animation: ns-p3-row-in 150ms cubic-bezier(0.16, 1, 0.3, 1) both; animation-delay: calc(var(--cp-idx, 0) * 14ms); }
 .cp-list li[data-active='true'] .cp-label { color: var(--p3-text-accent, var(--accent)); }
 .cp-kind { color: var(--p3-cyan, var(--accent)); font-family: var(--font-display); font-size: .78rem; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; }
@@ -318,4 +323,14 @@ onBeforeUnmount(() => {
 .cp-hint { display: flex; gap: 1rem; flex-wrap: wrap; }
 .cp-hint--footer { border-top: 1px solid var(--border); padding: .6rem 1.2rem; font-size: .78rem; background: var(--surface-2, var(--bg2)); }
 .cp-hint kbd { margin-inline-end: .2rem; padding: .1rem .38rem; border: 1px solid var(--border); border-radius: 4px; background: var(--bg3); font-family: var(--font-mono, monospace); font-size: .76rem; }
+@media (max-width: 640px) {
+    .cp-backdrop { padding: 8px 8px calc(8px + env(safe-area-inset-bottom, 0px)); }
+    .cp { max-height: calc(100dvh - 16px); display: flex; flex-direction: column; }
+    .cp-input { padding: 0.85rem 0.95rem; font-size: 16px; }
+    .cp-close-btn { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; margin-right: 10px; min-height: 36px; padding: 0 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2, var(--bg3)); color: var(--text); font: inherit; font-size: 0.82rem; font-weight: 600; cursor: pointer; }
+    .cp-list { max-height: 58dvh; }
+    .cp-list li { grid-template-columns: minmax(0, 1fr); gap: 2px; min-height: 44px; padding: 10px 12px; }
+    .cp-detail { grid-column: 1; }
+    .cp-hint { display: none; }
+}
 </style>

@@ -1,5 +1,37 @@
 # Changelog NatunaSakti
 
+## v0.2.5 (23 Desember 2026)
+
+Rilis **NatunaSakti v0.2.5** merombak kartu bukti PNG Si Cepu agar jauh lebih tajam dan ramah layar HP, menyederhanakan bot WhatsApp 2-arah (jadwal otomatis `08:00` & `15:00`, notifikasi Tuntas seketika di jam berapa pun, skip `15:00` saat nihil, DM & reply cepat, graceful shutdown tanpa pairing ulang), mempercepat sinkronisasi keluar & auto-sync 10 menit tanpa menyentuh file vendor SJA/XML, menambah diagnostik selisih Monitoring EIS, serta merapikan UI desktop dan mobile lintas modul.
+
+- **Bot WhatsApp Si Cepu — Bukti Gambar PNG & Simplicity (`sicepuCardRenderer`, `sicepuService`, `whatsappService`, `SiCepuSettingsTab`):**
+  - Menghapus dead-code HTML Puppeteer sehingga renderer murni SVG + `@resvg/resvg-wasm` dan lebih ramping.
+  - Tata letak kartu bukti PNG portrait-friendly (`760px × 2x = 1520px`) dengan checklist bukti faktual `OK` / `BELUM` per perkara, pengelompokan per Panitera Pengganti (`PP`), cap waktu `DATA SIPP: HH:MM WIB`, stempel **`BELUM ADA UPDATE SEJAK PENGINGAT PAGI`**, dan penghapusan section pasif dari alarm grup utama.
+  - Pengingat otomatis **`08:00` & `15:00 WIB`** melalui preset **Ringkas · 08:00 & 15:00** (plus preset **Ketat EIS** & **Manual Saja**); notifikasi hijau PNG **Tuntas / All-Clear** otomatis di jam berapa pun untuk seluruh tunggakan harian (sidang + BHT/Inzage/Tahanan/Minutasi/Upaya Hukum, termasuk di hari 0 sidang); dan otomatis melewati slot `15:00` bila sudah tuntas lebih awal.
+  - Penyederhanaan menjadi **4 perintah utama** (`!cepu`, `!cepu saya`, `!cepu ok <nomor>`, `!cepu tunda <nomor> <alasan>`), dukungan japri **DM langsung** bagi pegawai terdaftar, **reply langsung ke gambar bot** (`ok 62`, `sudah 62`, `saya`, `cek`), anti-spam duplikat `< 30 menit`, eskalasi DM sore via PNG, tombol **Salin Gambar** & tombol **`PNG`** per perkara (`POST /api/sicepu/case-image`), serta *graceful shutdown* (`SIGTERM`/`SIGINT`) agar restart/update tidak memicu konflik sesi WA `440`.
+- **Percepatan & Keandalan Monitoring Sinkron (Zero Data Loss, tanpa ubah SJA.exe/XML vendor):**
+  - Jalur paralel 2 gelombang di `sequence.cjs` (`(MA + Web SIPP) → (PT-Kepri + MIS Badilum)`), dengan pelacakan `activeChildren` dan penulisan laporan paralel yang aman di `windows.cjs` & `run.cjs`.
+  - **MIS Badilum *newest-first*:** mengirim bulan berjalan dulu untuk selisih kecil (`≤ 20` baris) lalu kuartal terbaru→terlama, langsung berhenti saat jumlah cocok; ditambah *split-queue concurrency* untuk tabel kecil non-reset (`concurrency: 2`, jeda dasar `150–200 ms`).
+  - Mode **Sinkron Kilat EIS** (~33 tabel inti via XML temporer *read-only* di folder privat, melewati `delegasi.xml`), auto-retry selektif tabel gagal hingga tuntas, pre-warm `Xvfb`/`wineserver` di CentOS, ping target spesifik, cooldown adaptif, perbaikan *false-alarm* selisih SJA, dan penghapusan kartu ekspor XML/CSV.
+- **Auto-Sync 10 Menit Lokal Lebih Cepat & Real-Time (`sippSyncService.js`, `server.js`):**
+  - *Content-hash diffing* (`sipp_content_hash`) di SQLite dengan prepared statement tunggal sehingga perkara identik tidak ditulis ulang, sementara perubahan sekecil apa pun (termasuk perkara tahun lama) langsung ter-update.
+  - Penyatuan siklus 10 menit Dashboard + Si Cepu + Monitoring EIS (fetch HTTP EIS dijalankan paralel dengan baca DB SIPP) dan pembaruan real-time UI.
+- **Diagnostik Selisih Monitoring EIS:**
+  - Pemetaan langsung penyebab selisih antara angka resmi EIS Badilum dan SIPP lokal serta penataan tab **Bisa Diperbaiki** sebagai default pintar.
+- **Overhaul UI Mobile & Decluttering Lintas Modul:**
+  - Penyederhanaan tampilan Dashboard, Si Cepu, Monitoring EIS, Monitoring Sinkron, Laporan, dan Kasir bebas kotak clutter; perbaikan `z-index` modal di HP, *bottom sheet* aman area bawah, guard anti-zoom iOS (`16px`), serta kartu vertikal responsif.
+- **Peningkatan Bot WA Natural, Keandalan & Upgrade Kartu PNG:**
+  - Bahasa natural & perintah baru: singkatan (`sdh`/`udh`/`dah`/`beres semua`), multi-perkara (`sudah 56 57`), balas emoji (`👍`/`✅`/`👌`), sapaan DM (`halo`/`menu`/`p`), perintah `!cepu besok`, `!cepu kemarin`, `!cepu bas`, `!cepu putusan`, `!cepu kritis`, `!cepu cari`, `!cepu daftar` (+ approval Admin DM), `!cepu batal`, `!cepu jeda`/`lanjut`, dan `!cepu tunda` (daftar & multi-hari `1-5h`).
+  - Keandalan & pengaturan: *pairing code* 8 digit, *catch-up* jadwal 30 menit + *auto-retry* saat reconnect, persistensi peta `@lid` di SQLite, deteksi kick grup, filter pesan basi & dedup 500 ID, cooldown 15 detik perintah verifikasi, DM Admin 1×/24 jam untuk PP tanpa nomor WA, banner global WA offline + webhook out-of-band, serta toggle fitur metrik positif rekap mingguan (`weekly_recap_positive_metrics_enabled`).
+  - Upgrade kartu PNG: *hero banner* ringkas (`86px`), highlight nomor perkara inti (`56/Pid.Sus` tebal + `/2026/PN Ntn` muted), tanpa chip `BELUM` ganda di baris list, header `[PP]` rapi, dan mode *auto-compact* (`>5` baris, hingga 10 baris/halaman).
+- **29 Penyempurnaan Declutter, Keterbacaan & Animasi UI:**
+  - Modal Pratinjau WA (`SiCepuPreviewModal`): sembunyikan pill renderer saat sehat, `<optgroup>` cakupan (`Utama` & `Filter Khusus`), tautan ringkas toggle PNG/teks, dan header 1 baris kompak.
+  - `DetailPanel` & `PerkaraTable`: header drawer flat dengan aksen atas `3px`, pill ringkas `N Sidang · Selesai` untuk perkara `Minutasi`, jadwal tanpa tanggal di bawah label `Tanggal belum diisi`, transisi slide vertikal `140ms` (`↑`/`↓`), kolom `Anon.` & `No` lebih tenang, serta popup `JadwalQuickPreview` `140ms` yang tertutup otomatis saat scroll.
+  - Shell, Laporan & Kasir: watermark sidebar redup & tersembunyi saat collapsed (bagian `SEGERA HADIR` tetap dipertahankan), cross-fade judul `TopBar` saat scroll, `LiveIndicator` ringkas (`HH:mm WIB`), penyatuan filter & chip ringkasan Laporan + shimmer Export + highlight riwayat baru `600ms`, serta bar saldo horizontal tunggal + `<optgroup>` buku + animasi konfirmasi `Kosongkan` di `KasirView`.
+  - Token & loading: penyeragaman tombol (`36px`/`30px`, radius `8px`), kartu statis flat hairline, micro-press taktil `:active { scale(0.97) }`, transisi warna tema `200ms`, cincin `:focus-visible` `2px`, dan *shape-matched skeleton loaders* pada Laporan, Si Cepu, dan Monitoring Sinkron.
+
+---
+
 ## v0.2.4 (17 Desember 2026)
 
 Rilis **NatunaSakti v0.2.4** memigrasikan renderer kartu WhatsApp Si Cepu sepenuhnya ke `@resvg/resvg-wasm` tanpa ketergantungan Chromium/Puppeteer, memperdalam akurasi pendeteksian SQL & aturan hukum Si Cepu, menambahkan rekonsiliasi Monitoring EIS serta perbaikan kroscek Relaas Sidang Pertama, memperkuat keandalan Monitoring Sinkron, dan menyempurnakan antarmuka serta animasi modern.

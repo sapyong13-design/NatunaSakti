@@ -225,6 +225,9 @@ const whatsappService = new WhatsAppService({
 const sicepuService = new SiCepuService({
     db,
     whatsappService,
+    syncReportsDir: syncReports,
+    fetchMisStatus: fetchMisSyncStatus,
+    triggerQuickSync: manualSync ? () => manualSync.trigger({ stage: 'all', mode: 'eis_core' }) : null,
     getLastSyncAt: () => db.prepare('SELECT MAX(sipp_last_sync) AS last_sync FROM perkara').get()?.last_sync || null
 });
 app.use('/api/sync-monitor', require('./routes/syncMonitor')(syncReports, manualSync, {
@@ -1409,13 +1412,15 @@ async function runTenMinuteAutoSync() {
     autoSyncRunning = true;
     try {
         const now = new Date();
-        const today = todayJakarta(now);
-        const hhmm = currentTimeJakarta(now);
-        const isWorkWindow = !isHoliday(today) && hhmm >= '07:00' && hhmm <= '18:00';
+        let eisPromise = null;
+        if (eisBackgroundEnabled && (now.getTime() - lastEisAutoRefreshMs >= 9 * 60 * 1000)) {
+            lastEisAutoRefreshMs = now.getTime();
+            eisPromise = refreshMonthlyEis({ force: true });
+        }
         if (sicepuEnabled) {
             try {
                 const config = sicepuService.getConfig();
-                if (config.enabled && !isHoliday(today) && hhmm >= config.work_start_hour && hhmm <= config.work_end_hour) {
+                if (config.enabled) {
                     await sicepuService.runCheck({ trigger: 'cron', now });
                 }
             } catch (error) {
@@ -1430,9 +1435,8 @@ async function runTenMinuteAutoSync() {
                 console.error('[AUTO-SYNC] Full database sync error:', error.message);
             }
         }
-        if (eisBackgroundEnabled && isWorkWindow && (now.getTime() - lastEisAutoRefreshMs >= 30 * 60 * 1000)) {
-            lastEisAutoRefreshMs = now.getTime();
-            await refreshMonthlyEis({ force: true });
+        if (eisPromise) {
+            await eisPromise;
         }
     } finally {
         autoSyncRunning = false;
@@ -1448,6 +1452,7 @@ if (sicepuEnabled) {
     cron.schedule('* * * * 1-5', async () => {
         try {
             const now = new Date();
+            await sicepuService.checkWaOfflineFallbackAlert(now);
             if (isHoliday(todayJakarta(now))) return;
             await sicepuService.checkScheduledSlots(now);
             await sicepuService.checkSyncMonitorHealth({ syncReportsDir: syncReports, fetchMisStatus: fetchMisSyncStatus, now });
@@ -1460,7 +1465,7 @@ if (sicepuEnabled) {
 }
 
 // Start server
-app.listen(PORT, '127.0.0.1', () => {
+const httpServer = app.listen(PORT, '127.0.0.1', () => {
     console.log(`Server running on http://127.0.0.1:${PORT}`);
     console.log(`Database: ${dbPath}`);
     if (eisBackgroundEnabled) refreshMonthlyEis();
@@ -1470,3 +1475,22 @@ app.listen(PORT, '127.0.0.1', () => {
         });
     }
 });
+
+let shuttingDown = false;
+async function shutdownGracefully(signal) {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`[SERVER] Menerima ${signal}, menutup koneksi dengan aman (sesi WA tetap tersimpan)...`);
+    const forceExit = setTimeout(() => process.exit(0), 3000);
+    if (typeof forceExit.unref === 'function') forceExit.unref();
+    try {
+        if (sicepuEnabled) {
+            await whatsappService.disconnect();
+        }
+    } catch (err) {
+        console.error('[SiCepu-WA] Gagal menutup socket WA saat shutdown:', err.message);
+    }
+    httpServer.close(() => process.exit(0));
+}
+process.once('SIGTERM', () => { void shutdownGracefully('SIGTERM'); });
+process.once('SIGINT', () => { void shutdownGracefully('SIGINT'); });

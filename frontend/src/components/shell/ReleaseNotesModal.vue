@@ -384,7 +384,7 @@ onBeforeUnmount(() => {
 
 .ns-rn-eyebrow {
     display: block;
-    font-size: 0.72rem;
+    font-size: 0.75rem;
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.09em;
@@ -605,7 +605,7 @@ onBeforeUnmount(() => {
     background: var(--bg-2);
     color: var(--p3-text-accent, var(--accent));
     font: inherit;
-    font-size: 0.74rem;
+    font-size: 0.75rem;
     font-weight: 600;
     cursor: pointer;
     transition: border-color 140ms ease, background 140ms ease;
@@ -656,7 +656,7 @@ onBeforeUnmount(() => {
 .ns-rn-badge {
     padding: 2px 8px;
     border-radius: 6px;
-    font-size: 0.72rem;
+    font-size: 0.75rem;
     font-weight: 700;
 }
 
@@ -718,7 +718,7 @@ onBeforeUnmount(() => {
     padding: 1px 6px;
     border-radius: 6px;
     font-family: var(--font-mono);
-    font-size: 0.68rem;
+    font-size: 0.75rem;
     font-weight: 700;
     letter-spacing: 0.04em;
 }
@@ -804,7 +804,7 @@ onBeforeUnmount(() => {
     background: var(--accent-soft);
     color: var(--p3-text-accent, var(--accent));
     font-family: var(--font-mono);
-    font-size: 0.68rem;
+    font-size: 0.75rem;
     font-weight: 700;
     letter-spacing: 0.05em;
 }
@@ -1001,7 +1001,7 @@ onBeforeUnmount(() => {
         display: none;
     }
     .ns-rn-body {
-        padding: 14px 16px;
+        padding: 14px 16px calc(20px + env(safe-area-inset-bottom, 0px));
     }
     .ns-rn-footer {
         padding: 10px 16px calc(10px + env(safe-area-inset-bottom, 0px));
@@ -1030,13 +1030,13 @@ onBeforeUnmount(() => {
     }
 }
 
-:global(html.ns-reduced-motion) .ns-rn-item,
-:global(html.ns-reduced-motion) .ns-rn-item.is-latest .ns-rn-node,
-:global(html.ns-reduced-motion) .ns-rn-timeline::before,
-:global(html.ns-reduced-motion) .ns-rn-ver-pill::after,
-:global(html.ns-reduced-motion) .ns-rn-modal::before,
-:global(html.ns-reduced-motion) .ns-rn-tab.is-active,
-:global(html.ns-reduced-motion) .ns-rn-tab.is-active::before {
+html.ns-reduced-motion .ns-rn-item,
+html.ns-reduced-motion .ns-rn-item.is-latest .ns-rn-node,
+html.ns-reduced-motion .ns-rn-timeline::before,
+html.ns-reduced-motion .ns-rn-ver-pill::after,
+html.ns-reduced-motion .ns-rn-modal::before,
+html.ns-reduced-motion .ns-rn-tab.is-active,
+html.ns-reduced-motion .ns-rn-tab.is-active::before {
     animation: none;
 }
 </style>

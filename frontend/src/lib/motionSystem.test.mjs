@@ -58,7 +58,7 @@ test('no bounce easing or native browser confirm popups remain in polished UI vi
         const source = fs.readFileSync(new URL(relPath, import.meta.url), 'utf8')
         assert.equal(source.includes('cubic-bezier(0.34, 1.56'), false, `Unexpected bounce curve in ${relPath}`)
     }
-    for (const relPath of ['../views/BulananView.vue', '../views/MingguanView.vue', '../views/KasirView.vue', '../views/KasirTemplateView.vue']) {
+    for (const relPath of ['../views/BulananView.vue', '../views/MingguanView.vue', '../views/KasirView.vue', '../views/KasirTemplateView.vue', '../components/dashboard/DetailPanel.vue']) {
         const source = fs.readFileSync(new URL(relPath, import.meta.url), 'utf8')
         assert.equal(/\bconfirm\s*\(/.test(source), false, `Unexpected window.confirm in ${relPath}`)
         assert.equal(/\balert\s*\(/.test(source), false, `Unexpected window.alert in ${relPath}`)
@@ -113,4 +113,25 @@ test('useTheme wraps mode toggle with View Transitions fallback guard', () => {
     assert.ok(source.includes('startViewTransition'))
     assert.ok(source.includes('ns-vt-theme'))
     assert.ok(source.includes('ns-reduced-motion'))
+})
+
+test('no Vue SFC uses :global(...) before a descendant selector (prevents scoped CSS truncation)', () => {
+    const srcDir = new URL('../', import.meta.url)
+    const walk = dir => {
+        const out = []
+        for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+            const full = new URL(`${ent.name}${ent.isDirectory() ? '/' : ''}`, dir)
+            if (ent.isDirectory()) out.push(...walk(full))
+            else if (ent.name.endsWith('.vue')) out.push(full)
+        }
+        return out
+    }
+    const offenders = []
+    for (const file of walk(srcDir)) {
+        const content = fs.readFileSync(file, 'utf8')
+        if (/:global\([^)]+\)\s+/.test(content)) {
+            offenders.push(file.pathname)
+        }
+    }
+    assert.deepEqual(offenders, [], `Found truncated :global() descendant selector in: ${offenders.join(', ')}`)
 })

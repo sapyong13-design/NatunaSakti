@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useTheme } from '../../composables/useTheme'
+import { useUiPrefs } from '../../composables/useUiPrefs'
 import { CURRENT_VERSION } from '../../data/releaseNotes'
 import Icon from '../Icon.vue'
 import ReleaseNotesModal from './ReleaseNotesModal.vue'
@@ -19,6 +20,7 @@ const emit = defineEmits(['update:collapsed', 'toggleGroup', 'close-mobile'])
 
 const route = useRoute()
 const theme = useTheme()
+const uiPrefs = useUiPrefs()
 
 const brandLogoSrc = computed(() => {
     const variant = 'dark'
@@ -188,6 +190,35 @@ function toggleGroup(id) {
             </template>
         </nav>
 
+        <div v-if="mobileOpen" class="ns-sidebar-mobile-prefs" aria-label="Pengaturan tampilan">
+            <div class="ns-sidebar-pref-row">
+                <span class="ns-sidebar-pref-label">Teks</span>
+                <div class="ns-sidebar-pref-seg">
+                    <button
+                        type="button"
+                        class="ns-sidebar-pref-btn"
+                        :class="{ 'is-active': uiPrefs.textScale.value === 'normal' }"
+                        @click="uiPrefs.setTextScale('normal')"
+                    >Normal</button>
+                    <button
+                        type="button"
+                        class="ns-sidebar-pref-btn"
+                        :class="{ 'is-active': uiPrefs.textScale.value === 'comfort' }"
+                        @click="uiPrefs.setTextScale('comfort')"
+                    >Besar</button>
+                </div>
+            </div>
+            <div class="ns-sidebar-pref-row">
+                <span class="ns-sidebar-pref-label">Animasi</span>
+                <button
+                    type="button"
+                    class="ns-sidebar-pref-toggle"
+                    :class="{ 'is-on': uiPrefs.motionEnabled.value }"
+                    @click="uiPrefs.toggleMotion()"
+                >{{ uiPrefs.motionEnabled.value ? 'ON' : 'OFF' }}</button>
+            </div>
+        </div>
+
         <div class="ns-sidebar-footer">
             <button
                 type="button"
@@ -220,6 +251,68 @@ function toggleGroup(id) {
 </template>
 
 <style scoped>
+.ns-sidebar-mobile-prefs {
+    display: none;
+}
+
+@media (max-width: 768px) {
+    .ns-sidebar-mobile-prefs {
+        display: grid;
+        gap: 8px;
+        margin: 8px 10px 4px;
+        padding: 10px 12px;
+        border-radius: 10px;
+        background: rgba(255, 255, 255, 0.06);
+        border: 1px solid rgba(255, 255, 255, 0.12);
+    }
+
+    .ns-sidebar-pref-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+    }
+
+    .ns-sidebar-pref-label {
+        font-size: 0.78rem;
+        font-weight: 600;
+        color: rgba(226, 238, 255, 0.85);
+    }
+
+    .ns-sidebar-pref-seg {
+        display: inline-flex;
+        gap: 4px;
+        padding: 2px;
+        border-radius: 7px;
+        background: rgba(15, 23, 42, 0.45);
+    }
+
+    .ns-sidebar-pref-btn,
+    .ns-sidebar-pref-toggle {
+        min-height: 28px;
+        padding: 3px 9px;
+        border-radius: 6px;
+        border: 0;
+        background: transparent;
+        color: rgba(214, 228, 248, 0.78);
+        font: inherit;
+        font-size: 0.75rem;
+        font-weight: 600;
+        cursor: pointer;
+    }
+
+    .ns-sidebar-pref-btn.is-active,
+    .ns-sidebar-pref-toggle.is-on {
+        background: var(--p3-cyan, #38bdf8);
+        color: #0b1628;
+    }
+
+    .ns-sidebar-pref-toggle:not(.is-on) {
+        background: rgba(255, 255, 255, 0.12);
+        color: rgba(226, 238, 255, 0.85);
+    }
+}
+
 .ns-nav-slider {
     position: absolute;
     left: 2px;
@@ -253,14 +346,19 @@ function toggleGroup(id) {
     bottom: 48px;
     pointer-events: none;
     z-index: 0;
-    opacity: 0.14;
+    opacity: 0.09;
     transform: translateY(var(--nav-parallax, 0px));
-    transition: transform 320ms cubic-bezier(0.16, 1, 0.3, 1);
+    transition: transform 320ms cubic-bezier(0.16, 1, 0.3, 1), opacity 200ms ease;
     overflow: hidden;
 }
 
+[data-mode="light"] .ns-sidebar-watermark {
+    opacity: 0.1;
+}
+
 .ns-sidebar.is-collapsed .ns-sidebar-watermark {
-    opacity: 0.08;
+    display: none;
+    pointer-events: none;
 }
 
 .ns-watermark-rings {
@@ -277,7 +375,7 @@ function toggleGroup(id) {
     .ns-watermark-rings { animation: none; }
 }
 
-:global(html.ns-reduced-motion) .ns-watermark-rings {
+html.ns-reduced-motion .ns-watermark-rings {
     animation: none;
 }
 
@@ -285,7 +383,7 @@ function toggleGroup(id) {
     margin: 12px 10px 4px;
     padding-top: 10px;
     border-top: 1px solid rgba(148, 197, 255, 0.14);
-    font-size: 0.68rem;
+    font-size: 0.75rem;
     font-weight: 700;
     letter-spacing: 0.08em;
     color: #6E87A8;
@@ -348,7 +446,7 @@ function toggleGroup(id) {
     min-height: 0;
     padding: 0;
     justify-content: center;
-    font-size: 0.68rem;
+    font-size: 0.75rem;
     letter-spacing: -0.02em;
     border-radius: 6px;
     text-align: center;

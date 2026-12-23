@@ -77,11 +77,16 @@ function remove(id) {
 
 @media (max-width: 768px) {
     .ns-toast-container {
-        top: auto;
-        bottom: calc(74px + env(safe-area-inset-bottom, 0px));
-        right: calc(12px + env(safe-area-inset-right, 0px));
-        left: calc(12px + env(safe-area-inset-left, 0px));
+        top: calc(58px + env(safe-area-inset-top, 0px));
+        bottom: auto;
+        right: calc(10px + env(safe-area-inset-right, 0px));
+        left: calc(10px + env(safe-area-inset-left, 0px));
         align-items: stretch;
+        gap: 6px;
+    }
+
+    .ns-toast-container > :not(:last-child) {
+        display: none;
     }
 }
 

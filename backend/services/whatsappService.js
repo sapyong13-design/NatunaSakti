@@ -36,7 +36,7 @@ function normalizePhoneToJid(phoneOrJid) {
 }
 
 class WhatsAppService {
-    constructor({ authDir, logger = console, sendDelayMs = 1200 } = {}) {
+    constructor({ authDir, logger = console, sendDelayMs = 1200, lidStore = null } = {}) {
         if (!authDir) throw new Error('authDir wajib diisi untuk WhatsAppService');
         this.authDir = authDir;
         this.logger = logger;
@@ -45,6 +45,8 @@ class WhatsAppService {
         this.status = 'idle';
         this.qrDataUrl = null;
         this.qrGeneratedAt = null;
+        this.pairingCode = null;
+        this.pairingCodeAt = null;
         this.me = null;
         this.lastError = null;
         this.disconnectCode = null;
@@ -62,6 +64,55 @@ class WhatsAppService {
         this._sendQueue = Promise.resolve();
         this._lastSendAt = 0;
         this.lidToPhoneMap = new Map();
+        this.lidStore = null;
+        this._processedMessageIds = new Set();
+        if (lidStore) this.setLidStore(lidStore);
+    }
+
+    setLidStore(store) {
+        this.lidStore = store && typeof store === 'object' ? store : null;
+        if (!this.lidStore || typeof this.lidStore.loadAll !== 'function') return;
+        try {
+            const rows = this.lidStore.loadAll() || [];
+            for (const row of rows) {
+                const lid = String(row?.lid || '').trim();
+                const phone = String(row?.phone || '').replace(/\D/g, '');
+                if (lid && /^\d{8,16}$/.test(phone)) {
+                    this.lidToPhoneMap.set(lid, phone);
+                }
+            }
+        } catch (err) {
+            this.logger.warn('[SiCepu-WA] Gagal memuat cache LID:', err.message);
+        }
+    }
+
+    _shouldProcessIncomingMessage(msg, nowMs = Date.now()) {
+        const msgId = msg?.key?.id ? String(msg.key.id) : '';
+        if (msgId && this._processedMessageIds.has(msgId)) return false;
+
+        const rawTs = msg?.messageTimestamp;
+        let tsNum = NaN;
+        if (typeof rawTs === 'number') {
+            tsNum = rawTs;
+        } else if (typeof rawTs === 'string' && /^\d+$/.test(rawTs.trim())) {
+            tsNum = Number(rawTs.trim());
+        } else if (rawTs && typeof rawTs === 'object') {
+            if (typeof rawTs.toNumber === 'function') tsNum = Number(rawTs.toNumber());
+            else if (Number.isFinite(Number(rawTs.low))) tsNum = Number(rawTs.low);
+        }
+        if (Number.isFinite(tsNum) && tsNum > 0) {
+            const tsMs = tsNum < 1e12 ? tsNum * 1000 : tsNum;
+            if (nowMs - tsMs > 2 * 60 * 1000) return false;
+        }
+
+        if (msgId) {
+            this._processedMessageIds.add(msgId);
+            while (this._processedMessageIds.size > 500) {
+                const oldest = this._processedMessageIds.values().next().value;
+                this._processedMessageIds.delete(oldest);
+            }
+        }
+        return true;
     }
 
     _rememberParticipantMapping(primaryJid, altOrPhoneJid) {
@@ -88,6 +139,7 @@ class WhatsAppService {
             return;
         }
         if (!lidKey || !phoneDigits) return;
+        const previous = this.lidToPhoneMap.get(lidKey);
         if (this.lidToPhoneMap.has(lidKey)) {
             this.lidToPhoneMap.delete(lidKey);
         }
@@ -95,6 +147,13 @@ class WhatsAppService {
         while (this.lidToPhoneMap.size > 2000) {
             const oldestKey = this.lidToPhoneMap.keys().next().value;
             this.lidToPhoneMap.delete(oldestKey);
+        }
+        if (previous !== phoneDigits && typeof this.lidStore?.save === 'function') {
+            try {
+                this.lidStore.save(lidKey, phoneDigits);
+            } catch (err) {
+                this.logger.warn('[SiCepu-WA] Gagal simpan cache LID:', err.message);
+            }
         }
     }
 
@@ -204,6 +263,8 @@ class WhatsAppService {
             hasSession: this.hasStoredSession(),
             qrDataUrl: this.status === 'qr' ? this.qrDataUrl : null,
             qrGeneratedAt: this.status === 'qr' ? this.qrGeneratedAt : null,
+            pairingCode: !this.isConnected() ? this.pairingCode : null,
+            pairingCodeAt: !this.isConnected() ? this.pairingCodeAt : null,
             me: this.me,
             lastError: this.lastError,
             disconnectCode: this.disconnectCode,
@@ -270,6 +331,7 @@ class WhatsAppService {
                     if (this.sock !== sock || type !== 'notify' || !this.incomingMessageHandler) return;
                     for (const msg of messages || []) {
                         if (!msg?.message || msg.key?.fromMe) continue;
+                        if (!this._shouldProcessIncomingMessage(msg)) continue;
                         const text = String(
                             msg.message.conversation ||
                             msg.message.extendedTextMessage?.text ||
@@ -281,6 +343,21 @@ class WhatsAppService {
                         const senderJid = msg.key?.participant || remoteJid;
                         const senderAltJid = msg.key?.participantAlt || null;
                         this._rememberParticipantMapping(senderJid, senderAltJid);
+                        const contextInfo =
+                            msg.message.extendedTextMessage?.contextInfo ||
+                            msg.message.imageMessage?.contextInfo ||
+                            null;
+                        const quotedStanzaId = contextInfo?.stanzaId || null;
+                        const quotedParticipant = contextInfo?.participant || null;
+                        const mentionedJids = Array.isArray(contextInfo?.mentionedJid) ? contextInfo.mentionedJid : [];
+                        const myPhone = phoneFromJid(this.me?.jid) || this.me?.phone || null;
+                        const quotedPhone = quotedParticipant
+                            ? this.resolveSenderPhone(quotedParticipant, null) || phoneFromJid(quotedParticipant)
+                            : null;
+                        const isReplyToBot = Boolean(
+                            quotedStanzaId &&
+                            (quotedParticipant ? Boolean(myPhone && quotedPhone && quotedPhone === myPhone) : true)
+                        );
                         Promise.resolve(
                             this.incomingMessageHandler({
                                 remoteJid,
@@ -288,7 +365,10 @@ class WhatsAppService {
                                 senderAltJid,
                                 text,
                                 messageKey: msg.key,
-                                rawMessage: msg
+                                rawMessage: msg,
+                                isReplyToBot,
+                                quotedStanzaId,
+                                mentionedJids
                             })
                         ).catch(err => {
                             this.logger.error('[SiCepu-WA] Handler pesan masuk error:', err.message);
@@ -326,6 +406,8 @@ class WhatsAppService {
                         this._touch('connected', {
                             qrDataUrl: null,
                             qrGeneratedAt: null,
+                            pairingCode: null,
+                            pairingCodeAt: null,
                             lastError: null,
                             connectedAt: new Date().toISOString(),
                             me: jid
@@ -452,8 +534,56 @@ class WhatsAppService {
         this.hadConnectedBefore = false;
         this.disconnectCode = null;
         this.sessionConflict = false;
+        this.pairingCode = null;
+        this.pairingCodeAt = null;
         this._touch('idle', { qrDataUrl: null, me: null, connectedAt: null, lastError: null });
         return this.getStatus();
+    }
+
+    async requestPairingCode(phone) {
+        if (this.isConnected()) {
+            throw new Error('WhatsApp sudah terhubung.');
+        }
+        let digits = String(phone || '').replace(/[^\d]/g, '');
+        if (digits.startsWith('0')) digits = `62${digits.slice(1)}`;
+        else if (digits.startsWith('8')) digits = `62${digits}`;
+        if (!/^628\d{7,12}$/.test(digits)) {
+            throw new Error('Nomor WhatsApp tidak valid untuk kode pairing (contoh: 081234567890).');
+        }
+        if (!this.sock) {
+            await this.connect();
+            const deadline = Date.now() + 2000;
+            while (!this.sock && Date.now() < deadline) {
+                await new Promise(resolve => setTimeout(resolve, 100));
+            }
+        }
+        if (!this.sock || typeof this.sock.requestPairingCode !== 'function') {
+            throw new Error('Socket WhatsApp belum siap atau tidak mendukung kode pairing 8-digit.');
+        }
+        const rawCode = String(await this.sock.requestPairingCode(digits) || '').trim();
+        const clean = rawCode.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+        const formatted = clean.length === 8 ? `${clean.slice(0, 4)}-${clean.slice(4)}` : rawCode;
+        this.pairingCode = formatted;
+        this.pairingCodeAt = new Date().toISOString();
+        this.updatedAt = this.pairingCodeAt;
+        return {
+            code: clean,
+            formatted,
+            phone: digits,
+            generatedAt: this.pairingCodeAt
+        };
+    }
+
+    async sendTyping(remoteJid, active = true) {
+        if (!this.isConnected() || !remoteJid || typeof this.sock?.sendPresenceUpdate !== 'function') {
+            return false;
+        }
+        try {
+            await this.sock.sendPresenceUpdate(active ? 'composing' : 'paused', remoteJid);
+            return true;
+        } catch {
+            return false;
+        }
     }
 
     async resetSessionAndReconnect() {

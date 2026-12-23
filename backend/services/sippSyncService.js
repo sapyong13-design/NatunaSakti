@@ -1,8 +1,36 @@
 const { spawn } = require('node:child_process');
+const { createHash } = require('node:crypto');
 const path = require('node:path');
 const cheerio = require('cheerio');
 const { savePutusanCache } = require('../lib/putusanCache');
 const { ensureAssignmentSchema, replaceAssignments, replacePaniteraAssignments } = require('../lib/judgeLeaderboard');
+
+function computeCaseContentHash(row, jadwalRows, putusanPayload) {
+  const hash = createHash('sha256');
+  const stableCase = {
+    nomor_perkara: row.nomor_perkara,
+    nama_perkara: row.nama_perkara,
+    para_pihak: row.para_pihak,
+    tahun_masuk: row.tahun_masuk,
+    jenis_perkara: row.jenis_perkara,
+    sipp_tanggal_register: row.sipp_tanggal_register,
+    sipp_klasifikasi: row.sipp_klasifikasi,
+    sipp_status: row.sipp_status,
+    sipp_lama_proses: row.sipp_lama_proses,
+    sipp_pihak_dipublikasikan: row.sipp_pihak_dipublikasikan,
+    sipp_synced: row.sipp_synced,
+    tanggal_putus: row.tanggal_putus
+  };
+  const stableJadwal = (jadwalRows || []).map(j => [
+    j.tanggal_sidang || null,
+    j.jam_sidang || null,
+    plain(j.agenda) || null,
+    plain(j.ruangan) || null,
+    plain(j.alasan_ditunda) || null
+  ]);
+  hash.update(JSON.stringify({ c: stableCase, j: stableJadwal, p: putusanPayload }));
+  return hash.digest('hex');
+}
 
 function plain(value) {
   if (!value) return '';
@@ -88,6 +116,9 @@ class SIPPSyncService {
     const columns = db.prepare('PRAGMA table_info(perkara)').all();
     if (!columns.some(column => column.name === 'sipp_pihak_dipublikasikan')) {
       db.exec('ALTER TABLE perkara ADD COLUMN sipp_pihak_dipublikasikan TEXT');
+    }
+    if (!columns.some(column => column.name === 'sipp_content_hash')) {
+      db.exec('ALTER TABLE perkara ADD COLUMN sipp_content_hash TEXT');
     }
   }
 
@@ -199,10 +230,10 @@ class SIPPSyncService {
     const insert = this.db.prepare(`INSERT INTO perkara
       (nomor_perkara, nama_perkara, para_pihak, tahun_masuk, jenis_perkara,
        sipp_tanggal_register, sipp_klasifikasi, sipp_status, sipp_lama_proses,
-       sipp_pihak_dipublikasikan, sipp_synced, sipp_last_sync, tanggal_putus)
+       sipp_pihak_dipublikasikan, sipp_synced, sipp_last_sync, tanggal_putus, sipp_content_hash)
       VALUES (@nomor_perkara, @nama_perkara, @para_pihak, @tahun_masuk, @jenis_perkara,
        @sipp_tanggal_register, @sipp_klasifikasi, @sipp_status, @sipp_lama_proses,
-       @sipp_pihak_dipublikasikan, @sipp_synced, @sipp_last_sync, @tanggal_putus)
+       @sipp_pihak_dipublikasikan, @sipp_synced, @sipp_last_sync, @tanggal_putus, @sipp_content_hash)
       ON CONFLICT(nomor_perkara) DO UPDATE SET
        nama_perkara=excluded.nama_perkara, para_pihak=excluded.para_pihak,
        tahun_masuk=excluded.tahun_masuk, jenis_perkara=excluded.jenis_perkara,
@@ -210,7 +241,31 @@ class SIPPSyncService {
        sipp_status=excluded.sipp_status, sipp_pihak_dipublikasikan=excluded.sipp_pihak_dipublikasikan,
        sipp_lama_proses=excluded.sipp_lama_proses, tanggal_putus=excluded.tanggal_putus,
        sipp_synced=excluded.sipp_synced, sipp_last_sync=excluded.sipp_last_sync,
+       sipp_content_hash=excluded.sipp_content_hash,
        updated_at=CURRENT_TIMESTAMP`);
+    const deleteJadwalStmt = this.db.prepare('DELETE FROM jadwal_sidang WHERE nomor_perkara = ?');
+    const insertJadwalStmt = this.db.prepare(`INSERT INTO jadwal_sidang
+      (nomor_perkara, nomor, tanggal, jam, agenda, ruangan, alasan_ditunda, fetched_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
+    const upsertPutusanStmt = this.db.prepare(`
+      INSERT INTO putusan_perkara
+      (nomor_perkara, tanggal_putusan, amar_putusan, status_putusan, tanggal_minutasi,
+       majelis_hakim, panitera_pengganti, raw_text, raw_json, fetched_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(nomor_perkara) DO UPDATE SET
+          tanggal_putusan = excluded.tanggal_putusan,
+          amar_putusan = excluded.amar_putusan,
+          status_putusan = excluded.status_putusan,
+          tanggal_minutasi = excluded.tanggal_minutasi,
+          majelis_hakim = excluded.majelis_hakim,
+          panitera_pengganti = excluded.panitera_pengganti,
+          raw_text = excluded.raw_text,
+          raw_json = excluded.raw_json,
+          fetched_at = excluded.fetched_at
+    `);
+    const touchLastSyncStmt = this.db.prepare('UPDATE perkara SET sipp_last_sync = ? WHERE nomor_perkara = ?');
+
+    let changedCount = 0;
     this.db.transaction(() => {
       replaceAssignments(this.db, snapshot.hakim);
       if (Array.isArray(snapshot.panitera)) {
@@ -219,13 +274,70 @@ class SIPPSyncService {
         );
         replacePaniteraAssignments(this.db, snapshot.panitera, jenisByPerkaraId);
       }
+
+      const existingHashes = new Map(
+        this.db.prepare('SELECT nomor_perkara, sipp_content_hash FROM perkara').all()
+          .map(r => [r.nomor_perkara, r.sipp_content_hash])
+      );
+      const hasJadwal = new Set(
+        this.db.prepare('SELECT DISTINCT nomor_perkara FROM jadwal_sidang').all()
+          .map(r => r.nomor_perkara)
+      );
+      const hasPutusan = new Set(
+        this.db.prepare('SELECT nomor_perkara FROM putusan_perkara').all()
+          .map(r => r.nomor_perkara)
+      );
+
       snapshot.perkara.forEach((row, i) => {
-        insert.run(row);
         const original = snapshot.sourcePerkara[i];
         const id = String(original.perkara_id);
-        this.cacheJadwal(row.nomor_perkara, jadwal.get(id) || [], row.sipp_last_sync);
-        savePutusanCache(this.db, row.nomor_perkara, mapPutusan(original, putusan.get(id)?.[0], terdakwa.get(id)));
+        const jadwalRows = jadwal.get(id) || [];
+        const putusanPayload = mapPutusan(original, putusan.get(id)?.[0], terdakwa.get(id));
+        const contentHash = computeCaseContentHash(row, jadwalRows, putusanPayload);
+
+        if (
+          existingHashes.get(row.nomor_perkara) === contentHash &&
+          hasJadwal.has(row.nomor_perkara) &&
+          hasPutusan.has(row.nomor_perkara)
+        ) {
+          return;
+        }
+
+        changedCount++;
+        insert.run({ ...row, sipp_content_hash: contentHash });
+        deleteJadwalStmt.run(row.nomor_perkara);
+        if (!jadwalRows.length) {
+          insertJadwalStmt.run(row.nomor_perkara, null, null, null, null, null, null, row.sipp_last_sync);
+        } else {
+          jadwalRows.forEach((jRow, idx) => insertJadwalStmt.run(
+            row.nomor_perkara,
+            idx + 1,
+            jRow.tanggal_sidang || null,
+            jRow.jam_sidang || null,
+            plain(jRow.agenda) || null,
+            plain(jRow.ruangan) || null,
+            plain(jRow.alasan_ditunda) || null,
+            row.sipp_last_sync
+          ));
+        }
+        upsertPutusanStmt.run(
+          row.nomor_perkara,
+          putusanPayload.tanggal_putusan || null,
+          putusanPayload.amar_putusan || null,
+          putusanPayload.status_putusan || null,
+          putusanPayload.tanggal_minutasi || null,
+          putusanPayload.majelis_hakim || null,
+          putusanPayload.panitera_pengganti || null,
+          putusanPayload.raw_text || '',
+          JSON.stringify(Array.isArray(putusanPayload.raw) ? putusanPayload.raw : []),
+          row.sipp_last_sync
+        );
       });
+
+      if (changedCount === 0 && snapshot.perkara.length > 0) {
+        const first = snapshot.perkara[0];
+        touchLastSyncStmt.run(first.sipp_last_sync, first.nomor_perkara);
+      }
     })();
     return snapshot.perkara.length;
   }

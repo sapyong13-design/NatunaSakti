@@ -145,7 +145,7 @@ function getAnonMeta(row) {
     padding: 2px 8px;
     background: var(--surface-2);
     border-radius: 12px;
-    font-size: 11px;
+    font-size: 12px;
     color: var(--text-2);
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
@@ -197,7 +197,7 @@ function getAnonMeta(row) {
     align-items: center;
     padding: 2px 8px;
     border-radius: 6px;
-    font-size: 10.5px;
+    font-size: 12px;
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.05em;
@@ -221,7 +221,7 @@ function getAnonMeta(row) {
 }
 
 .ns-kanban-lama {
-    font-size: 11px;
+    font-size: 12px;
     color: var(--text-3);
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
@@ -254,7 +254,7 @@ function getAnonMeta(row) {
     margin-top: 10px;
     padding-top: 8px;
     border-top: 1px dashed var(--border-soft, var(--border));
-    font-size: 11.5px;
+    font-size: 12px;
     color: var(--text-2);
 }
 
@@ -263,7 +263,7 @@ function getAnonMeta(row) {
     align-items: center;
     padding: 2px 8px;
     border-radius: 999px;
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 700;
     line-height: 1.3;
 }
@@ -316,20 +316,17 @@ function getAnonMeta(row) {
 
 @media (max-width: 768px) {
     .ns-kanban-board {
-        display: flex;
-        flex-direction: row;
-        overflow-x: auto;
-        scroll-snap-type: x mandatory;
-        -webkit-overflow-scrolling: touch;
+        display: grid;
+        grid-template-columns: 1fr;
+        overflow-x: visible;
         gap: 12px;
         padding-bottom: 10px;
         min-height: 0;
     }
 
     .ns-kanban-column {
-        flex: 0 0 84vw;
-        max-width: 340px;
-        scroll-snap-align: start;
+        width: 100%;
+        max-width: none;
     }
 
     .ns-kanban-cards {
@@ -345,7 +342,7 @@ function getAnonMeta(row) {
     }
 }
 
-:global(html.ns-reduced-motion) .ns-kanban-card {
+html.ns-reduced-motion .ns-kanban-card {
     opacity: 1;
     animation: none;
     transition: border-color 120ms ease;

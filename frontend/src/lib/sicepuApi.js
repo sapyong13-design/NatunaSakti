@@ -114,6 +114,10 @@ export function previewSiCepuAlert(payload = {}, { signal = null } = {}) {
     return request('/preview', { method: 'POST', body: payload, signal })
 }
 
+export function previewSiCepuCaseImage(caseNumber, { signal = null } = {}) {
+    return request('/case-image', { method: 'POST', body: { caseNumber }, timeoutMs: 30000, signal })
+}
+
 export function sendSiCepuAlert(payload = {}) {
     return request('/send', { method: 'POST', body: payload, timeoutMs: 60000 })
 }
@@ -166,4 +170,8 @@ export function getSiCepuBadgeSummary() {
 
 export function pingWaConnection() {
     return request('/wa/ping', { method: 'POST', timeoutMs: 12000 })
+}
+
+export function requestWaPairingCode(phone) {
+    return request('/wa/pairing-code', { method: 'POST', body: { phone }, timeoutMs: 25000 })
 }

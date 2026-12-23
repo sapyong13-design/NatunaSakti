@@ -364,7 +364,7 @@ th, td { text-align: right; padding: 11px 14px; border-bottom: 1px solid var(--b
 thead th {
     background: var(--surface-2);
     color: var(--text-2);
-    font-size: 0.74rem;
+    font-size: 0.75rem;
     letter-spacing: 0.05em;
     text-transform: uppercase;
     font-weight: 700;
@@ -395,7 +395,7 @@ tbody tr:last-child > * { border-bottom: 0; }
     padding: 0 7px;
     border-radius: 5px;
     font-family: var(--font-mono);
-    font-size: 0.74rem;
+    font-size: 0.75rem;
     font-weight: 700;
     background: var(--surface-2);
     color: var(--text-3);
@@ -501,6 +501,9 @@ tbody tr:last-child > * { border-bottom: 0; }
     }
 }
 @media (max-width: 640px) {
+    .judge-hero-art {
+        display: none;
+    }
     .judge-table-scroll {
         border: 0;
         background: transparent;
@@ -523,8 +526,8 @@ tbody tr:last-child > * { border-bottom: 0; }
     }
     .judge-table-scroll tr {
         display: grid;
-        grid-template-columns: repeat(5, minmax(0, 1fr));
-        gap: 8px 4px;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px 10px;
         padding: 12px;
         border-radius: 10px;
         border: 1px solid var(--border);
@@ -543,16 +546,26 @@ tbody tr:last-child > * { border-bottom: 0; }
     .judge-table-scroll tbody td {
         display: flex;
         flex-direction: column;
-        align-items: center;
+        align-items: flex-start;
         gap: 2px;
-        padding: 2px 0;
+        padding: 6px 8px;
+        border-radius: 8px;
+        background: var(--surface-2);
         border: 0;
-        text-align: center;
+        text-align: left;
         font-size: 0.88rem;
+    }
+    .judge-table-scroll tbody td:last-child {
+        grid-column: 1 / -1;
+        flex-direction: row;
+        justify-content: space-between;
+        align-items: center;
+        background: var(--p3-cobalt-soft, var(--accent-soft));
+        font-weight: 700;
     }
     .judge-table-scroll tbody td::before {
         content: attr(data-label);
-        font-size: 0.61rem;
+        font-size: 0.75rem;
         font-weight: 700;
         color: var(--text-3);
         text-transform: uppercase;

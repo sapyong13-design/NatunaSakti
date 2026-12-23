@@ -75,3 +75,30 @@ test('docExt normalizes upload file extensions to flag non-PDF files', () => {
     assert.equal(docExt('resources/file/anonimisasi/2026/11/a.rtf'), '.rtf');
     assert.equal(docExt(''), null);
 });
+
+test('assessCompliance returns specific diagnostics for missing BHT, kasasi-memory with delivered_at, and missing event_at', () => {
+    const [bhtState, bhtNote, bhtMeta] = assessCompliance('presence', { event_at: '2026-12-18', present: 0 }, 'bht');
+    assert.equal(bhtState, 'review');
+    assert.match(bhtNote, /Tanggal BHT belum diisi/);
+    assert.equal(bhtMeta.deltaBadge, 'BHT belum diisi');
+
+    const [kmState, kmNote, kmMeta] = assessCompliance('presence', {
+        event_at: '2026-12-10',
+        delivered_at: '2026-12-16',
+        present: 0
+    }, 'kasasi-memory');
+    assert.equal(kmState, 'review');
+    assert.match(kmNote, /2026-12-16/);
+    assert.equal(kmMeta.deltaBadge, 'Tgl terima kosong');
+
+    const [kdState, kdNote, kdMeta] = assessCompliance('days', {
+        event_at: null,
+        comparison_at: '2026-12-16',
+        event_label: 'Tanggal penerimaan memori kasasi',
+        comparison_label: 'Tanggal penyerahan memori kepada termohon',
+        limit_days: 14
+    }, 'kasasi-deliver');
+    assert.equal(kdState, 'unknown');
+    assert.match(kdNote, /Tanggal penerimaan memori kasasi masih kosong/);
+    assert.equal(kdMeta.deltaBadge, 'Tgl acuan kosong');
+});

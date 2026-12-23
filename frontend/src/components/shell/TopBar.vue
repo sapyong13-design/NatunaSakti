@@ -9,13 +9,14 @@ import { getPerkara, getSippStatus } from '../../lib/api'
 
 let checkInterval = null
 let lastKnownSyncIso = ''
+let lastPollMs = 0
 
 const theme = useTheme()
 const uiPrefs = useUiPrefs()
 const lastSync = ref('--')
 const lastSyncTitle = ref('')
 const syncStatusTone = ref('ok')
-const syncStatusLabel = ref('Sinkron OK')
+const syncStatusLabel = ref('SIPP OK')
 const newPerkara = ref([])
 const lastKnownCount = ref(0)
 
@@ -77,11 +78,12 @@ function updateSyncIndicator(countData) {
         syncStatusLabel.value = 'Cache >24j'
     } else {
         syncStatusTone.value = 'ok'
-        syncStatusLabel.value = 'Sinkron OK'
+        syncStatusLabel.value = 'SIPP OK'
     }
 }
 
 async function checkNewPerkara() {
+    lastPollMs = Date.now()
     try {
         const countData = await getSippStatus()
         updateSyncIndicator(countData)
@@ -129,10 +131,19 @@ function onExternalSippSynced(event) {
     void checkNewPerkara()
 }
 
+function onVisibilityCheck() {
+    if (document.visibilityState === 'visible' && Date.now() - lastPollMs >= 10_000) {
+        void checkNewPerkara()
+    }
+}
+
 onMounted(() => {
     checkNewPerkara()
-    checkInterval = setInterval(checkNewPerkara, 60_000)
+    checkInterval = setInterval(() => {
+        if (document.visibilityState === 'visible') void checkNewPerkara()
+    }, 30_000)
     window.addEventListener('sipp-synced', onExternalSippSynced)
+    document.addEventListener('visibilitychange', onVisibilityCheck)
     document.addEventListener('click', handleDisplayOutside)
     document.addEventListener('keydown', handleDisplayEsc)
 })
@@ -140,6 +151,7 @@ onMounted(() => {
 onUnmounted(() => {
     if (checkInterval) clearInterval(checkInterval)
     window.removeEventListener('sipp-synced', onExternalSippSynced)
+    document.removeEventListener('visibilitychange', onVisibilityCheck)
     document.removeEventListener('click', handleDisplayOutside)
     document.removeEventListener('keydown', handleDisplayEsc)
 })
@@ -172,14 +184,11 @@ onUnmounted(() => {
             <div class="ns-c-org">
                 <div class="ns-c-org-line">MAHKAMAH AGUNG RI</div>
                 <div class="ns-c-org-sub">
-                    <span class="ns-org-full">Pengadilan Negeri Natuna Kelas II</span>
-                    <span class="ns-org-short">PN Natuna</span>
-                    <Transition name="ns-pop">
-                        <span v-if="scrolled && pageTitle" class="ns-topbar-page-chip">
-                            <span class="ns-topbar-page-sep" aria-hidden="true">/</span>
-                            <span>{{ pageTitle }}</span>
-                        </span>
+                    <Transition name="ns-sub-swap" mode="out-in">
+                        <span v-if="scrolled && pageTitle" :key="`page-${pageTitle}`" class="ns-org-full ns-org-page-active">{{ pageTitle }}</span>
+                        <span v-else key="org-name" class="ns-org-full">Pengadilan Negeri Natuna Kelas II</span>
                     </Transition>
+                    <span class="ns-org-short">{{ pageTitle || 'PN Natuna' }}</span>
                 </div>
             </div>
         </div>
@@ -314,7 +323,7 @@ onUnmounted(() => {
 
 .ns-c-org-line {
     font-family: var(--font-sans);
-    font-size: 0.72rem;
+    font-size: 0.75rem;
     font-weight: 700;
     letter-spacing: 0.08em;
     line-height: 1.08;
@@ -338,20 +347,33 @@ onUnmounted(() => {
     text-overflow: ellipsis;
 }
 
-.ns-topbar-page-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
+.ns-org-page-active {
     color: var(--p3-text-accent, var(--accent));
     font-family: var(--font-display);
-    font-size: 0.84rem;
-    font-weight: 700;
-    white-space: nowrap;
 }
 
-.ns-topbar-page-sep {
-    color: var(--text-3);
-    font-weight: 500;
+.ns-sub-swap-enter-active,
+.ns-sub-swap-leave-active {
+    transition: opacity 160ms cubic-bezier(0.16, 1, 0.3, 1), transform 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.ns-sub-swap-enter-from {
+    opacity: 0;
+    transform: translateY(4px);
+}
+.ns-sub-swap-leave-to {
+    opacity: 0;
+    transform: translateY(-4px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .ns-sub-swap-enter-active,
+    .ns-sub-swap-leave-active {
+        transition: none;
+    }
+}
+html.ns-reduced-motion .ns-sub-swap-enter-active,
+html.ns-reduced-motion .ns-sub-swap-leave-active {
+    transition: none;
 }
 
 .ns-topbar-actions {
@@ -398,7 +420,7 @@ onUnmounted(() => {
     border: 1px solid var(--border);
     background: var(--surface-2);
     font-family: var(--font-mono);
-    font-size: 0.72rem;
+    font-size: 0.75rem;
     color: var(--text-2);
 }
 
@@ -467,7 +489,7 @@ onUnmounted(() => {
 }
 
 .ns-display-title {
-    font-size: 0.74rem;
+    font-size: 0.75rem;
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.05em;
@@ -547,7 +569,7 @@ onUnmounted(() => {
 
 .ns-display-state {
     font-family: var(--font-mono);
-    font-size: 0.72rem;
+    font-size: 0.75rem;
     font-weight: 700;
     color: var(--p3-text-accent, var(--accent));
 }
@@ -657,12 +679,13 @@ onUnmounted(() => {
 
 @media (max-width: 768px) {
     .ns-topbar-c {
-        padding: 7px 12px;
-        min-height: 52px;
+        padding: 6px 12px;
+        min-height: 50px;
+        gap: 8px;
     }
 
     .ns-hamburger {
-        display: flex;
+        display: none;
     }
 
     .ns-mobile-emblem {
@@ -674,15 +697,46 @@ onUnmounted(() => {
     }
 
     .ns-c-org-line {
-        font-size: 0.68rem;
+        display: none;
+    }
+
+    .ns-org-full {
+        display: none;
+    }
+
+    .ns-org-short {
+        display: inline;
+        font-size: 0.92rem;
+        font-weight: 700;
+        letter-spacing: -0.015em;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        max-width: 54vw;
+    }
+
+    .ns-display-wrap {
+        display: none;
     }
 
     .ns-c-org-sub {
-        font-size: 0.78rem;
+        font-size: 0.9rem;
     }
 
     .ns-topbar-page-chip {
         display: none;
+    }
+
+    .ns-topbar-actions {
+        gap: 5px;
+    }
+
+    .ns-icon-btn,
+    .ns-pill-ctrl,
+    .ns-cmd-search-btn {
+        min-height: 38px;
+        height: 38px;
+        min-width: 38px;
     }
 }
 
@@ -692,16 +746,9 @@ onUnmounted(() => {
         gap: 6px;
     }
 
-    .ns-org-full {
-        display: none;
-    }
-
     .ns-org-short {
-        display: inline;
-        font-size: 0.84rem;
-        font-weight: 700;
-        letter-spacing: -0.01em;
-        white-space: nowrap;
+        font-size: 0.88rem;
+        max-width: 48vw;
     }
 
     .ns-topbar-actions {
@@ -711,8 +758,9 @@ onUnmounted(() => {
     .ns-icon-btn,
     .ns-pill-ctrl,
     .ns-cmd-search-btn {
-        min-height: 0;
-        height: 34px;
+        min-height: 36px;
+        height: 36px;
+        min-width: 36px;
     }
 }
 

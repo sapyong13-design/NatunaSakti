@@ -433,7 +433,7 @@ const paraPihakPreview = computed(() => {
 }
 
 .ns-calendar-day {
-    font-size: 0.625rem;
+    font-size: 0.75rem;
     font-weight: 700;
     color: var(--surface);
     text-transform: uppercase;
@@ -662,23 +662,16 @@ const paraPihakPreview = computed(() => {
     animation: none;
 }
 
-/* Entrance animation - pull document effect */
-.ns-jadwal-preview-enter-active {
-    transition: all 300ms cubic-bezier(0.32, 0.72, 0, 1);
-}
-
+/* Entrance animation - crisp fade + scale */
+.ns-jadwal-preview-enter-active,
 .ns-jadwal-preview-leave-active {
-    transition: all 180ms cubic-bezier(0.32, 0.72, 0, 1);
+    transition: opacity 140ms cubic-bezier(0.16, 1, 0.3, 1), transform 140ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-.ns-jadwal-preview-enter-from {
-    opacity: 0;
-    transform: translateY(20px) rotateX(10deg);
-}
-
+.ns-jadwal-preview-enter-from,
 .ns-jadwal-preview-leave-to {
     opacity: 0;
-    transform: translateY(-4px) scale(0.98);
+    transform: translateY(4px) scale(0.97);
 }
 
 /* Responsive */

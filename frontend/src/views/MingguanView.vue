@@ -25,6 +25,7 @@ const errorMessage = ref('')
 const historyOpen = ref(false)
 const historyLoading = ref(false)
 const historyItems = ref([])
+const highlightHistoryId = ref(null)
 const previewFilter = ref('all')
 
 const summary = computed(() => buildReportPreviewSummary(rows.value, jenisCanonical.value))
@@ -75,6 +76,7 @@ async function handleExport() {
         a.click()
         URL.revokeObjectURL(url)
         await loadHistory()
+        highlightHistoryId.value = historyItems.value[0]?.id ?? null
         historyOpen.value = true
     } catch (err) {
         console.error('Export failed:', err.message)
@@ -96,6 +98,7 @@ async function loadHistory() {
 }
 
 async function openHistory() {
+    highlightHistoryId.value = null
     historyOpen.value = true
     await loadHistory()
 }
@@ -111,7 +114,6 @@ async function removeHistory(item) {
         <PageHeader
             eyebrow="Laporan"
             :title="`Perkara ${jenisCanonical}`"
-            sub="Rekapitulasi per rentang tanggal."
         />
 
         <MingguanFilterBar
@@ -124,34 +126,35 @@ async function removeHistory(item) {
             @fetch="fetchData"
             @export="handleExport"
             @history="openHistory"
-        />
-        <div v-if="!loading && rows.length" class="ns-report-summary" aria-label="Ringkasan komposisi laporan">
-            <div class="ns-report-summary-chips">
-                <button type="button" class="ns-summary-chip" :class="{ 'is-active': previewFilter === 'all' }" @click="previewFilter = 'all'">
-                    Semua <strong>{{ summary.total }}</strong>
-                </button>
-                <button
-                    v-for="sec in summary.sections"
-                    :key="sec.key"
-                    type="button"
-                    class="ns-summary-chip"
-                    :class="{ 'is-active': previewFilter === sec.key }"
-                    @click="previewFilter = previewFilter === sec.key ? 'all' : sec.key"
-                >
-                    {{ sec.label }} <strong>{{ sec.value }}</strong>
-                </button>
-                <button
-                    v-if="summary.incomplete > 0"
-                    type="button"
-                    class="ns-summary-chip is-warn"
-                    :class="{ 'is-active': previewFilter === 'incomplete' }"
-                    :title="`Anonimisasi belum diisi: ${summary.missingAnon} · Minutasi tanpa tgl putus: ${summary.missingPutus}`"
-                    @click="previewFilter = previewFilter === 'incomplete' ? 'all' : 'incomplete'"
-                >
-                    Perlu cek data <strong>{{ summary.incomplete }}</strong>
-                </button>
-            </div>
-        </div>
+        >
+            <template v-if="!loading && rows.length" #summary>
+                <div class="ns-report-summary-chips" aria-label="Ringkasan komposisi laporan">
+                    <button type="button" class="ns-summary-chip" :class="{ 'is-active': previewFilter === 'all' }" @click="previewFilter = 'all'">
+                        Semua <strong>{{ summary.total }}</strong>
+                    </button>
+                    <button
+                        v-for="sec in summary.sections"
+                        :key="sec.key"
+                        type="button"
+                        class="ns-summary-chip"
+                        :class="{ 'is-active': previewFilter === sec.key }"
+                        @click="previewFilter = previewFilter === sec.key ? 'all' : sec.key"
+                    >
+                        {{ sec.label }} <strong>{{ sec.value }}</strong>
+                    </button>
+                    <button
+                        v-if="summary.incomplete > 0"
+                        type="button"
+                        class="ns-summary-chip is-warn"
+                        :class="{ 'is-active': previewFilter === 'incomplete' }"
+                        :title="`Anonimisasi belum diisi: ${summary.missingAnon} · Minutasi tanpa tgl putus: ${summary.missingPutus}`"
+                        @click="previewFilter = previewFilter === 'incomplete' ? 'all' : 'incomplete'"
+                    >
+                        Perlu cek data <strong>{{ summary.incomplete }}</strong>
+                    </button>
+                </div>
+            </template>
+        </MingguanFilterBar>
 
         <div v-if="errorMessage" class="ns-report-error" role="alert">
             <strong>Proses laporan gagal</strong>
@@ -164,8 +167,9 @@ async function removeHistory(item) {
             :show="historyOpen"
             :items="historyItems"
             :loading="historyLoading"
+            :highlight-id="highlightHistoryId"
             title="Riwayat Generate Laporan Mingguan"
-            @close="historyOpen = false"
+            @close="historyOpen = false; highlightHistoryId = null"
             @delete="removeHistory"
         />
     </div>
@@ -179,6 +183,21 @@ async function removeHistory(item) {
     display: flex;
     flex-wrap: wrap;
     gap: 8px;
+}
+@media (max-width: 768px) {
+    .ns-report-summary-chips {
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        scrollbar-width: none;
+        padding-bottom: 2px;
+    }
+    .ns-report-summary-chips::-webkit-scrollbar {
+        display: none;
+    }
+    .ns-summary-chip {
+        flex: 0 0 auto;
+        white-space: nowrap;
+    }
 }
 .ns-summary-chip {
     display: inline-flex;

@@ -152,6 +152,16 @@ function createSiCepuRouter(sicepuService, whatsappService, runFullSync = null) 
         }
     });
 
+    router.post('/wa/pairing-code', requireAdminPin, async (req, res) => {
+        try {
+            const result = await whatsappService.requestPairingCode(req.body?.phone || '');
+            res.json(result);
+        } catch (error) {
+            const status = /tidak valid|sudah terhubung/i.test(error.message) ? 400 : 500;
+            res.status(status).json({ error: error.message });
+        }
+    });
+
     router.post('/wa/logout', requireAdminPin, async (req, res) => {
         try {
             const status = await whatsappService.logout();
@@ -202,6 +212,22 @@ function createSiCepuRouter(sicepuService, whatsappService, runFullSync = null) 
             res.json(preview);
         } catch (error) {
             res.status(400).json({ error: error.message });
+        }
+    });
+
+    router.post('/case-image', async (req, res) => {
+        try {
+            const caseNumber = String(req.body?.caseNumber || req.body?.nomor_perkara || '').trim();
+            if (!caseNumber) {
+                return res.status(400).json({ error: 'Nomor perkara wajib diisi.' });
+            }
+            const result = await sicepuService.previewSingleCaseImage(caseNumber);
+            if (!result.found) {
+                return res.status(404).json({ error: `Perkara "${caseNumber}" tidak ditemukan pada data Si Cepu.` });
+            }
+            return res.json(result);
+        } catch (error) {
+            return res.status(500).json({ error: error.message });
         }
     });
 

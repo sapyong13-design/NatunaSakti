@@ -83,7 +83,9 @@ def read_eis_audit(cursor, kind, start, end):
                 MIN(j.agenda) AS agenda,
                 (SELECT COUNT(*) FROM perkara_pihak5 w WHERE w.perkara_id=p.perkara_id) AS witness_count,
                 (SELECT COUNT(*) FROM perkara_pihak5 w WHERE w.perkara_id=p.perkara_id
-                    AND TRIM(COALESCE(w.nama,'')) <> '') AS named_count
+                    AND TRIM(COALESCE(w.nama,'')) <> '') AS named_count,
+                (SELECT MIN(w.diinput_tanggal) FROM perkara_pihak5 w WHERE w.perkara_id=p.perkara_id
+                    AND TRIM(COALESCE(w.nama,'')) <> '' AND w.diinput_tanggal > '1000-01-01') AS first_witness_input_at
             FROM perkara_jadwal_sidang j JOIN perkara p ON p.perkara_id=j.perkara_id
             WHERE j.tanggal_sidang >= %s AND j.tanggal_sidang < %s
                 AND LOWER(j.agenda) REGEXP '[[:<:]]saksi[[:>:]]'

@@ -862,3 +862,368 @@ test('15 sync improvements: sub-step & stage filters, package scanner, ping sani
     assert.match(csvText, /RINGKASAN KESEHATAN SINKRONISASI/);
     assert.match(csvText, /PT-Kepri/);
 });
+
+test('selective read-only subset XML retry, transient Error No. 10 classifier, gateway dedup, and partial SJA status work cleanly', async t => {
+    const { isTransientSjaMessage } = require('./report.cjs');
+    const {
+        determineSjaStageStatus,
+        extractXmlTableNamesReadOnly,
+        buildTempSubsetXml
+    } = require('./preflight.cjs');
+
+    // 1) Transient classifier covers Error No. 10, tunneling URL, and 502 + FIELD info
+    assert.equal(isTransientSjaMessage('Error No. 10 — HTTP Error. Could not connect to the tunneling URL.'), true);
+    assert.equal(isTransientSjaMessage("The server, while acting as a gateway or proxy, received an invalid response from the upstream server. - Could not get FIELD information for 'ecourt_pengacara' in the TARGET database"), true);
+    assert.equal(isTransientSjaMessage("Field count not equal for 'perkara_pk' table"), false);
+    assert.equal(isTransientSjaMessage("Definition mismatch for 'varchar(500)' column in 'sys_audittrail' table"), false);
+
+    // 2) sjaReport deduplicates standalone split gateway lines
+    const parsed = sjaReport(
+        'jenis_pihak                     11       11  Error No. 0\n' +
+        'The server, while acting as a gateway or proxy, received an invalid response from the upstream server.\n' +
+        'Error No. 0\n' +
+        'The server, while acting as a gateway or proxy, received an invalid response from the upstream server.\n'
+        , 'delegasi'
+    );
+    assert.equal(parsed.tables.length, 1);
+    assert.equal(parsed.errors.length, 1);
+
+    // 3) extractMisErrors supports ignoreNoResetSkip
+    const filteredMisErrs = extractMisErrors(
+        '   [perkara_pihak5] Dilewati: reset dinonaktifkan.\n' +
+        '   [perkara_pk] ✗ Error: HTTP 502',
+        { includeSkipped: true, ignoreNoResetSkip: true }
+    );
+    assert.equal(filteredMisErrs.length, 1);
+    assert.equal(filteredMisErrs[0].table, 'perkara_pk');
+
+    // 4) determineSjaStageStatus marks high-success partial runs as 'partial'
+    const mostlyOkTables = [
+        ...Array.from({ length: 296 }, (_, i) => ({ table: `t_${i}`, part: 'job', source: 1, target: 1, inserted: 0, updated: 0, deleted: 0 })),
+        { table: 'perkara_pk', part: 'job', error: "Field count not equal for 'perkara_pk' table" },
+        { table: 'sys_audittrail', part: 'job', error: "Definition mismatch for 'varchar(500)' column in 'sys_audittrail' table" }
+    ];
+    assert.equal(determineSjaStageStatus([{ part: 'job', status: 'failed' }], mostlyOkTables), 'partial');
+    assert.equal(determineSjaStageStatus([{ part: 'job', status: 'failed' }], [{ table: 'a', part: 'job', error: 'HTTP Error 502' }]), 'failed');
+
+    // 5) Read-only subset XML builder keeps vendor XML untouched & prioritizes EIS core tables
+    const root = await temp(t);
+    const maDir = path.join(root, 'Sinkron to MA');
+    await fs.mkdir(maDir, { recursive: true });
+    const sampleXml = `<?xml version="1.0" encoding="UTF-8"?>
+<job version="9.0">
+  <syncjob>
+    <tables all="no">
+      <table><name>usulan_kurator</name><columns all="yes" /></table>
+      <table><name>perkara_proses</name><columns all="yes" /></table>
+      <table><name>jenis_dokumen</name><columns all="yes" /></table>
+    </tables>
+  </syncjob>
+</job>`;
+    const jobXmlPath = path.join(maDir, 'job.xml');
+    await fs.writeFile(jobXmlPath, sampleXml);
+    await fs.writeFile(path.join(maDir, 'SJA.exe'), 'EXE');
+    await fs.writeFile(path.join(maDir, 'job.bat'), '@"SJA.exe" "job.xml" -l"job.log" -s"session.xml"\r\n');
+
+    assert.deepEqual(extractXmlTableNamesReadOnly(jobXmlPath), ['usulan_kurator', 'perkara_proses', 'jenis_dokumen']);
+    const outSubset = path.join(root, 'subset.xml');
+    const built = buildTempSubsetXml(jobXmlPath, ['usulan_kurator', 'perkara_proses'], outSubset);
+    assert.equal(built.ok, true);
+    assert.deepEqual(built.tables, ['perkara_proses', 'usulan_kurator']); // EIS core first!
+    assert.equal(await fs.readFile(jobXmlPath, 'utf8'), sampleXml);
+
+    // 6) Selective auto-retry recovers failed & mid-step missing tables via temp XML and cleans up temp XML
+    const repDir = path.join(root, 'reports');
+    const misDir = path.join(root, 'mis');
+    await fs.mkdir(repDir, { recursive: true });
+    await fs.mkdir(misDir, { recursive: true });
+    for (const f of ['auto-sinkron.mjs', 'config.json']) await fs.writeFile(path.join(misDir, f), '');
+
+    const calls = [];
+    let seenTempXmlPath = '';
+    const manual = createWindowsSync({
+        directory: repDir,
+        jobsDir: root,
+        misDir,
+        retryDelayMs: 0,
+        async runStep(_cmd, args) {
+            calls.push(args[0]);
+            const logPath = args.find(a => a.startsWith('-l')).slice(2);
+            const sessPath = args.find(a => a.startsWith('-s')).slice(2);
+            if (args[0] === 'job.xml') {
+                await fs.writeFile(
+                    logPath,
+                    'usulan_kurator 0 0 0 0 0\n' +
+                    'perkara_proses 100 98 Error No. 10\n' +
+                    'HTTP Error. Could not connect to the tunneling URL.\n'
+                );
+                await fs.writeFile(sessPath, '<sjasession><errors><error table="perkara_proses">Error No. 10</error></errors></sjasession>');
+                return 1;
+            }
+            seenTempXmlPath = args[0];
+            assert.notEqual(seenTempXmlPath, jobXmlPath);
+            assert.deepEqual(extractXmlTableNamesReadOnly(seenTempXmlPath), ['perkara_proses', 'jenis_dokumen']);
+            await fs.writeFile(
+                logPath,
+                'perkara_proses 100 98 2 0 0\n' +
+                'jenis_dokumen 7 7 0 0 0\n'
+            );
+            await fs.writeFile(sessPath, '<sjasession />');
+            return 0;
+        }
+    });
+
+    const started = manual.start('ma');
+    assert.ok(started);
+    while (manual.status().activeId) await new Promise(r => setTimeout(r, 15));
+    assert.equal(calls.length, 2);
+    assert.equal(require('node:fs').existsSync(seenTempXmlPath), false); // Temp XML removed in finally!
+    assert.equal(await fs.readFile(jobXmlPath, 'utf8'), sampleXml); // Vendor XML untouched!
+
+    const report = JSON.parse(await fs.readFile(path.join(repDir, `${started}.json`), 'utf8'));
+    assert.equal(report.stages[0].status, 'ok');
+    assert.equal(report.stages[0].errors.length, 0);
+    assert.equal(report.stages[0].tables.length, 3);
+    const recovered = report.stages[0].tables.find(x => x.table === 'perkara_proses');
+    assert.equal(recovered.error, undefined);
+    assert.equal(recovered.retriedOk, true);
+    assert.equal(recovered.inserted, 2);
+});
+
+test('progress-aware selective auto-retry clears failing tables one-by-one and circuit-breaks after 3 stagnant passes', async t => {
+    const { extractXmlTableNamesReadOnly } = require('./preflight.cjs');
+    const root = await temp(t);
+    const maDir = path.join(root, 'Sinkron to MA');
+    await fs.mkdir(maDir, { recursive: true });
+    const sampleXml = `<?xml version="1.0" encoding="UTF-8"?>
+<job version="9.0">
+  <syncjob>
+    <tables all="no">
+      <table><name>perkara_proses</name><columns all="yes" /></table>
+      <table><name>jenis_dokumen</name><columns all="yes" /></table>
+      <table><name>usulan_kurator</name><columns all="yes" /></table>
+    </tables>
+  </syncjob>
+</job>`;
+    await fs.writeFile(path.join(maDir, 'job.xml'), sampleXml);
+    await fs.writeFile(path.join(maDir, 'SJA.exe'), 'EXE');
+    await fs.writeFile(path.join(maDir, 'job.bat'), '@"SJA.exe" "job.xml" -l"job.log" -s"session.xml"\r\n');
+
+    const repDir = path.join(root, 'reports');
+    const misDir = path.join(root, 'mis');
+    await fs.mkdir(repDir, { recursive: true });
+    await fs.mkdir(misDir, { recursive: true });
+    for (const f of ['auto-sinkron.mjs', 'config.json']) await fs.writeFile(path.join(misDir, f), '');
+
+    // Scenario A: 3 failing tables recover sequentially across 3 selective passes (only failing tables retried!)
+    const seenSubsets = [];
+    const seenTempFiles = [];
+    let passIdx = 0;
+    const manualA = createWindowsSync({
+        directory: repDir,
+        jobsDir: root,
+        misDir,
+        retryDelayMs: 0,
+        maxSelectiveRetries: 6,
+        async runStep(_cmd, args) {
+            const logPath = args.find(a => a.startsWith('-l')).slice(2);
+            const sessPath = args.find(a => a.startsWith('-s')).slice(2);
+            if (args[0] === 'job.xml') {
+                await fs.writeFile(
+                    logPath,
+                    'perkara_proses 10 9 Error No. 10\n' +
+                    'jenis_dokumen 7 7 Error No. 0\n' +
+                    'usulan_kurator 0 0 Error No. 0\n'
+                );
+                await fs.writeFile(sessPath, '<sjasession><errors><error table="perkara_proses">Error No. 10</error></errors></sjasession>');
+                return 1;
+            }
+            passIdx++;
+            seenTempFiles.push(args[0]);
+            const subsetTables = extractXmlTableNamesReadOnly(args[0]);
+            seenSubsets.push(subsetTables);
+            if (passIdx === 1) {
+                await fs.writeFile(logPath, 'perkara_proses 10 9 1 0 0\njenis_dokumen 7 7 Error No. 0\nusulan_kurator 0 0 Error No. 0\n');
+                await fs.writeFile(sessPath, '<sjasession><errors><error table="jenis_dokumen">Error No. 0</error></errors></sjasession>');
+                return 1;
+            }
+            if (passIdx === 2) {
+                await fs.writeFile(logPath, 'jenis_dokumen 7 7 0 0 0\nusulan_kurator 0 0 Error No. 0\n');
+                await fs.writeFile(sessPath, '<sjasession><errors><error table="usulan_kurator">Error No. 0</error></errors></sjasession>');
+                return 1;
+            }
+            await fs.writeFile(logPath, 'usulan_kurator 0 0 0 0 0\n');
+            await fs.writeFile(sessPath, '<sjasession />');
+            return 0;
+        }
+    });
+
+    const idA = manualA.start('ma');
+    while (manualA.status().activeId) await new Promise(r => setTimeout(r, 15));
+    assert.deepEqual(seenSubsets, [
+        ['perkara_proses', 'jenis_dokumen', 'usulan_kurator'],
+        ['jenis_dokumen', 'usulan_kurator'],
+        ['usulan_kurator']
+    ]);
+    for (const tmpPath of seenTempFiles) {
+        assert.equal(require('node:fs').existsSync(tmpPath), false);
+    }
+    const repA = JSON.parse(await fs.readFile(path.join(repDir, `${idA}.json`), 'utf8'));
+    assert.equal(repA.stages[0].status, 'ok');
+    assert.equal(repA.stages[0].errors.length, 0);
+
+    // Scenario B: permanent 502 circuit-breaks cleanly after 3 stagnant passes
+    let stagnantRuns = 0;
+    const manualB = createWindowsSync({
+        directory: repDir,
+        jobsDir: root,
+        misDir,
+        retryDelayMs: 0,
+        maxSelectiveRetries: 8,
+        async runStep(_cmd, args) {
+            const logPath = args.find(a => a.startsWith('-l')).slice(2);
+            const sessPath = args.find(a => a.startsWith('-s')).slice(2);
+            if (args[0] === 'job.xml') {
+                await fs.writeFile(logPath, 'jenis_dokumen 7 7 0 0 0\nusulan_kurator 0 0 0 0 0\nperkara_proses 10 9 Error No. 10\n');
+                await fs.writeFile(sessPath, '<sjasession><errors><error table="perkara_proses">Error No. 10</error></errors></sjasession>');
+                return 1;
+            }
+            stagnantRuns++;
+            await fs.writeFile(logPath, 'perkara_proses 10 9 Error No. 10\n');
+            await fs.writeFile(sessPath, '<sjasession><errors><error table="perkara_proses">Error No. 10</error></errors></sjasession>');
+            return 1;
+        }
+    });
+
+    const idB = manualB.start('ma');
+    while (manualB.status().activeId) await new Promise(r => setTimeout(r, 15));
+    assert.equal(stagnantRuns, 3);
+    const repB = JSON.parse(await fs.readFile(path.join(repDir, `${idB}.json`), 'utf8'));
+    assert.equal(repB.stages[0].status, 'failed'); // 1/3 failed (33% >= 25% threshold)
+    assert.equal(repB.stages[0].tables.filter(x => x.error).length, 1);
+});
+
+test('sequence runs configured waves concurrently and starts wave 2 only after wave 1 finishes', async () => {
+    const keys = ['ma', 'pt', 'web', 'mis'];
+    const run = { stages: keys.map(key => ({ key, status: 'pending' })) };
+    const events = [];
+    const wave1Started = new Set();
+    const wave1BothActive = Promise.withResolvers();
+
+    const code = await sequence(run, keys.map(key => async () => {
+        events.push(`start:${key}`);
+        if (key === 'ma' || key === 'web') {
+            wave1Started.add(key);
+            if (wave1Started.size === 2) wave1BothActive.resolve();
+            await wave1BothActive.promise;
+        } else {
+            assert.ok(run.stages[0].finishedAt && run.stages[2].finishedAt, 'Wave 1 must finish before Wave 2 starts');
+        }
+        await new Promise(resolve => setImmediate(resolve));
+        events.push(`end:${key}`);
+        return 'ok';
+    }), () => {}, () => {}, { waves: [[0, 2], [1, 3]] });
+
+    assert.equal(code, 0);
+    assert.ok(run.finishedAt);
+    assert.equal(events.slice(0, 2).sort().join(','), 'start:ma,start:web');
+    assert.ok(events.indexOf('start:pt') > events.indexOf('end:ma'));
+    assert.ok(events.indexOf('start:mis') > events.indexOf('end:web'));
+});
+
+test('pingSyncTargetsReadOnly probes only requested keys when keys filter is given', async t => {
+    const root = await temp(t);
+    const misDir = path.join(root, 'mis');
+    await fs.mkdir(misDir);
+    await fs.writeFile(path.join(misDir, 'config.json'), JSON.stringify({ baseUrl: 'http://127.0.0.1:9/mis' }));
+    for (const folder of ['Sinkron to MA', 'Sinkron to PT-Kepri', 'Sinkron Web']) {
+        const cwd = path.join(root, folder);
+        await fs.mkdir(cwd);
+        await fs.writeFile(path.join(cwd, 'job.xml'), `<job><target><host>127.0.0.1</host><port>3306</port></target></job>`);
+    }
+    const { pingSyncTargetsReadOnly } = require('./preflight.cjs');
+    let calls = 0;
+    const res = await pingSyncTargetsReadOnly({
+        jobsDir: root,
+        misDir,
+        keys: ['ma'],
+        probeFn: async () => {
+            calls++;
+            return { reachable: true, latencyMs: 12, detail: 'ok' };
+        }
+    });
+    assert.equal(calls, 1);
+    assert.deepEqual(res.targets.map(item => item.key), ['ma']);
+});
+
+test('windows eisCore mode builds subset XML outside vendor dir, skips delegasi, passes --eis-core to MIS, and records mode=eis_core', async t => {
+    const root = await temp(t);
+    const repDir = path.join(root, 'reports');
+    const misDir = path.join(root, 'mis');
+    await fs.mkdir(repDir, { recursive: true });
+    await fs.mkdir(misDir, { recursive: true });
+    for (const file of ['auto-sinkron.mjs', 'config.json']) await fs.writeFile(path.join(misDir, file), '');
+
+    const makeXml = tables => `<job><tables>\n${tables.map(name => `<table><name>${name}</name></table>`).join('\n')}\n</tables></job>`;
+    const vendorJobXml = makeXml(['perkara', 'perkara_proses', 'tabel_referensi_statis']);
+    const maDir = path.join(root, 'Sinkron to MA');
+    await fs.mkdir(maDir, { recursive: true });
+    await fs.writeFile(path.join(maDir, 'SJA.exe'), 'stub');
+    await fs.writeFile(path.join(maDir, 'delegasi.xml'), makeXml(['delegasi_masuk']));
+    await fs.writeFile(path.join(maDir, 'job.xml'), vendorJobXml);
+    await fs.writeFile(path.join(maDir, 'job.bat'), '"SJA.exe" "delegasi.xml" -l"job.log" -s"session.xml"\r\n"SJA.exe" "job.xml" -l"job.log" -s"session.xml"\r\n');
+
+    for (const folder of ['Sinkron to PT-Kepri', 'Sinkron Web']) {
+        const cwd = path.join(root, folder);
+        await fs.mkdir(cwd, { recursive: true });
+        await fs.writeFile(path.join(cwd, 'SJA.exe'), 'stub');
+        await fs.writeFile(path.join(cwd, 'job.xml'), vendorJobXml);
+        await fs.writeFile(path.join(cwd, 'job.bat'), '"SJA.exe" "job.xml" -l"job.log" -s"session.xml"\r\n');
+    }
+
+    const { extractXmlTableNamesReadOnly } = require('./preflight.cjs');
+    const seenTempXmls = [];
+    let misSawFlag = false;
+    let delegasiCalled = false;
+    const manual = createWindowsSync({
+        directory: repDir,
+        jobsDir: root,
+        misDir,
+        retryDelayMs: 0,
+        parallelStages: true,
+        async runStep(_cmd, args, cwd, _env, output) {
+            if (cwd === misDir) {
+                misSawFlag = args.includes('--eis-core');
+                await fs.writeFile(output, 'Semua tabel target sudah sinkron.\n');
+                return 0;
+            }
+            if (args[0] === 'delegasi.xml') {
+                delegasiCalled = true;
+                return 0;
+            }
+            const logPath = args.find(a => a.startsWith('-l')).slice(2);
+            const sessPath = args.find(a => a.startsWith('-s')).slice(2);
+            seenTempXmls.push({ xml: args[0], tables: extractXmlTableNamesReadOnly(args[0]) });
+            await fs.writeFile(logPath, 'perkara 10 10 0 0 0\nperkara_proses 20 20 0 0 0\n');
+            await fs.writeFile(sessPath, '<sjasession />');
+            return 0;
+        }
+    });
+
+    const id = manual.start('all', { eisCore: true });
+    while (manual.status().activeId) await new Promise(r => setTimeout(r, 15));
+
+    assert.equal(delegasiCalled, false);
+    assert.equal(misSawFlag, true);
+    assert.equal(seenTempXmls.length, 3);
+    for (const entry of seenTempXmls) {
+        assert.deepEqual(entry.tables, ['perkara', 'perkara_proses']);
+        assert.equal(require('node:fs').existsSync(entry.xml), false);
+    }
+    assert.equal(await fs.readFile(path.join(maDir, 'job.xml'), 'utf8'), vendorJobXml);
+    const report = JSON.parse(await fs.readFile(path.join(repDir, `${id}.json`), 'utf8'));
+    assert.equal(report.mode, 'eis_core');
+    assert.equal(report.stages[0].expectedTables, 2);
+    assert.equal(report.stages[0].steps.find(s => s.part === 'delegasi').status, 'skipped');
+    assert.equal(report.stages[0].status, 'ok');
+});

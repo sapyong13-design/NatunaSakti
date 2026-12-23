@@ -967,6 +967,9 @@ test('isUpcomingHearing respects sampai_jam + hearingGraceMinutes, urgent24h sor
     assert.ok(resolveEscalationHeader({ scope: 'morning_schedule' }).includes('JADWAL SIDANG PAGI'));
     assert.ok(resolveEscalationHeader({ scope: 'weekly_recap' }).includes('REKAP MINGGUAN'));
     assert.ok(resolveEscalationHeader({ scope: 'inzage' }).includes('INZAGE UPAYA HUKUM'));
+    assert.equal(resolveEscalationHeader({ scope: 'sidang_and_bht', slotTime: '08:00' }), '🌅 *SI CEPU · Pagi*');
+    assert.equal(resolveEscalationHeader({ scope: 'sidang_and_bht', slotTime: '15:00' }), '⏰ *SI CEPU · Sore*');
+    assert.equal(resolveEscalationHeader({ scope: 'sidang_and_bht', slotLabel: 'Pemberitahuan Pagi' }), '🌅 *SI CEPU · Pagi*');
 });
 
 test('addWorkdaysIso skips weekends and national holidays cleanly', () => {

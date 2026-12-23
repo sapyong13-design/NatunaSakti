@@ -71,12 +71,21 @@ function getSidangDates(row) {
                     </tr>
                 </thead>
                 <tbody>
-                    <tr v-if="loading" aria-live="polite">
-                        <td colspan="11" class="ns-loading">
-                            <span class="ns-spinner"></span>
-                            <span>Memuat data laporan…</span>
-                        </td>
-                    </tr>
+                    <template v-if="loading">
+                        <tr v-for="i in 5" :key="`skel-${i}`" class="ns-skeleton-row" aria-hidden="true">
+                            <td class="ns-sticky-col ns-col-no"><span class="ns-skeleton ns-skel-bar" style="width: 18px" /></td>
+                            <td class="ns-sticky-col ns-col-jenis"><span class="ns-skeleton ns-skel-pill" style="width: 58px" /></td>
+                            <td class="ns-sticky-col ns-col-nomor"><span class="ns-skeleton ns-skel-bar" style="width: 128px" /></td>
+                            <td class="ns-col-nama"><span class="ns-skeleton ns-skel-bar" style="width: 84%" /></td>
+                            <td class="ns-col-anon"><span class="ns-skeleton ns-skel-box" /></td>
+                            <td class="ns-col-jenis-detail"><span class="ns-skeleton ns-skel-bar" style="width: 72%" /></td>
+                            <td class="ns-col-tahun"><span class="ns-skeleton ns-skel-bar" style="width: 34px; margin-inline: auto" /></td>
+                            <td class="ns-col-register"><span class="ns-skeleton ns-skel-bar" style="width: 76px" /></td>
+                            <td class="ns-col-sidang"><span class="ns-skeleton ns-skel-bar" style="width: 88px" /></td>
+                            <td class="ns-col-putus"><span class="ns-skeleton ns-skel-bar" style="width: 72px" /></td>
+                            <td class="ns-col-ket"><span class="ns-skeleton ns-skel-pill" style="width: 74px; margin-inline: auto" /></td>
+                        </tr>
+                    </template>
                     <tr v-else-if="!rows.length">
                         <td colspan="11" class="ns-empty">
                             <TacticalEmptyArt
@@ -103,10 +112,10 @@ function getSidangDates(row) {
                             <RouterLink v-if="row.id" class="ns-nomor ns-nomor-link" :to="{ name: 'Data', query: { perkara: row.id } }" :title="`Buka detail ${row.nomor_perkara}`">{{ row.nomor_perkara }}</RouterLink>
                             <span v-else class="ns-nomor" :title="row.nomor_perkara">{{ row.nomor_perkara }}</span>
                         </td>
-                        <td class="ns-col-nama">
+                        <td class="ns-col-nama" data-label="Pihak">
                             <span class="ns-nama" :title="row.para_pihak">{{ row.para_pihak || '—' }}</span>
                         </td>
-                        <td>
+                        <td class="ns-col-anon">
                             <input
                                 v-if="row.sipp_pihak_dipublikasikan === 'T' || row.sipp_pihak_dipublikasikan === 'Y'"
                                 type="checkbox"
@@ -116,14 +125,14 @@ function getSidangDates(row) {
                             />
                             <span v-else>Belum diketahui</span>
                         </td>
-                        <td class="ns-col-jenis-detail">
+                        <td class="ns-col-jenis-detail" data-label="Jenis">
                             <span class="ns-jenis-detail" :title="row.nama_perkara">{{ row.nama_perkara }}</span>
                         </td>
                         <td class="ns-col-tahun">{{ row.tahun_masuk }}</td>
-                        <td class="ns-col-register">{{ formatDate(row.sipp_tanggal_register) }}</td>
-                        <td class="ns-col-sidang">{{ getSidangDates(row) }}</td>
-                        <td class="ns-col-putus">{{ formatDate(row.tanggal_putus) }}</td>
-                        <td class="ns-col-ket">
+                        <td class="ns-col-register" data-label="Register">{{ formatDate(row.sipp_tanggal_register) }}</td>
+                        <td class="ns-col-sidang" data-label="Sidang">{{ getSidangDates(row) }}</td>
+                        <td class="ns-col-putus" data-label="Minutasi">{{ formatDate(row.tanggal_putus) }}</td>
+                        <td class="ns-col-ket" data-label="Kategori">
                             <span class="ns-kategori-pill" :class="getKategoriClass(row)" :title="getKategori(row)">
                                 {{ getKategori(row) }}
                             </span>
@@ -178,7 +187,7 @@ function getSidangDates(row) {
 .ns-report-table th {
     text-align: left;
     padding: 12px 10px;
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.03em;
@@ -294,7 +303,7 @@ function getSidangDates(row) {
     min-width: 0;
     padding: 4px 8px;
     border-radius: 6px;
-    font-size: 11.5px;
+    font-size: 12px;
     font-weight: 600;
     letter-spacing: 0.02em;
     background: var(--jenis-bg);
@@ -312,7 +321,7 @@ function getSidangDates(row) {
     border-radius: 6px;
     background: var(--surface-2);
     color: var(--text-2);
-    font-size: 11.5px;
+    font-size: 12px;
     font-weight: 600;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -337,7 +346,7 @@ function getSidangDates(row) {
 .ns-nomor {
     display: block;
     font-family: var(--font-mono);
-    font-size: 11.5px;
+    font-size: 12px;
     font-weight: 500;
     color: var(--text);
     letter-spacing: 0;
@@ -375,9 +384,14 @@ function getSidangDates(row) {
 .ns-col-putus,
 .ns-col-ket {
     font-family: var(--font-mono);
-    font-size: 11.5px;
+    font-size: 12px;
     color: var(--text-2);
 }
+
+.ns-skel-bar { display: inline-block; height: 12px; border-radius: 4px; vertical-align: middle; }
+.ns-skel-pill { display: inline-block; height: 22px; border-radius: 6px; vertical-align: middle; }
+.ns-skel-box { display: inline-block; width: 16px; height: 16px; border-radius: 4px; vertical-align: middle; }
+.ns-skeleton-row td { padding-block: 13px; }
 
 /* States */
 .ns-loading,
@@ -432,7 +446,7 @@ function getSidangDates(row) {
     padding: 10px 16px;
     background: var(--surface-2);
     border-top: 1px solid var(--border);
-    font-size: 11px;
+    font-size: 12px;
 }
 
 .ns-table-count {
@@ -454,7 +468,7 @@ function getSidangDates(row) {
     }
 
     .ns-report-table {
-        font-size: 11.5px;
+        font-size: 12px;
     }
 
     .ns-nomor,
@@ -464,12 +478,12 @@ function getSidangDates(row) {
     .ns-col-putus,
     .ns-col-ket,
     .ns-jenis-detail {
-        font-size: 11px;
+        font-size: 12px;
     }
 
     .ns-jenis-pill,
     .ns-kategori-pill {
-        font-size: 10.5px;
+        font-size: 12px;
         padding: 3px 6px;
     }
 }
@@ -481,11 +495,11 @@ function getSidangDates(row) {
     }
 
     .ns-report-table {
-        font-size: 11px;
+        font-size: 12px;
     }
 
     .ns-report-table th {
-        font-size: 10px;
+        font-size: 12px;
     }
 
     .ns-table-footer {
@@ -495,41 +509,99 @@ function getSidangDates(row) {
     }
 }
 
-@media (max-width: 480px) {
-    .ns-report-table th,
-    .ns-report-table td {
-        padding: 6px 3px;
+@media (max-width: 700px) {
+    .ns-report-table-scroll {
+        overflow: visible;
     }
 
     .ns-report-table {
-        min-width: 760px;
-        font-size: 10.5px;
+        min-width: 0;
+        display: block;
+        font-size: 12.5px;
     }
 
-    .ns-col-jenis-detail,
-    .ns-col-putus {
+    .ns-report-table thead,
+    .ns-col-no,
+    .ns-col-tahun,
+    .ns-col-anon,
+    .ns-table-hint {
         display: none;
     }
 
-    .ns-report-table th {
-        font-size: 10px;
-        letter-spacing: 0;
+    .ns-report-table tbody {
+        display: grid;
+        gap: 10px;
+        padding: 10px;
     }
 
-    .ns-nomor,
-    .ns-col-tahun,
+    .ns-report-table tbody tr:not(.ns-row) {
+        display: block;
+    }
+
+    .ns-report-table tbody tr:not(.ns-row) td {
+        display: block;
+        border: 0;
+    }
+
+    .ns-report-table tr.ns-row {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 6px 8px;
+        padding: 12px;
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        background: var(--surface);
+    }
+
+    .ns-report-table tr.ns-row td {
+        padding: 0;
+        border: 0;
+        min-width: 0;
+    }
+
+    .ns-sticky-col {
+        position: static !important;
+        left: auto !important;
+        background: transparent !important;
+        box-shadow: none !important;
+    }
+
+    .ns-col-jenis {
+        grid-column: 1 / 2;
+        align-self: center;
+    }
+
+    .ns-col-ket {
+        grid-column: 2 / -1;
+        justify-self: end;
+        align-self: center;
+    }
+
+    .ns-col-nomor,
+    .ns-col-nama,
+    .ns-col-jenis-detail {
+        grid-column: 1 / -1;
+    }
+
     .ns-col-register,
     .ns-col-sidang,
-    .ns-col-putus,
-    .ns-col-ket,
-    .ns-jenis-detail {
-        font-size: 10px;
+    .ns-col-putus {
+        padding-top: 6px !important;
+        border-top: 1px solid var(--border-soft, var(--border)) !important;
+        font-size: 12px;
     }
 
-    .ns-jenis-pill,
-    .ns-kategori-pill {
-        font-size: 10px;
-        padding: 3px 5px;
+    .ns-col-register::before,
+    .ns-col-sidang::before,
+    .ns-col-putus::before {
+        content: attr(data-label);
+        display: block;
+        margin-bottom: 2px;
+        font-size: 12px;
+        font-weight: 700;
+        color: var(--text-3);
+        text-transform: uppercase;
+        letter-spacing: 0.02em;
     }
 }
 </style>

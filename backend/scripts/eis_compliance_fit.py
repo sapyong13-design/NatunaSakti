@@ -153,8 +153,9 @@ RULES = {
         ORDER BY p.tanggal_pendaftaran,p.perkara_id""",
         'Perkara wajib anonimisasi (SK KMA 2-144/2022) menurut tanggal pendaftaran; sesuai bila pihak_dipublikasikan = T, belum dinilai bila kosong.'),
     'bht': presence("""SELECT p.nomor_perkara,x.tanggal_putusan AS event_at,
+        CASE WHEN x.tanggal_bht IS NOT NULL AND x.tanggal_bht > '1000-01-01' THEN x.tanggal_bht END AS comparison_at,
         CASE WHEN x.tanggal_bht IS NOT NULL AND x.tanggal_bht > '1000-01-01' THEN 1 ELSE 0 END AS present,
-        'Tanggal putusan' AS event_label
+        'Tanggal putusan' AS event_label,'Tanggal BHT' AS comparison_label
         FROM perkara_putusan x JOIN perkara p USING(perkara_id)
         WHERE x.tanggal_putusan >= %s AND x.tanggal_putusan < %s
           AND NOT EXISTS (SELECT 1 FROM perkara_banding b WHERE b.perkara_id=x.perkara_id)

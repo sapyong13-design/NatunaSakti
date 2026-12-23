@@ -6,7 +6,8 @@ const props = defineProps({
     show: { type: Boolean, default: false },
     items: { type: Array, default: () => [] },
     loading: { type: Boolean, default: false },
-    title: { type: String, default: 'Riwayat Generate Laporan' }
+    title: { type: String, default: 'Riwayat Generate Laporan' },
+    highlightId: { type: [Number, String], default: null }
 })
 
 const emit = defineEmits(['close', 'delete'])
@@ -53,7 +54,13 @@ function formatGeneratedAt(value) {
                     <div class="ns-history-body">
                         <div v-if="loading" class="ns-history-empty">Memuat riwayat…</div>
                         <div v-else-if="!items.length" class="ns-history-empty">Belum ada laporan yang digenerate.</div>
-                        <article v-for="item in items" v-else :key="item.id" class="ns-history-item">
+                        <article
+                            v-for="item in items"
+                            v-else
+                            :key="item.id"
+                            class="ns-history-item"
+                            :class="{ 'is-highlighted': highlightId != null && String(item.id) === String(highlightId) }"
+                        >
                             <div class="ns-history-main">
                                 <div class="ns-history-file" :title="item.filename">{{ item.filename }}</div>
                                 <div class="ns-history-meta">
@@ -190,6 +197,34 @@ function formatGeneratedAt(value) {
     background: var(--surface-2);
 }
 
+.ns-history-item.is-highlighted {
+    animation: ns-history-highlight 600ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes ns-history-highlight {
+    0% {
+        border-color: var(--success, #10b981);
+        background: color-mix(in srgb, var(--success, #10b981) 18%, var(--surface-2));
+        box-shadow: 0 0 0 3px color-mix(in srgb, var(--success, #10b981) 28%, transparent);
+    }
+    100% {
+        border-color: var(--border);
+        background: var(--surface-2);
+        box-shadow: none;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .ns-history-item.is-highlighted {
+        animation: none;
+        border-color: var(--success, #10b981);
+    }
+}
+html.ns-reduced-motion .ns-history-item.is-highlighted {
+    animation: none;
+    border-color: var(--success, #10b981);
+}
+
 .ns-history-main {
     min-width: 0;
 }
@@ -239,6 +274,24 @@ function formatGeneratedAt(value) {
 .ns-history-modal-enter-from,
 .ns-history-modal-leave-to {
     opacity: 0;
+}
+
+@media (max-width: 640px) {
+    .ns-history-backdrop {
+        padding: 0;
+        place-items: end stretch;
+    }
+
+    .ns-history-dialog {
+        width: 100%;
+        max-height: 90dvh;
+        border-radius: 16px 16px 0 0;
+        border-bottom: 0;
+    }
+
+    .ns-history-body {
+        padding-bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+    }
 }
 
 @media (max-width: 560px) {

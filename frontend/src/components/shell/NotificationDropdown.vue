@@ -61,17 +61,28 @@ function getTimeAgo(isoDate) {
         </button>
 
         <Transition name="ns-pop">
-            <div v-if="open" class="ns-dropdown">
+            <div v-if="open" class="ns-dropdown" role="dialog" aria-label="Notifikasi perkara baru">
+                <div class="ns-sheet-handle" aria-hidden="true" />
                 <div class="ns-dropdown-header">
                     <span class="ns-dropdown-title">Perkara Baru</span>
-                    <button
-                        v-if="items.length"
-                        class="ns-clear-btn"
-                        type="button"
-                        @click="emit('clear')"
-                    >
-                        Hapus semua
-                    </button>
+                    <div class="ns-dropdown-actions">
+                        <button
+                            v-if="items.length"
+                            class="ns-clear-btn"
+                            type="button"
+                            @click="emit('clear')"
+                        >
+                            Hapus semua
+                        </button>
+                        <button
+                            class="ns-close-sheet-btn"
+                            type="button"
+                            aria-label="Tutup notifikasi"
+                            @click="open = false; emit('close')"
+                        >
+                            Tutup
+                        </button>
+                    </div>
                 </div>
 
                 <div v-if="!items.length" class="ns-empty">
@@ -148,7 +159,7 @@ function getTimeAgo(isoDate) {
     padding: 0 4px;
     background: var(--danger, #C75B4A);
     color: white;
-    font-size: 0.625rem;
+    font-size: 0.75rem;
     font-weight: 600;
     line-height: 16px;
     text-align: center;
@@ -200,7 +211,7 @@ function getTimeAgo(isoDate) {
     border: none;
     background: transparent;
     color: var(--accent);
-    font-size: 0.6875rem;
+    font-size: 0.75rem;
     font-weight: 500;
     cursor: pointer;
     border-radius: 4px;
@@ -276,7 +287,7 @@ function getTimeAgo(isoDate) {
 }
 
 .ns-item-meta {
-    font-size: 0.6875rem;
+    font-size: 0.75rem;
     color: var(--text-3);
     display: flex;
     flex-wrap: wrap;
@@ -289,7 +300,7 @@ function getTimeAgo(isoDate) {
 
 .ns-item-time {
     flex-shrink: 0;
-    font-size: 0.625rem;
+    font-size: 0.75rem;
     color: var(--text-3);
     white-space: nowrap;
 }
@@ -298,5 +309,80 @@ function getTimeAgo(isoDate) {
     position: fixed;
     inset: 0;
     z-index: calc(var(--z-dropdown, 1200) - 1);
+}
+
+.ns-sheet-handle,
+.ns-close-sheet-btn {
+    display: none;
+}
+
+.ns-dropdown-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+}
+
+@media (max-width: 640px) {
+    .ns-backdrop {
+        background: rgba(4, 10, 22, 0.55);
+        backdrop-filter: blur(3px);
+    }
+
+    .ns-dropdown {
+        position: fixed;
+        top: auto;
+        right: 0;
+        bottom: 0;
+        left: 0;
+        width: 100%;
+        max-height: 76dvh;
+        border-radius: 16px 16px 0 0;
+        border-inline: 0;
+        border-bottom: 0;
+        padding-bottom: env(safe-area-inset-bottom, 0px);
+        box-shadow: 0 -16px 40px rgba(2, 12, 32, 0.42);
+    }
+
+    .ns-sheet-handle {
+        display: block;
+        width: 40px;
+        height: 4px;
+        margin: 8px auto 2px;
+        border-radius: 999px;
+        background: color-mix(in srgb, var(--text-2) 35%, transparent);
+    }
+
+    .ns-dropdown-header {
+        padding: 10px 16px 12px;
+    }
+
+    .ns-dropdown-title {
+        font-size: 0.92rem;
+        font-weight: 700;
+    }
+
+    .ns-close-sheet-btn {
+        display: inline-flex;
+        align-items: center;
+        min-height: 34px;
+        padding: 4px 12px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: var(--surface-2);
+        color: var(--text);
+        font: inherit;
+        font-size: 0.78rem;
+        font-weight: 700;
+        cursor: pointer;
+    }
+
+    .ns-list {
+        max-height: calc(76dvh - 80px);
+    }
+
+    .ns-item {
+        min-height: 52px;
+        padding: 12px 16px;
+    }
 }
 </style>

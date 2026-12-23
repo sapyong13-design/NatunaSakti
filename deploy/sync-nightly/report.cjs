@@ -59,6 +59,19 @@ function sjaReport(log, part, progress = {}) {
                 }
             }
             lastRowError = null;
+            // Deduplicate standalone split gateway noise lines already captured on the same part.
+            if (!table && /^(?:Error\s+No\.\s*0\b.*|The server,\s*while acting as a gateway.*)$/i.test(message)) {
+                const isGatewayLine = /acting as a gateway/i.test(message);
+                const isBareErr0 = /^Error\s+No\.\s*0\s*$/i.test(message);
+                const alreadyLogged = errors.some(item =>
+                    item.part === part && (
+                        item.message === message ||
+                        (isGatewayLine && /acting as a gateway/i.test(item.message)) ||
+                        (isBareErr0 && /^Error\s+No\.\s*0\b/i.test(item.message))
+                    )
+                );
+                if (alreadyLogged) continue;
+            }
             errors.push({ table, part, message });
             if (table) {
                 const existing = tables.find(item => item.table === table && item.part === part);
@@ -136,7 +149,7 @@ function misReport(log) {
     return tables;
 }
 
-function extractMisErrors(log, { includeSkipped = false } = {}) {
+function extractMisErrors(log, { includeSkipped = false, ignoreNoResetSkip = false } = {}) {
     const errors = [];
     const seen = new Set();
     const pushErr = (table, message) => {
@@ -163,6 +176,7 @@ function extractMisErrors(log, { includeSkipped = false } = {}) {
         }
         const mSkip = includeSkipped && line.match(/^\[(\w+)\]\s+(?:↷\s*)?Dilewati:\s*(.+)/);
         if (mSkip) {
+            if (ignoreNoResetSkip && /reset dinonaktifkan/i.test(mSkip[2])) continue;
             pushErr(mSkip[1], `Dilewati: ${mSkip[2]}`);
             continue;
         }
@@ -173,15 +187,30 @@ function extractMisErrors(log, { includeSkipped = false } = {}) {
     return errors;
 }
 
-const TRANSIENT_SJA_NET_RE = /Can't connect to MySQL|HTTP Error\s*(?:502|503|504)|Error in tunneling|Lost connection to MySQL|MySQL server has gone away|The server,\s*while acting as a gateway/i;
+const TRANSIENT_SJA_NET_RE = /Can't connect to MySQL|HTTP Error\s*(?:\.|502|503|504)|Error\s+No\.\s*(?:0|10)\b|Could not connect to the tunneling URL|Error in tunneling|Lost connection to MySQL|MySQL server has gone away|The server,\s*while acting as a gateway/i;
 const FATAL_SJA_SCHEMA_RE = /(?:Column|Field|Definition|Primary\s+KEY|Unique\s+KEY)\b.*\b(?:mismatch|not equal|doesn't match)|You have an error in your SQL syntax|Data truncated\b|Data too long\b|Unknown column\b|cannot be null|Duplicate entry\b|doesn't exist/i;
+
+function isTransientSjaMessage(msg) {
+    const text = String(msg || '');
+    return TRANSIENT_SJA_NET_RE.test(text) && !FATAL_SJA_SCHEMA_RE.test(text);
+}
 
 function isTransientSjaNetworkError(errors = []) {
     if (!Array.isArray(errors) || errors.length === 0) return false;
-    return errors.every(err => {
-        const msg = String(err?.message || '');
-        return TRANSIENT_SJA_NET_RE.test(msg) && !FATAL_SJA_SCHEMA_RE.test(msg);
-    });
+    return errors.every(err => isTransientSjaMessage(err?.message));
 }
 
-module.exports = { sjaReport, misReport, misEvents, extractMisErrors, isTransientSjaNetworkError };
+function hasTransientSjaNetworkError(errors = []) {
+    if (!Array.isArray(errors) || errors.length === 0) return false;
+    return errors.some(err => isTransientSjaMessage(err?.message));
+}
+
+module.exports = {
+    sjaReport,
+    misReport,
+    misEvents,
+    extractMisErrors,
+    isTransientSjaMessage,
+    isTransientSjaNetworkError,
+    hasTransientSjaNetworkError
+};
