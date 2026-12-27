@@ -114,6 +114,7 @@ const DEFAULT_CONFIG = {
     wa_offline_webhook_url: '',
     wa_offline_alert_minutes: 10,
     weekly_recap_positive_metrics_enabled: true,
+    custom_holidays: [],
     admin_it_phone: '',
     rules: { ...DEFAULT_RULES },
     slots: DEFAULT_SLOTS.map(slot => ({ ...slot }))

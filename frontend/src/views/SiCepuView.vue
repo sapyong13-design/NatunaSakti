@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import Icon from '../components/Icon.vue'
 import SiCepuAuditTab from '../components/sicepu/SiCepuAuditTab.vue'
 import SiCepuDailyTab from '../components/sicepu/SiCepuDailyTab.vue'
+import SiCepuHolidaysModal from '../components/sicepu/SiCepuHolidaysModal.vue'
 import SiCepuPreviewModal from '../components/sicepu/SiCepuPreviewModal.vue'
 import SiCepuSettingsTab from '../components/sicepu/SiCepuSettingsTab.vue'
 import SiCepuStatsTab from '../components/sicepu/SiCepuStatsTab.vue'
@@ -16,6 +17,7 @@ import {
     createSiCepuContact,
     deleteSiCepuContact,
     getSiCepuContacts,
+    getSiCepuHolidays,
     getSiCepuLogs,
     getSiCepuOverview,
     getSiCepuStats,
@@ -81,6 +83,10 @@ const previewOpen = ref(false)
 const previewData = shallowRef(null)
 const previewScope = ref('today')
 const previewFormat = ref('image')
+const holidaysOpen = ref(false)
+const holidaysLoading = ref(false)
+const holidayData = shallowRef(null)
+const savingHolidays = ref(false)
 
 const pinUnlocked = ref(false)
 const contactFocusRequest = ref(null)
@@ -700,6 +706,45 @@ async function handleDeleteSnooze(id) {
     }
 }
 
+async function openHolidaysModal() {
+    holidaysOpen.value = true
+    holidaysLoading.value = true
+    try {
+        holidayData.value = await getSiCepuHolidays()
+    } catch (error) {
+        toast.error(humanizeOperationalError(error.message))
+    } finally {
+        holidaysLoading.value = false
+    }
+}
+
+async function handleSaveCustomHolidays(nextCustomHolidays) {
+    savingHolidays.value = true
+    try {
+        await updateSiCepuConfig({ custom_holidays: nextCustomHolidays })
+        holidayData.value = await getSiCepuHolidays()
+        await loadOverview(selectedDate.value, true)
+        toast.success('Daftar libur & cuti lokal diperbarui')
+    } catch (error) {
+        handleAdminError(error)
+    } finally {
+        savingHolidays.value = false
+    }
+}
+
+async function handleToggleCustomHoliday({ tanggal, add, nama }) {
+    const clean = String(tanggal || '').trim()
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(clean)) return
+    const current = Array.isArray(overview.value?.config?.custom_holidays)
+        ? overview.value.config.custom_holidays
+        : []
+    const map = new Map(current.map(h => [h.tanggal, { tanggal: h.tanggal, nama: h.nama || 'Cuti / Libur Lokal' }]))
+    if (add) map.set(clean, { tanggal: clean, nama: nama || 'Cuti / Libur Lokal' })
+    else map.delete(clean)
+    const nextList = Array.from(map.values()).sort((a, b) => a.tanggal.localeCompare(b.tanggal))
+    await handleSaveCustomHolidays(nextList)
+}
+
 function inferScopeFromLog(log = {}) {
     const slotId = String(log.slot_id || '').toLowerCase()
     const slotLabel = String(log.slot_label || '').toLowerCase()
@@ -883,6 +928,15 @@ onBeforeUnmount(() => {
                         {{ overview?.config?.auto_send_enabled ? 'Alarm Otomatis' : 'Mode Pantau' }}
                     </button>
                     <button
+                        type="button"
+                        class="sc-meta-link-btn"
+                        :class="{ 'is-warn-txt': Boolean(overview?.todayHoliday) }"
+                        title="Lihat daftar Hari Libur Nasional, Cuti Bersama & Libur Lokal"
+                        @click="openHolidaysModal"
+                    >
+                        · {{ overview?.todayHoliday ? `Libur: ${overview.todayHoliday.nama}` : 'Libur & Cuti' }}
+                    </button>
+                    <button
                         v-if="!overview?.config?.group_name"
                         type="button"
                         class="sc-meta-link-btn is-warn-txt"
@@ -1057,6 +1111,7 @@ onBeforeUnmount(() => {
                 :send-admin-busy="sendAdminBusy"
                 :group-match-busy="groupMatchBusy"
                 :group-match-result="groupMatchResult"
+                :saving-holidays="savingHolidays"
                 :snoozes="snoozes"
                 :rule-meta="overview?.ruleMeta || []"
                 :audit-categories="overview?.auditCategories || []"
@@ -1085,8 +1140,20 @@ onBeforeUnmount(() => {
                 @delete-contact="handleDeleteContact"
                 @save-config="handleSaveConfig"
                 @retry-log="handleRetryLog"
+                @open-holidays="openHolidaysModal"
+                @toggle-custom-holiday="handleToggleCustomHoliday"
             />
         </Transition>
+
+        <SiCepuHolidaysModal
+            :open="holidaysOpen"
+            :holiday-data="holidayData"
+            :loading="holidaysLoading"
+            :saving="savingHolidays"
+            :admin-write-locked="adminWriteLocked"
+            @close="holidaysOpen = false"
+            @save-custom-holidays="handleSaveCustomHolidays"
+        />
 
         <SiCepuPreviewModal
             :open="previewOpen"

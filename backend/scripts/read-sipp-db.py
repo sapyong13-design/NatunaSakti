@@ -286,10 +286,13 @@ def read_snapshot(nomor=None, schema_only=False, audit=None, compliance=None, si
                 db.rollback()
                 return result
             if sicepu is not None:
-                from sicepu_sipp import read_sicepu_audit, read_sicepu_check, read_sicepu_staff
+                from sicepu_sipp import read_sicepu_audit, read_sicepu_case, read_sicepu_check, read_sicepu_staff
                 action, payload = sicepu
                 if action == 'check':
                     rows = read_sicepu_check(cursor, payload)
+                elif action == 'case':
+                    nomor_arg, date_arg = payload
+                    rows = read_sicepu_case(cursor, nomor_arg, date_arg)
                 elif action == 'audit':
                     rows = read_sicepu_audit(cursor, payload)
                 elif action == 'full':
@@ -377,6 +380,9 @@ if __name__ == "__main__":
         if len(sys.argv) in (3, 4) and sys.argv[1] == '--sicepu-check':
             dates = sys.argv[2:]
             json.dump(read_snapshot(sicepu=('check', dates)), sys.stdout, ensure_ascii=False, default=encode)
+            sys.exit(0)
+        if len(sys.argv) == 4 and sys.argv[1] == '--sicepu-case':
+            json.dump(read_snapshot(sicepu=('case', (sys.argv[2], sys.argv[3]))), sys.stdout, ensure_ascii=False, default=encode)
             sys.exit(0)
         if len(sys.argv) == 3 and sys.argv[1] == '--sicepu-audit':
             json.dump(read_snapshot(sicepu=('audit', sys.argv[2])), sys.stdout, ensure_ascii=False, default=encode)

@@ -1,6 +1,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import Icon from '../Icon.vue'
+import SiCepuBotPlanner from './SiCepuBotPlanner.vue'
 import { pingWaConnection, requestWaPairingCode } from '../../lib/sicepuApi'
 import {
     BOT_COMMAND_DOCS,
@@ -39,6 +40,7 @@ const props = defineProps({
     sendAdminBusy: { type: Boolean, default: false },
     groupMatchBusy: { type: Boolean, default: false },
     groupMatchResult: { type: Object, default: null },
+    savingHolidays: { type: Boolean, default: false },
     snoozes: { type: Array, default: () => [] },
     ruleMeta: { type: Array, default: () => [] },
     auditCategories: { type: Array, default: () => [] },
@@ -69,7 +71,9 @@ const emit = defineEmits([
     'toggle-contact-active',
     'delete-contact',
     'save-config',
-    'retry-log'
+    'retry-log',
+    'open-holidays',
+    'toggle-custom-holiday'
 ])
 
 const toast = useToast()
@@ -299,6 +303,17 @@ const adminPhonePreview = computed(() => formatWaPhonePreview(localConfig.value?
 const newContactPhonePreview = computed(() => formatWaPhonePreview(newContact.phone))
 const isConfigDirty = computed(() =>
     Boolean(localConfig.value && props.configDraft && JSON.stringify(localConfig.value) !== JSON.stringify(props.configDraft))
+)
+const plannerRefreshKey = computed(() =>
+    JSON.stringify([
+        props.overview?.config?.auto_send_enabled,
+        props.overview?.config?.enabled,
+        props.overview?.config?.paused_until_date,
+        props.overview?.config?.custom_holidays,
+        props.overview?.config?.slots,
+        props.overview?.snapshot?.checkedAt,
+        props.overview?.audit?.checkedAt
+    ])
 )
 
 function discardConfigChanges() {
@@ -1324,6 +1339,25 @@ function toggleCategoryAuditRules(categoryId, value) {
                                     maxlength="160"
                                 />
                             </div>
+                            <div class="sc-hol-hint-row">
+                                <div class="sc-field-hint">
+                                    Libur Nasional &amp; Cuti Bersama SKB 3 Menteri (2026–2027) serta akhir pekan otomatis senyap.
+                                    <template v-if="localConfig.custom_holidays?.length">
+                                        Libur lokal aktif: <strong>{{ localConfig.custom_holidays.map(h => h.tanggal).join(', ') }}</strong>.
+                                    </template>
+                                    <template v-else>
+                                        Tambah libur mendadak via WA: <code>!cepu libur YYYY-MM-DD alasan</code>.
+                                    </template>
+                                </div>
+                                <button
+                                    type="button"
+                                    class="sc-btn sc-btn-sm sc-btn-ghost"
+                                    @click="emit('open-holidays')"
+                                >
+                                    <Icon name="calendar" :size="14" />
+                                    <span>Lihat Hari Libur &amp; Cuti ({{ overview?.holidaySummary?.total ?? 51 }})</span>
+                                </button>
+                            </div>
                             <label class="sc-toggle-row">
                                 <div class="sc-toggle-text">
                                     <div class="sc-cmd-head">
@@ -1598,6 +1632,14 @@ function toggleCategoryAuditRules(categoryId, value) {
                     </div>
                 </section>
             </div>
+
+            <SiCepuBotPlanner
+                :admin-write-locked="adminWriteLocked"
+                :saving-holidays="savingHolidays"
+                :refresh-key="plannerRefreshKey"
+                @toggle-custom-holiday="emit('toggle-custom-holiday', $event)"
+                @open-holidays="emit('open-holidays')"
+            />
 
             <section v-if="snoozes && snoozes.length > 0" class="sc-card sc-mt">
                 <h2 class="sc-card-title">Perkara Ditunda Hari Ini (Snooze via !cepu tunda)</h2>

@@ -7,6 +7,7 @@
  * zero Chromium/Puppeteer dependency, identical output on Windows & CentOS 7.
  */
 
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { formatShortIndoDate } = require('./sicepuRules');
@@ -16,6 +17,7 @@ const COMPACT_MAX_ROWS_PER_PAGE = 10;
 const MAX_PAGES = 5;
 const MAX_ROWS_PER_SECTION = 28;
 const DEFAULT_MAX_PAGE_HEIGHT_PX = 1480;
+const PNG_CACHE_MAX = 20;
 
 const FONT_DIR = path.join(__dirname, '../assets/fonts');
 const FONT_FILENAMES = ['Geist-Regular.ttf', 'Geist-SemiBold.ttf', 'Geist-Bold.ttf', 'GeistMono-Bold.ttf'];
@@ -24,6 +26,40 @@ let resvgModule = null;
 let cachedFontBuffers = null;
 let resvgInitPromise = null;
 let lastRendererError = null;
+const pngRenderCache = new Map();
+const pngPagesCache = new Map();
+
+function _lruGet(map, key) {
+    if (!map.has(key)) return null;
+    const val = map.get(key);
+    map.delete(key);
+    map.set(key, val);
+    return val;
+}
+
+function _lruSet(map, key, val, max = PNG_CACHE_MAX) {
+    if (map.has(key)) map.delete(key);
+    map.set(key, val);
+    while (map.size > max) {
+        const oldest = map.keys().next().value;
+        map.delete(oldest);
+    }
+}
+
+function _makeRenderKey(kind, payload, opts = {}) {
+    const hash = crypto.createHash('sha1');
+    hash.update(kind);
+    hash.update('|');
+    hash.update(JSON.stringify(opts || {}));
+    hash.update('|');
+    hash.update(JSON.stringify(payload || {}));
+    return hash.digest('hex');
+}
+
+function clearCardRenderCache() {
+    pngRenderCache.clear();
+    pngPagesCache.clear();
+}
 
 function escapeHtml(value) {
     return String(value ?? '')
@@ -1425,20 +1461,34 @@ async function renderSvgPayloadToPng(payload, { width = 760, deviceScaleFactor =
     }
 }
 
+async function warmUpCardRenderer() {
+    const { fontBuffers } = await initResvgRuntime();
+    return { ready: true, fontsLoaded: fontBuffers.length, engine: 'resvg-wasm' };
+}
+
 async function renderSiCepuCardPng(cardPayload, { width = 760, deviceScaleFactor = 2 } = {}) {
-    return renderSvgPayloadToPng(cardPayload, { width, deviceScaleFactor });
+    const key = _makeRenderKey('single', cardPayload, { width, deviceScaleFactor });
+    const cached = _lruGet(pngRenderCache, key);
+    if (cached) return { ...cached, cacheHit: true };
+    const rendered = await renderSvgPayloadToPng(cardPayload, { width, deviceScaleFactor });
+    _lruSet(pngRenderCache, key, rendered);
+    return rendered;
 }
 
 async function renderSiCepuCardPages(
     cardPayload,
     { width = 760, deviceScaleFactor = 2, maxRowsPerPage = null, maxPages = MAX_PAGES } = {}
 ) {
+    const key = _makeRenderKey('pages', cardPayload, { width, deviceScaleFactor, maxRowsPerPage, maxPages });
+    const cached = _lruGet(pngPagesCache, key);
+    if (cached) return { pages: cached.map(p => ({ ...p, cacheHit: true })), cacheHit: true };
     const pagePayloads = paginateCardPayload(cardPayload, { maxRowsPerPage, maxPages });
     const pages = [];
     for (const payload of pagePayloads) {
         const rendered = await renderSvgPayloadToPng(payload, { width, deviceScaleFactor });
         pages.push(rendered);
     }
+    _lruSet(pngPagesCache, key, pages);
     return { pages };
 }
 
@@ -1454,6 +1504,8 @@ module.exports = {
     formatPersonShortName,
     splitCaseNumberParts,
     getRendererStatus,
+    warmUpCardRenderer,
+    clearCardRenderCache,
     paginateCardPayload,
     renderSiCepuCardPng,
     renderSiCepuCardPages,

@@ -36,11 +36,24 @@ function normalizePhoneToJid(phoneOrJid) {
 }
 
 class WhatsAppService {
-    constructor({ authDir, logger = console, sendDelayMs = 1200, lidStore = null } = {}) {
+    constructor({
+        authDir,
+        logger = console,
+        sendDelayMs = 1200,
+        fastSendDelayMs = null,
+        watchdogIntervalMs = 180000,
+        versionCacheTtlMs = 24 * 3600 * 1000,
+        lidStore = null
+    } = {}) {
         if (!authDir) throw new Error('authDir wajib diisi untuk WhatsAppService');
         this.authDir = authDir;
         this.logger = logger;
         this.sendDelayMs = Math.max(0, Number(sendDelayMs) || 0);
+        this.fastSendDelayMs = fastSendDelayMs === null
+            ? Math.min(this.sendDelayMs, 250)
+            : Math.max(0, Number(fastSendDelayMs) || 0);
+        this.watchdogIntervalMs = Math.max(1000, Number(watchdogIntervalMs) || 180000);
+        this.versionCacheTtlMs = Math.max(1000, Number(versionCacheTtlMs) || 24 * 3600 * 1000);
         this.sock = null;
         this.status = 'idle';
         this.qrDataUrl = null;
@@ -56,13 +69,17 @@ class WhatsAppService {
         this.reconnectTimer = null;
         this.watchdogTimer = null;
         this.reconnectAttempts = 0;
+        this.consecutivePingFailures = 0;
         this.hadConnectedBefore = false;
         this.manualClose = false;
         this.connectingPromise = null;
         this.incomingMessageHandler = null;
         this.connectionEventHandler = null;
-        this._sendQueue = Promise.resolve();
+        this._highPriorityQueue = [];
+        this._bulkQueue = [];
+        this._drainingQueue = false;
         this._lastSendAt = 0;
+        this._participantRefreshTimers = new Map();
         this.lidToPhoneMap = new Map();
         this.lidStore = null;
         this._processedMessageIds = new Set();
@@ -171,20 +188,103 @@ class WhatsAppService {
         return phoneFromJid(primaryStr) || altPhone || (primaryBase ? this.lidToPhoneMap.get(primaryBase) || null : null);
     }
 
-    _enqueueSend(fn) {
-        const task = this._sendQueue.then(async () => {
-            if (this.sendDelayMs > 0 && this._lastSendAt > 0) {
-                const elapsed = Date.now() - this._lastSendAt;
-                if (elapsed < this.sendDelayMs) {
-                    await new Promise(resolve => setTimeout(resolve, this.sendDelayMs - elapsed));
+    _enqueueSend(fn, { priority = 'normal' } = {}) {
+        const isHigh = priority === 'high' || priority === 'fast';
+        return new Promise((resolve, reject) => {
+            const job = { fn, isHigh, resolve, reject };
+            if (isHigh) this._highPriorityQueue.push(job);
+            else this._bulkQueue.push(job);
+            void this._drainSendQueue();
+        });
+    }
+
+    async _drainSendQueue() {
+        if (this._drainingQueue) return;
+        this._drainingQueue = true;
+        try {
+            while (this._highPriorityQueue.length > 0 || this._bulkQueue.length > 0) {
+                const job = this._highPriorityQueue.length > 0
+                    ? this._highPriorityQueue.shift()
+                    : this._bulkQueue.shift();
+                const targetDelay = job.isHigh ? this.fastSendDelayMs : this.sendDelayMs;
+                if (targetDelay > 0 && this._lastSendAt > 0) {
+                    const elapsed = Date.now() - this._lastSendAt;
+                    if (elapsed < targetDelay) {
+                        await new Promise(resolve => setTimeout(resolve, targetDelay - elapsed));
+                    }
+                }
+                try {
+                    const res = await job.fn();
+                    this._lastSendAt = Date.now();
+                    job.resolve(res);
+                } catch (err) {
+                    job.reject(err);
                 }
             }
-            const res = await fn();
-            this._lastSendAt = Date.now();
-            return res;
-        });
-        this._sendQueue = task.catch(() => {});
-        return task;
+        } finally {
+            this._drainingQueue = false;
+        }
+    }
+
+    async _resolveBaileysVersion(fetchLatestBaileysVersion, { timeoutMs = 4000, nowMs = Date.now() } = {}) {
+        const cachePath = path.join(this.authDir, 'baileys-version-cache.json');
+        let cached = null;
+        try {
+            if (fs.existsSync(cachePath)) {
+                const parsed = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
+                if (Array.isArray(parsed?.version) && parsed.version.length >= 2) {
+                    cached = parsed;
+                    if (Number.isFinite(Number(parsed.fetchedAtMs)) && (nowMs - Number(parsed.fetchedAtMs)) < this.versionCacheTtlMs) {
+                        return parsed.version;
+                    }
+                }
+            }
+        } catch {
+            // Ignore malformed cache file.
+        }
+        if (typeof fetchLatestBaileysVersion !== 'function') return cached?.version;
+        let timer = null;
+        try {
+            const fetched = await Promise.race([
+                fetchLatestBaileysVersion(),
+                new Promise((_, reject) => {
+                    timer = setTimeout(() => reject(new Error('timeout')), timeoutMs);
+                    if (typeof timer.unref === 'function') timer.unref();
+                })
+            ]);
+            if (Array.isArray(fetched?.version) && fetched.version.length >= 2) {
+                try {
+                    fs.mkdirSync(this.authDir, { recursive: true });
+                    fs.writeFileSync(cachePath, JSON.stringify({ version: fetched.version, fetchedAtMs: nowMs }), 'utf8');
+                } catch {
+                    // Non-fatal cache write error.
+                }
+                return fetched.version;
+            }
+        } catch {
+            // Fall back to cached version or Baileys default.
+        } finally {
+            if (timer) clearTimeout(timer);
+        }
+        return cached?.version;
+    }
+
+    _scheduleGroupParticipantsRefresh(groupJid, delayMs = 2000) {
+        if (!groupJid || !String(groupJid).endsWith('@g.us')) return;
+        const existing = this._participantRefreshTimers.get(groupJid);
+        if (existing) clearTimeout(existing);
+        const timer = setTimeout(async () => {
+            this._participantRefreshTimers.delete(groupJid);
+            if (!this.isConnected()) return;
+            try {
+                await this.getGroupParticipants(groupJid);
+                this._emitConnectionEvent({ type: 'group_participants_updated', groupJid });
+            } catch (err) {
+                this.logger.warn('[SiCepu-WA] Gagal refresh anggota grup:', err.message);
+            }
+        }, delayMs);
+        if (typeof timer.unref === 'function') timer.unref();
+        this._participantRefreshTimers.set(groupJid, timer);
     }
 
     setIncomingMessageHandler(handler) {
@@ -220,18 +320,56 @@ class WhatsAppService {
             clearInterval(this.watchdogTimer);
             this.watchdogTimer = null;
         }
+        for (const timer of this._participantRefreshTimers.values()) {
+            clearTimeout(timer);
+        }
+        this._participantRefreshTimers.clear();
+    }
+
+    async _runWatchdogTick() {
+        if (this.manualClose || this.status === 'qr') return { skipped: true };
+        if (!this.hasStoredSession() || this.connectingPromise) return { skipped: true };
+        if (!this.isConnected()) {
+            this.logger.warn('[SiCepu-WA] Watchdog mendeteksi WA terputus, mencoba sambung ulang...');
+            await this.connect().catch(err => {
+                this.logger.error('[SiCepu-WA] Watchdog reconnect gagal:', err.message);
+            });
+            return { action: 'reconnect_disconnected' };
+        }
+        // #17 Active heartbeat & zombie socket detector
+        const pingRes = await this.ping();
+        if (pingRes?.ok) {
+            this.consecutivePingFailures = 0;
+            return { action: 'ping_ok', latencyMs: pingRes.latencyMs };
+        }
+        this.consecutivePingFailures += 1;
+        this.logger.warn(`[SiCepu-WA] Heartbeat gagal (${this.consecutivePingFailures}/2): ${pingRes?.reason || 'timeout'}`);
+        if (this.consecutivePingFailures >= 2) {
+            this.consecutivePingFailures = 0;
+            this.logger.warn('[SiCepu-WA] Zombie socket terdeteksi; menutup & menyambung ulang...');
+            if (this.sock) {
+                try {
+                    this.sock.ev.removeAllListeners();
+                    this.sock.end(undefined);
+                } catch {
+                    // Ignore stale socket close error.
+                }
+                this.sock = null;
+            }
+            this._touch('disconnected', { lastError: 'Zombie socket terdeteksi; menyambung ulang...' });
+            await this.connect().catch(err => {
+                this.logger.error('[SiCepu-WA] Reconnect pasca zombie socket gagal:', err.message);
+            });
+            return { action: 'reconnect_zombie' };
+        }
+        return { action: 'ping_warn', failures: this.consecutivePingFailures };
     }
 
     _startWatchdog() {
         if (this.watchdogTimer) return;
         this.watchdogTimer = setInterval(() => {
-            if (this.manualClose || this.status === 'qr') return;
-            if (!this.hasStoredSession() || this.isConnected() || this.connectingPromise) return;
-            this.logger.warn('[SiCepu-WA] Watchdog 5 menit mendeteksi WA terputus, mencoba sambung ulang...');
-            this.connect().catch(err => {
-                this.logger.error('[SiCepu-WA] Watchdog reconnect gagal:', err.message);
-            });
-        }, 300000);
+            void this._runWatchdogTick();
+        }, this.watchdogIntervalMs);
         if (typeof this.watchdogTimer.unref === 'function') {
             this.watchdogTimer.unref();
         }
@@ -291,13 +429,7 @@ class WhatsAppService {
                 const { useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion } = baileys;
 
                 const { state, saveCreds } = await useMultiFileAuthState(this.authDir);
-                let version;
-                try {
-                    const fetched = await fetchLatestBaileysVersion();
-                    version = fetched?.version;
-                } catch {
-                    version = undefined;
-                }
+                const version = await this._resolveBaileysVersion(fetchLatestBaileysVersion);
 
                 // Close any lingering socket before opening a fresh one.
                 if (this.sock) {
@@ -376,6 +508,12 @@ class WhatsAppService {
                     }
                 });
 
+                sock.ev.on('group-participants.update', ev => {
+                    if (this.sock !== sock) return;
+                    const groupJid = ev?.id || '';
+                    if (groupJid) this._scheduleGroupParticipantsRefresh(groupJid, 2000);
+                });
+
                 sock.ev.on('connection.update', async update => {
                     if (this.sock !== sock) return;
                     const { connection, lastDisconnect, qr } = update;
@@ -398,6 +536,7 @@ class WhatsAppService {
                         const isReconnect = this.hadConnectedBefore || prevAttempts > 0;
                         this.hadConnectedBefore = true;
                         this.reconnectAttempts = 0;
+                        this.consecutivePingFailures = 0;
                         this.disconnectCode = null;
                         this.sessionConflict = false;
                         this._startWatchdog();
@@ -672,7 +811,7 @@ class WhatsAppService {
             if (!this.isConnected()) throw new Error('WhatsApp terputus saat mengantre kirim.');
             const result = await this.sock.sendMessage(groupJid, payload, sendOpts);
             return { messageId: result?.key?.id || null, rawMessage: result || null };
-        });
+        }, { priority: options?.priority || 'normal' });
     }
 
     async sendGroupImage(groupJid, imageBuffer, caption = '', mentions = [], options = {}) {
@@ -699,10 +838,10 @@ class WhatsAppService {
             if (!this.isConnected()) throw new Error('WhatsApp terputus saat mengantre kirim.');
             const result = await this.sock.sendMessage(groupJid, payload, sendOpts);
             return { messageId: result?.key?.id || null, rawMessage: result || null };
-        });
+        }, { priority: options?.priority || 'normal' });
     }
 
-    async sendDirectMessage(phoneOrJid, text) {
+    async sendDirectMessage(phoneOrJid, text, options = {}) {
         if (!this.isConnected()) {
             throw new Error('WhatsApp belum terhubung.');
         }
@@ -714,10 +853,10 @@ class WhatsAppService {
             if (!this.isConnected()) throw new Error('WhatsApp terputus saat mengantre kirim.');
             const result = await this.sock.sendMessage(jid, { text: String(text || '') });
             return { messageId: result?.key?.id || null, jid };
-        });
+        }, { priority: options?.priority || 'normal' });
     }
 
-    async sendDirectImage(phoneOrJid, imageBuffer, caption = '') {
+    async sendDirectImage(phoneOrJid, imageBuffer, caption = '', options = {}) {
         if (!this.isConnected()) {
             throw new Error('WhatsApp belum terhubung.');
         }
@@ -736,7 +875,7 @@ class WhatsAppService {
                 caption: String(caption || '')
             });
             return { messageId: result?.key?.id || null, jid };
-        });
+        }, { priority: options?.priority || 'normal' });
     }
 
     async ping() {

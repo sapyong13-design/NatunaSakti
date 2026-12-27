@@ -168,6 +168,18 @@ export function getSiCepuBadgeSummary() {
     return request('/badge-summary', { timeoutMs: 15000 })
 }
 
+export function getSiCepuHolidays() {
+    return request('/holidays', { timeoutMs: 15000 })
+}
+
+export function getSiCepuBotPlanner({ month = null, date = null } = {}) {
+    const params = new URLSearchParams()
+    if (month) params.set('month', month)
+    if (date) params.set('date', date)
+    const qs = params.toString()
+    return request(`/planner${qs ? `?${qs}` : ''}`, { timeoutMs: 15000 })
+}
+
 export function pingWaConnection() {
     return request('/wa/ping', { method: 'POST', timeoutMs: 12000 })
 }

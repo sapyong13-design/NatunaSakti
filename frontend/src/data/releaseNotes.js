@@ -1,4 +1,4 @@
-export const CURRENT_VERSION = 'v0.2.5'
+export const CURRENT_VERSION = 'v0.2.6'
 
 export const APP_CREDITS = {
     author: 'Faris',
@@ -39,10 +39,23 @@ export const APP_QUICK_NOTES = {
 
 export const RELEASE_HISTORY = [
     {
-        version: 'v0.2.5',
-        date: '23 Desember 2026',
+        version: 'v0.2.6',
+        date: '27 Desember 2026',
         badge: 'Terbaru',
         badgeTone: 'accent',
+        summary: 'Peningkatan kelincahan & keandalan bot WA Si Cepu (25 upgrade teknis), pengaman hari libur & cuti bersama kedap di seluruh jalur otomatis, modal daftar libur SKB 2026–2027 & libur lokal, serta kalender mini simulasi rencana aksi bot jam demi jam.',
+        changes: [
+            { tag: 'BARU', tone: 'cobalt', text: '25 Peningkatan Teknis Bot WA Si Cepu: query 1 perkara cepat (--sicepu-case), LRU cache PNG & warm-up WASM saat boot, antrean WA 2-prioritas (balasan interaktif didahulukan), heartbeat deteksi zombie socket + auto-reconnect, cache versi Baileys 24 jam, listener perubahan anggota grup ter-debounce, pre-warm 2 menit sebelum slot, mutex per-slot, retry backoff [2, 5, 10, 15] menit, antrean outbox saat WA offline + auto-flush saat reconnect, circuit-breaker media PNG 15 menit, konteks 1 perkara via reply quotedStanzaId, pengalihan DM saat jam tenang, scheduler adaptif 5/10/30 menit dengan mutex terpisah, serta housekeeping mingguan Minggu 03:00 WIB dengan WAL checkpoint.' },
+            { tag: 'EIS', tone: 'success', text: 'Pengaman Hari Libur & Cuti Bersama Kedap: seluruh jalur otomatis (slot alarm, All-Clear, DM sore, pre-warm, outbox, suggestUntaggedStaffMatches, notifyScheduledSyncResult, notifyAdminHealth, checkSyncMonitorHealth, dan Digest Senin) senyap total pada akhir pekan, Libur Nasional & Cuti Bersama SKB 3 Menteri (2026–2027), serta libur lokal (custom_holidays / perintah !cepu libur & !cepu batal-libur). Pada hari kerja tanpa jadwal sidang, slot 07:45 otomatis senyap sementara BHT, Inzage, Memori/Upaya Hukum, Minutasi, dan Penahanan tetap diingatkan.' },
+            { tag: 'BARU', tone: 'cobalt', text: 'Modal Daftar Hari Libur & Cuti Bersama (GET /api/sicepu/holidays): bisa dibuka dari strip status Si Cepu maupun tab Pengaturan WA → Jadwal & Riwayat dengan filter tahun (2026/2027), kategori (Libur Nasional, Cuti Bersama, Lokal), dan Mendatang saja. Admin dapat menambah/menghapus libur lokal yang langsung menggeser perhitungan hari kerja BHT, Inzage (7 HK), Kasasi, dan Delegasi.' },
+            { tag: 'UI', tone: 'cyan', text: 'Kalender Mini & Rencana Aksi Bot (GET /api/sicepu/planner): tampil di Si Cepu → Pengaturan WA → Jadwal & Riwayat dengan indikator titik sidang, tenggat jatuh tempo tepat di tanggal tersebut, rekap Jumat, dan warna libur/akhir pekan. Klik tanggal mana pun untuk memeriksa prediksi aksi bot jam demi jam, rincian perkara & tenggat, serta tombol 1-klik Tandai/Batalkan Libur Lokal.' }
+        ]
+    },
+    {
+        version: 'v0.2.5',
+        date: '23 Desember 2026',
+        badge: 'Rilis',
+        badgeTone: 'muted',
         summary: 'Overhaul kartu bukti PNG Si Cepu ramah layar HP & bot WA 2-arah (08:00 & 15:00, All-Clear seketika, DM & reply cepat), percepatan sinkron paralel 2 gelombang tanpa ubah file vendor SJA/XML, content-hash diffing auto-sync 10 menit, diagnostik selisih EIS, serta overhaul UI mobile & decluttering menyeluruh.',
         changes: [
             { tag: 'BARU', tone: 'cobalt', text: 'Bot WhatsApp Si Cepu (Bukti Gambar PNG & Simplicity): kartu bukti PNG portrait-friendly (760px × 2x) dengan checklist faktual OK/BELUM per perkara, pengelompokan per Panitera Pengganti, cap waktu DATA SIPP, stempel belum update sejak pagi, kartu hijau PNG All-Clear otomatis di jam berapa pun (sidang + BHT/Inzage/Tahanan/Minutasi/Upaya Hukum), skip otomatis slot 15:00 bila sudah tuntas, 4 perintah utama + japri DM + reply cepat (ok <nomor>), 3 preset (Ringkas 08:00 & 15:00, Ketat EIS, Manual Saja), tombol Salin Gambar & Unduh PNG per perkara, penghapusan dead-code HTML Puppeteer, serta graceful shutdown WA pada SIGTERM/SIGINT.' },

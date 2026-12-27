@@ -8,7 +8,10 @@ const {
     buildSiCepuCardSvg,
     compactHearingFindingsForCard,
     paginateCardPayload,
-    renderSiCepuCardPng
+    renderSiCepuCardPng,
+    renderSiCepuCardPages,
+    warmUpCardRenderer,
+    clearCardRenderCache
 } = require('./sicepuCardRenderer');
 
 test('buildImageAlertCaption produces ultra-clean 2-3 line captions with inline timestamp, bare @mentions, untagged PP, and reply tip in PNG footer', () => {
@@ -463,4 +466,24 @@ test('SVG card supports SEJAK PAGI / BARU badges, personalSummaryStrip, ppSummar
     assert.ok(buildImageAlertCaption({ scope: 'tomorrow', caseCount: 3 }).includes('*3 perkara*'));
     assert.ok(buildImageAlertCaption({ scope: 'bas_only', findingCount: 2, caseCount: 2 }).includes('E-Doc BAS'));
     assert.ok(buildImageAlertCaption({ scope: 'putusan_only', findingCount: 1, caseCount: 1 }).includes('Putusan / Anonimisasi'));
+});
+
+test('warmUpCardRenderer initializes runtime and PNG LRU cache returns cacheHit for identical payloads', async () => {
+    clearCardRenderCache();
+    const warm = await warmUpCardRenderer();
+    assert.equal(warm.ready, true);
+    assert.ok(warm.fontsLoaded > 0);
+
+    const payload = { title: 'CACHE TEST', subtitle: 'OK', findingCount: 0, caseCount: 0, sections: [] };
+    const first = await renderSiCepuCardPng(payload);
+    assert.equal(Boolean(first.cacheHit), false);
+    const second = await renderSiCepuCardPng(payload);
+    assert.equal(second.cacheHit, true);
+    assert.ok(Buffer.isBuffer(second.buffer));
+
+    const p1 = await renderSiCepuCardPages(payload);
+    assert.equal(Boolean(p1.cacheHit), false);
+    const p2 = await renderSiCepuCardPages(payload);
+    assert.equal(p2.cacheHit, true);
+    assert.equal(p2.pages[0].cacheHit, true);
 });

@@ -471,6 +471,7 @@ export const BOT_COMMAND_DOCS = [
     { cmd: '!cepu batal 62', desc: 'Batalkan tunda (unsnooze) perkara dari WA' },
     { cmd: '!cepu daftar <nama>', desc: 'Ajukan penautan nomor WA pegawai ke Admin' },
     { cmd: '!cepu status', desc: 'Status kesehatan bot, SIPP & antrean WA' },
+    { cmd: '!cepu libur <tgl>', desc: 'Tambah/lihat tanggal libur atau cuti bersama (Admin)' },
     { cmd: '!cepu 62', desc: 'Inspeksi bukti 1 nomor perkara tertentu' }
 ]
 

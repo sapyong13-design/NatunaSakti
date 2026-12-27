@@ -871,7 +871,7 @@ test('SiCepuService supports reactions, quoted replies, per-(sender+cmd) cooldow
     }
     assert.ok(sentDirect.some(d => d.phoneOrJid === '6281900001111' && d.text.includes('3x berturut-turut')));
 
-    await service.handleWhatsAppConnectionEvent({ type: 'reconnected', attempts: 2 });
+    await service.handleWhatsAppConnectionEvent({ type: 'reconnected', attempts: 2 }, friday1615);
     assert.ok(sentDirect.some(d => d.phoneOrJid === '6281900001111' && d.text.includes('WhatsApp Pulih')));
 
     // Dry-run admin test screenshot & group member match
@@ -2353,6 +2353,640 @@ test('SiCepuService covers natural abbreviations, multi-case sudah, emoji reply,
     assert.equal(cariOne.command, 'cari');
     assert.equal(cariOne.found, true);
     assert.equal(cariOne.nomor_perkara, '57/Pid.Sus/2026/PN Ntn');
+
+    db.close();
+});
+
+test('SiCepuService enforces ironclad holiday/cuti bersama/weekend silence across all auto paths + !cepu libur', async () => {
+    const db = createTestDb();
+    const sentGroup = [];
+    const sentDm = [];
+    const waMock = {
+        isConnected: () => true,
+        getStatus: () => ({ connected: true, status: 'connected' }),
+        sendGroupMessage: async (_jid, text) => { sentGroup.push(text); return { messageId: 'g-1' }; },
+        sendDirectMessage: async (phone, text) => { sentDm.push({ phone, text }); return { messageId: 'd-1' }; }
+    };
+    const svc = new SiCepuService({
+        db,
+        whatsappService: waMock,
+        sippReader: {
+            full: async dates => ({ check: { dates, hearings: [] }, audit: { today: dates[0], groups: {} } }),
+            check: async dates => ({ dates, hearings: [] }),
+            staff: async () => ({ staff: [] })
+        },
+        imageRenderer: null
+    });
+    svc.updateConfig({
+        enabled: true,
+        auto_send_enabled: true,
+        group_jid: '120363000999@g.us',
+        group_name: 'SATGAS TEST',
+        admin_it_phone: '081200009999',
+        wa_offline_webhook_url: 'https://example.invalid/hook',
+        slots: [{ id: 'slot-0800', time: '08:00', label: 'Pagi', scope: 'bht_morning', enabled: true, days: [1, 2, 3, 4, 5] }]
+    });
+
+    // Cuti bersama SKB 3 Menteri: Kamis 2026-12-24
+    const cutiNow = new Date('2026-12-24T01:00:00Z'); // 08:00 WIB
+    assert.equal(svc.isEffectiveWorkday('2026-12-24'), false);
+    assert.equal(svc.getHolidayInfo('2026-12-24').tipe, 'cuti');
+    assert.deepEqual(await svc.checkScheduledSlots(cutiNow), []);
+    assert.equal((await svc.sendAlert({ slotId: 'slot-0800', triggerType: 'scheduled', now: cutiNow })).reason, 'off_day');
+    assert.equal((await svc.maybeSendAllClear(cutiNow)).reason, 'off_day');
+    assert.equal((await svc.prewarmUpcomingSlots(new Date('2026-12-24T00:58:00Z'))).reason, 'off_day_or_disabled');
+    assert.equal((await svc.checkWaOfflineFallbackAlert(cutiNow)).reason, 'off_day');
+    assert.equal((await svc.checkSyncMonitorHealth({ now: cutiNow })).reason, 'outside_window');
+    assert.equal((await svc.flushOutbox(cutiNow)).reason, 'off_day_or_disabled');
+    assert.equal(sentGroup.length, 0);
+
+    // Libur nasional: Jumat 2026-12-25
+    assert.equal(svc.isEffectiveWorkday('2026-12-25'), false);
+    // Weekend: Minggu 2026-12-27
+    assert.equal(svc.isEffectiveWorkday('2026-12-27'), false);
+
+    // Admin adds custom holiday via !cepu libur
+    const addLibur = await svc.handleIncomingCommand({
+        remoteJid: '6281200009999@s.whatsapp.net',
+        senderJid: '6281200009999@s.whatsapp.net',
+        text: '!cepu libur 2026-12-28 Cuti Lokal'
+    }, new Date('2026-12-22T03:00:00Z'));
+    assert.equal(addLibur.command, 'libur');
+    assert.equal(svc.isEffectiveWorkday('2026-12-28'), false);
+    assert.equal((await svc.sendAlert({ slotId: 'slot-0800', triggerType: 'scheduled', now: new Date('2026-12-28T01:00:00Z') })).reason, 'off_day');
+
+    // Admin removes custom holiday via !cepu batal-libur
+    const delLibur = await svc.handleIncomingCommand({
+        remoteJid: '6281200009999@s.whatsapp.net',
+        senderJid: '6281200009999@s.whatsapp.net',
+        text: '!cepu batal-libur 2026-12-28'
+    }, new Date('2026-12-22T03:02:00Z'));
+    assert.equal(delLibur.command, 'batal_libur');
+    assert.equal(svc.isEffectiveWorkday('2026-12-28'), true);
+
+    // No-hearing morning_schedule returns clean_skipped silently
+    const monNow = new Date('2026-12-28T01:00:00Z');
+    const emptySched = await svc.sendAlert({ slotId: 'slot-0800', scope: 'morning_schedule', triggerType: 'scheduled', now: monNow });
+    assert.equal(emptySched.skipped, true);
+    assert.equal(emptySched.reason, 'clean_skipped');
+    assert.equal(sentGroup.length, 0);
+
+    db.close();
+});
+
+test('SiCepuService covers fast singleCase refresh, slot lock, retry backoff, outbox, media circuit-breaker, contextual stanzaId, quiet DM, and housekeeping', async () => {
+    const db = createTestDb();
+    let waConnected = false;
+    let imgAttempts = 0;
+    const sentGroup = [];
+    const sentDm = [];
+    const singleCalls = [];
+    const waMock = {
+        isConnected: () => waConnected,
+        getStatus: () => ({ connected: waConnected, status: waConnected ? 'connected' : 'disconnected' }),
+        sendGroupMessage: async (_jid, text, _m, opts) => { sentGroup.push({ text, opts }); return { messageId: `txt-${sentGroup.length}` }; },
+        sendGroupImage: async () => { imgAttempts += 1; throw new Error('media upload timeout'); },
+        sendDirectMessage: async (phone, text, opts) => { sentDm.push({ phone, text, opts }); return { messageId: `dm-${sentDm.length}` }; },
+        sendReaction: async () => null,
+        sendTyping: async () => true
+    };
+    const svc = new SiCepuService({
+        db,
+        whatsappService: waMock,
+        sippReader: {
+            full: async dates => ({
+                check: {
+                    dates,
+                    hearings: [
+                        {
+                            sidang_id: 1,
+                            perkara_id: 101,
+                            nomor_perkara: '62/Pid.Sus/2026/PN Ntn',
+                            jenis_perkara_nama: 'Pidana',
+                            tanggal_sidang: dates[0],
+                            jam_sidang: '09:00:00',
+                            agenda: 'Sidang Pembuktian',
+                            edoc_bas: null,
+                            has_next_hearing: 0,
+                            staff: { panitera: [{ panitera_nama: 'Ari Putra' }], jurusita: [], hakim: [] }
+                        }
+                    ]
+                },
+                audit: { today: dates[0], groups: {} }
+            }),
+            singleCase: async (nomor, date) => {
+                singleCalls.push({ nomor, date });
+                return { dates: [date], hearings: [{ sidang_id: 1, perkara_id: 101, nomor_perkara: nomor, jenis_perkara_nama: 'Pidana', tanggal_sidang: date, jam_sidang: '09:00:00', agenda: 'Sidang Pembuktian', edoc_bas: 'bas-62.pdf', has_next_hearing: 1, next_hearing_date: '2026-12-28', staff: { panitera: [{ panitera_nama: 'Ari Putra' }], jurusita: [], hakim: [] } }] };
+            },
+            staff: async () => ({ staff: [] })
+        },
+        imageRenderer: async () => ({ buffer: Buffer.from('png'), width: 100, height: 100 })
+    });
+    svc.updateConfig({
+        enabled: true,
+        auto_send_enabled: true,
+        wa_format: 'image',
+        group_jid: '120363000888@g.us',
+        group_name: 'SATGAS TEST',
+        admin_it_phone: '081200009999',
+        slots: [{ id: 'slot-1500', time: '15:00', label: 'Sore', scope: 'today', enabled: true, days: [1, 2, 3, 4, 5] }]
+    });
+    svc.syncContacts?.();
+    db.prepare(`INSERT INTO sicepu_contacts (role, sipp_name, phone, active, updated_at) VALUES ('panitera', 'Ari Putra', '6281211112222', 1, ?)`).run('2026-12-21T00:00:00Z');
+
+    const workdayNow = new Date('2026-12-21T08:00:00Z'); // Senin 15:00 WIB
+
+    // Outbox enqueue when WA is offline
+    await assert.rejects(() => svc.sendAlert({ slotId: 'slot-1500', triggerType: 'scheduled', now: workdayNow }), /WhatsApp belum terhubung/);
+    assert.equal(db.prepare(`SELECT COUNT(*) AS c FROM sicepu_outbox WHERE status = 'pending'`).get().c, 1);
+
+    // Retry backoff blocks immediate retry 1 minute later
+    const tooSoon = await svc.checkScheduledSlots(new Date('2026-12-21T08:01:00Z'));
+    assert.equal(tooSoon.length, 0);
+
+    // Atomic per-slot lock blocks duplicate concurrent send
+    svc.activeSlotLocks.add('2026-12-21:slot-1500');
+    const lockedRes = await svc.sendAlert({ slotId: 'slot-1500', triggerType: 'scheduled', now: workdayNow });
+    assert.equal(lockedRes.reason, 'slot_in_flight');
+    svc.activeSlotLocks.delete('2026-12-21:slot-1500');
+
+    // Reconnect flushes outbox (and triggers media circuit-breaker after 2 failures)
+    waConnected = true;
+    await svc._deliverGroupAlert({
+        groupJid: '120363000888@g.us',
+        alert: { format: 'image', text: 'fallback1', caption: 'cap1', cardPayload: { title: 'A', sections: [] }, activeCases: ['62/Pid.Sus/2026/PN Ntn'], targetDate: '2026-12-21' }
+    });
+    await svc._deliverGroupAlert({
+        groupJid: '120363000888@g.us',
+        alert: { format: 'image', text: 'fallback2', caption: 'cap2', cardPayload: { title: 'B', sections: [] }, activeCases: ['62/Pid.Sus/2026/PN Ntn'], targetDate: '2026-12-21' }
+    });
+    const attemptsBeforeCircuit = imgAttempts;
+    await svc._deliverGroupAlert({
+        groupJid: '120363000888@g.us',
+        alert: { format: 'image', text: 'fallback3', caption: 'cap3', cardPayload: { title: 'C', sections: [] }, activeCases: ['62/Pid.Sus/2026/PN Ntn'], targetDate: '2026-12-21' }
+    });
+    assert.equal(imgAttempts, attemptsBeforeCircuit); // circuit breaker skipped PNG upload!
+
+    // Contextual 1-case reply-to-bot using stanza_id resolves directly to singleCase refresh
+    await svc.runCheck({ dates: ['2026-12-21'], trigger: 'manual', now: workdayNow });
+    svc._rememberBotMessage('BOT-MSG-62', '120363000888@g.us', '2026-12-21', ['62/Pid.Sus/2026/PN Ntn'], workdayNow);
+    const ctxRes = await svc.handleIncomingCommand({
+        remoteJid: '120363000888@g.us',
+        senderJid: '6281211112222@s.whatsapp.net',
+        text: 'sudah',
+        isReplyToBot: true,
+        quotedStanzaId: 'BOT-MSG-62'
+    }, new Date('2026-12-21T08:05:00Z'));
+    assert.equal(ctxRes.command, 'ok');
+    assert.equal(ctxRes.nomor_perkara, '62/Pid.Sus/2026/PN Ntn');
+    assert.equal(ctxRes.findingCount, 0);
+    assert.equal(singleCalls.length, 1);
+
+    // Quiet-hours reply from group routes to DM when sender phone is known
+    const dmBefore = sentDm.length;
+    await svc.handleIncomingCommand({
+        remoteJid: '120363000888@g.us',
+        senderJid: '6281211112222@s.whatsapp.net',
+        text: '!cepu help'
+    }, new Date('2026-12-21T14:00:00Z')); // 21:00 WIB
+    assert.equal(sentDm.length, dmBefore + 1);
+
+    // Weekly housekeeping cleans expired rows
+    db.prepare(`INSERT INTO sicepu_bot_messages (stanza_id, group_jid, target_date, cases_json, created_at) VALUES ('OLD', 'g', '2026-01-01', '[]', '2026-01-01T00:00:00Z')`).run();
+    const hk = svc.runWeeklyHousekeeping(new Date('2026-12-27T00:00:00Z'));
+    assert.equal(hk.checkpointed, true);
+    assert.ok(hk.botMsgsDeleted >= 1);
+
+    db.close();
+});
+
+test('WhatsAppService supports priority queue ordering, 24h version cache, and zombie-socket reconnect after 2 failed pings', async () => {
+    const fsNode = require('node:fs');
+    const os = require('node:os');
+    const pathNode = require('node:path');
+    const WhatsAppService = require('./whatsappService');
+    const tmpDir = fsNode.mkdtempSync(pathNode.join(os.tmpdir(), 'ns-wa-test-'));
+    try {
+        const wa = new WhatsAppService({ authDir: tmpDir, sendDelayMs: 0, fastSendDelayMs: 0 });
+        const order = [];
+        let releaseFirst;
+        const gate = new Promise(r => { releaseFirst = r; });
+        const p1 = wa._enqueueSend(async () => { await gate; order.push('first'); }, { priority: 'normal' });
+        const pBulk = wa._enqueueSend(async () => { order.push('bulk'); }, { priority: 'normal' });
+        const pHigh = wa._enqueueSend(async () => { order.push('high'); }, { priority: 'high' });
+        releaseFirst();
+        await Promise.all([p1, pBulk, pHigh]);
+        assert.deepEqual(order, ['first', 'high', 'bulk']);
+
+        // 24h Baileys version cache
+        let fetchCount = 0;
+        const fakeFetch = async () => { fetchCount += 1; return { version: [2, 3000, 9999] }; };
+        const v1 = await wa._resolveBaileysVersion(fakeFetch, { nowMs: 1000000 });
+        const v2 = await wa._resolveBaileysVersion(fakeFetch, { nowMs: 1005000 });
+        assert.deepEqual(v1, [2, 3000, 9999]);
+        assert.deepEqual(v2, [2, 3000, 9999]);
+        assert.equal(fetchCount, 1);
+
+        // Zombie-socket reconnect after 2 consecutive failed pings
+        fsNode.writeFileSync(pathNode.join(tmpDir, 'creds.json'), '{}');
+        wa.status = 'connected';
+        wa.sock = { ev: { removeAllListeners() {} }, end() {}, ws: { isOpen: false } };
+        let reconnectCalled = 0;
+        wa.connect = async () => { reconnectCalled += 1; return wa.getStatus(); };
+        const t1 = await wa._runWatchdogTick();
+        assert.equal(t1.action, 'ping_warn');
+        assert.equal(reconnectCalled, 0);
+        const t2 = await wa._runWatchdogTick();
+        assert.equal(t2.action, 'reconnect_zombie');
+        assert.equal(reconnectCalled, 1);
+    } finally {
+        fsNode.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test('Workday with 0 hearings skips 07:45 morning schedule but still alerts BHT, Inzage, Memori/Upaya Hukum, Penahanan, and Minutasi', async () => {
+    const db = new Database(':memory:');
+    db.exec('CREATE TABLE perkara (id INTEGER PRIMARY KEY, nomor_perkara TEXT, sipp_last_sync TEXT)');
+    const sentGroup = [];
+    const wa = {
+        isConnected: () => true,
+        getStatus: () => ({ status: 'connected', connected: true }),
+        sendGroupMessage: async (jid, text, mentions) => {
+            sentGroup.push({ mode: 'text', jid, text, mentions });
+            return { messageId: `M-${sentGroup.length}` };
+        },
+        sendGroupImage: async (jid, buf, caption, mentions) => {
+            sentGroup.push({ mode: 'image', jid, buf, caption, mentions });
+            return { messageId: `I-${sentGroup.length}` };
+        }
+    };
+    // Rabu 2026-12-23 (normal workday, 0 hearings)
+    const auditPayload = {
+        today: '2026-12-23',
+        month_start: '2026-12-01',
+        groups: {
+            post_decision: [
+                {
+                    perkara_id: 101,
+                    nomor_perkara: '101/Pid.B/2026/PN Ntn',
+                    alur_perkara_id: 111,
+                    tanggal_putusan: '2026-12-16',
+                    tanggal_minutasi: null,
+                    tanggal_bht: null,
+                    amar_putusan_dok: 'putusan.pdf',
+                    has_arsip: 0
+                }
+            ],
+            appeals_banding: [
+                {
+                    perkara_id: 102,
+                    nomor_perkara: '102/Pdt.G/2026/PN Ntn',
+                    alur_kode: 'Pdt.G',
+                    permohonan_banding: '2026-12-14',
+                    pemberitahuan_permohonan_banding: '2026-12-16',
+                    penerimaan_memori_banding: '2026-12-15',
+                    penyerahan_memori_banding: null,
+                    pemberitahuan_inzage: null
+                }
+            ],
+            active_detentions: [
+                {
+                    perkara_id: 103,
+                    nomor_perkara: '103/Pid.Sus/2026/PN Ntn',
+                    missing_sampai_count: 0,
+                    max_sampai: '2026-12-26'
+                }
+            ]
+        },
+        staff_by_perkara: {
+            '101': { panitera: [{ panitera_nama: 'Budi Santoso, S.H.' }], jurusita: [], hakim: [] },
+            '102': { panitera: [{ panitera_nama: 'Budi Santoso, S.H.' }], jurusita: [], hakim: [] },
+            '103': { panitera: [{ panitera_nama: 'Budi Santoso, S.H.' }], jurusita: [], hakim: [] }
+        }
+    };
+    const svc = new SiCepuService({
+        db,
+        whatsappService: wa,
+        imageRenderer: async () => ({ buffer: Buffer.from('png'), width: 760, height: 400 }),
+        sippReader: {
+            check: async () => ({ hearings: [] }),
+            audit: async () => auditPayload,
+            staff: async () => ({ staff: [] })
+        }
+    });
+    svc.upsertContact({ role: 'panitera', sipp_name: 'Budi Santoso, S.H.', phone: '081211112222' });
+    svc.updateConfig({
+        enabled: true,
+        auto_send_enabled: true,
+        group_jid: '120363000999@g.us',
+        group_name: 'SATGAS SIPP'
+    });
+
+    const at0745 = new Date('2026-12-23T00:45:00Z');
+    const res0745 = await svc.checkScheduledSlots(at0745);
+    assert.equal(res0745[0].slotId, 'slot-0745-jadwal');
+    assert.equal(res0745[0].reason, 'clean_skipped');
+    assert.equal(sentGroup.length, 0);
+
+    const at0800 = new Date('2026-12-23T01:00:00Z');
+    const res0800 = await svc.checkScheduledSlots(at0800);
+    assert.equal(res0800[0].slotId, 'slot-0800-bht');
+    assert.equal(res0800[0].sent, true);
+    assert.ok(res0800[0].findingCount >= 5);
+    assert.equal(sentGroup.length, 1);
+
+    const preview1500 = svc.previewAlert({ scope: 'sidang_and_bht', now: new Date('2026-12-23T08:00:00Z') });
+    const kinds = preview1500.cardPayload.sections.map(s => s.kind);
+    assert.ok(kinds.includes('detention'));
+    assert.ok(kinds.includes('bht'));
+    assert.ok(kinds.includes('inzage'));
+    assert.ok(kinds.includes('minutasi'));
+    assert.ok(kinds.includes('appeals'));
+    assert.ok(!kinds.includes('hearings'));
+
+    // Backdate 08:00 log so wall-clock duplicate_recent window doesn't treat instant test call as <30m apart
+    db.prepare(`UPDATE sicepu_alert_logs SET sent_at = '2026-12-23T01:00:00.000Z' WHERE slot_id = 'slot-0800-bht'`).run();
+    const res1500 = await svc.checkScheduledSlots(new Date('2026-12-23T08:00:00Z'));
+    assert.equal(res1500[0].slotId, 'slot-1500-sore');
+    assert.equal(res1500[0].sent, true);
+    assert.equal(sentGroup.length, 2);
+
+    db.close();
+});
+
+test('All automatic notification paths remain silent on cuti bersama, SKB holiday, weekend, and custom holidays while manual MIS reset still notifies', async () => {
+    const db = new Database(':memory:');
+    db.exec('CREATE TABLE perkara (id INTEGER PRIMARY KEY, nomor_perkara TEXT, sipp_last_sync TEXT)');
+    const sentGroup = [];
+    const sentDm = [];
+    const wa = {
+        isConnected: () => true,
+        getStatus: () => ({ status: 'connected', connected: true }),
+        getGroupParticipants: async () => [{ id: '6285512345678@s.whatsapp.net', phone: '6285512345678', name: 'Andi Wijaya' }],
+        sendGroupMessage: async (jid, text) => { sentGroup.push({ jid, text }); return { messageId: 'G1' }; },
+        sendGroupImage: async (jid, buf, caption) => { sentGroup.push({ jid, caption }); return { messageId: 'GI1' }; },
+        sendDirectMessage: async (phone, text) => { sentDm.push({ phone, text }); return { messageId: 'D1' }; }
+    };
+    const svc = new SiCepuService({
+        db,
+        whatsappService: wa,
+        imageRenderer: async () => ({ buffer: Buffer.from('png'), width: 760, height: 400 }),
+        sippReader: {
+            check: async dates => ({
+                hearings: [{
+                    perkara_id: 1,
+                    nomor_perkara: '1/Pid.B/2026/PN Ntn',
+                    tanggal_sidang: dates[0],
+                    jam_sidang: '09:00:00',
+                    agenda: 'Sidang',
+                    edoc_bas: null,
+                    staff: { panitera: [{ panitera_nama: 'Andi Wijaya, S.H.' }], jurusita: [], hakim: [] }
+                }]
+            }),
+            audit: async () => ({
+                today: '2026-12-24',
+                month_start: '2026-12-01',
+                groups: {
+                    post_decision: [{
+                        perkara_id: 2,
+                        nomor_perkara: '2/Pid.B/2026/PN Ntn',
+                        alur_perkara_id: 111,
+                        tanggal_putusan: '2026-12-10',
+                        tanggal_bht: null,
+                        amar_putusan_dok: 'p.pdf'
+                    }]
+                },
+                staff_by_perkara: {}
+            }),
+            staff: async () => ({ staff: [] })
+        }
+    });
+    svc.upsertContact({ role: 'panitera', sipp_name: 'Andi Wijaya, S.H.', phone: '' });
+    svc.updateConfig({
+        enabled: true,
+        auto_send_enabled: true,
+        notify_all_clear: true,
+        dm_escalation_enabled: true,
+        admin_it_phone: '081900001111',
+        group_jid: '120363000888@g.us',
+        group_name: 'SATGAS SIPP',
+        custom_holidays: [{ tanggal: '2026-12-28', nama: 'Cuti Lokal PN' }]
+    });
+
+    const offDays = [
+        new Date('2026-12-24T01:00:00Z'), // Cuti Bersama
+        new Date('2026-12-25T01:00:00Z'), // Libur Nasional Natal
+        new Date('2026-12-27T01:00:00Z'), // Minggu
+        new Date('2026-12-28T01:00:00Z')  // Custom holiday (Senin)
+    ];
+    for (const dt of offDays) {
+        assert.deepEqual(await svc.checkScheduledSlots(dt), []);
+        assert.equal((await svc.maybeSendAllClear(dt)).reason, 'off_day');
+        assert.equal((await svc.prewarmUpcomingSlots(dt)).reason, 'off_day_or_disabled');
+        assert.equal((await svc.flushOutbox(dt)).reason, 'off_day_or_disabled');
+        assert.equal((await svc.suggestUntaggedStaffMatches(dt)).reason, 'off_day');
+        assert.equal((await svc.notifyScheduledSyncResult({ id: 'sync1', report: { trigger: 'cron', stages: [{ key: 'mis', status: 'failed' }] }, now: dt })).skipped, 'off_day');
+        assert.equal((await svc.notifyAdminHealth('test_key', 'ping', { now: dt })).reason, 'off_day');
+        assert.equal((await svc.checkSyncMonitorHealth({ fetchMisStatus: async () => ({ status: 'unavailable', error: 'down' }), now: dt })).reason, 'outside_window');
+        assert.equal((await svc.maybeSendMondayHealthDigest(dt)).reason, 'off_day');
+        assert.deepEqual(await svc._sendAfternoonDmEscalations({ resolved: { targetDate: dt.toISOString().slice(0, 10) }, config: svc.getConfig(), contacts: svc.listContacts(), now: dt }), []);
+    }
+    assert.equal(sentGroup.length, 0);
+    assert.equal(sentDm.length, 0);
+
+    // Explicit manual Admin action (Reset MIS) still notifies Admin IT even on an off-day
+    const manualReset = await svc.notifyMisResetResult({
+        report: { stages: [{ key: 'mis', status: 'ok', tables: [] }] },
+        now: new Date('2026-12-27T01:00:00Z')
+    });
+    assert.equal(manualReset.sent, true);
+    assert.equal(sentDm.length, 1);
+
+    db.close();
+});
+
+test('listHolidays merges SKB 2026-2027 with custom_holidays, updates safetyNotice, and propagates into audit BHT/Inzage workdays', () => {
+    const db = new Database(':memory:');
+    db.exec('CREATE TABLE perkara (id INTEGER PRIMARY KEY, nomor_perkara TEXT, sipp_last_sync TEXT)');
+    const svc = new SiCepuService({ db, whatsappService: { isConnected: () => false, getStatus: () => ({ status: 'idle', connected: false }) } });
+    svc.updateConfig({
+        custom_holidays: [{ tanggal: '2026-12-28', nama: 'Cuti Lokal Natuna' }]
+    });
+
+    const list = svc.listHolidays(new Date('2026-12-23T01:00:00Z'));
+    assert.deepEqual(list.years, [2026, 2027]);
+    assert.equal(list.counts.custom, 1);
+    assert.equal(list.isTodayWorkday, true);
+    assert.equal(list.nextHoliday.tanggal, '2026-12-24');
+    const customEntry = list.holidays.find(h => h.tanggal === '2026-12-28');
+    assert.ok(customEntry);
+    assert.equal(customEntry.tipe, 'custom');
+    assert.equal(customEntry.removable, true);
+    assert.equal(customEntry.weekday, 'Senin');
+    assert.ok(customEntry.formattedDate.length > 0);
+
+    // Safety notice catches custom holiday with exact name
+    const customNotice = svc.previewAlert({ scope: 'today', now: new Date('2026-12-28T02:00:00Z') }).safetyNotice;
+    assert.equal(customNotice.isWarning, true);
+    assert.equal(customNotice.code, 'non_workday');
+    assert.equal(customNotice.label, 'Hari Ini Libur Lokal');
+    assert.match(customNotice.reason, /Cuti Lokal Natuna/);
+
+    // BHT 7-day criminal decided 2026-12-21 => raw due 2026-12-28 (Mon), shifted to 2026-12-29 because 2026-12-28 is custom holiday
+    const auditRaw = {
+        today: '2026-12-28',
+        month_start: '2026-12-01',
+        groups: {
+            post_decision: [{
+                perkara_id: 77,
+                nomor_perkara: '77/Pid.B/2026/PN Ntn',
+                alur_perkara_id: 111,
+                tanggal_putusan: '2026-12-21',
+                tanggal_bht: null,
+                amar_putusan_dok: 'putusan.pdf'
+            }]
+        },
+        staff_by_perkara: {}
+    };
+    db.prepare(
+        `INSERT INTO sicepu_audit_snapshots (id, target_date, checked_at, total_findings, total_cases, critical_count, payload_json, error)
+         VALUES (1, '2026-12-28', '2026-12-28T01:00:00Z', 0, 0, 0, ?, NULL)`
+    ).run(JSON.stringify(auditRaw));
+    const evalAudit = svc._evaluateAuditSnapshot(svc.getConfig(), [], new Date('2026-12-28T02:00:00Z'));
+    assert.equal(evalAudit.bhtReminders.length, 0);
+    assert.equal(evalAudit.bhtUpcoming.length, 1);
+    assert.equal(evalAudit.bhtUpcoming[0].bhtDueDate, '2026-12-29');
+
+    // Overview includes holidaySummary
+    const ov = svc.getOverview('2026-12-28', new Date('2026-12-28T02:00:00Z'));
+    assert.equal(ov.holidaySummary.customCount, 1);
+    assert.equal(ov.holidaySummary.total, list.counts.total);
+
+    db.close();
+});
+
+test('getBotSchedulePlan predicts per-day actions accurately across hearings, 0-hearing workdays, Fridays, holidays, custom holidays, monitor-only mode, and sent logs', () => {
+    const db = new Database(':memory:');
+    db.exec(`
+        CREATE TABLE perkara (id INTEGER PRIMARY KEY, nomor_perkara TEXT, sipp_last_sync TEXT);
+        CREATE TABLE jadwal_sidang (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            nomor_perkara TEXT NOT NULL,
+            nomor INTEGER,
+            tanggal TEXT,
+            jam TEXT,
+            agenda TEXT,
+            ruangan TEXT,
+            alasan_ditunda TEXT,
+            fetched_at TEXT
+        );
+    `);
+    const insJadwal = db.prepare(
+        `INSERT INTO jadwal_sidang (nomor_perkara, nomor, tanggal, jam, agenda, ruangan, fetched_at) VALUES (?, 1, ?, ?, ?, 'Cakra', '2026-12-20T00:00:00Z')`
+    );
+    insJadwal.run('11/Pid.B/2026/PN Ntn', '2026-12-21', '09:00:00', 'Pemeriksaan Saksi');
+    insJadwal.run('12/Pdt.G/2026/PN Ntn', '2026-12-21', '10:30:00', 'Pembuktian');
+    insJadwal.run('13/Pid.B/2026/PN Ntn', '2026-12-24', '09:00:00', 'Sidang (cuti bersama)');
+
+    const auditRaw = {
+        today: '2026-12-21',
+        month_start: '2026-12-01',
+        groups: {
+            post_decision: [{
+                perkara_id: 201,
+                nomor_perkara: '201/Pid.B/2026/PN Ntn',
+                alur_perkara_id: 111,
+                tanggal_putusan: '2026-12-16',
+                tanggal_minutasi: null,
+                tanggal_bht: null,
+                amar_putusan_dok: 'putusan.pdf'
+            }],
+            appeals_banding: [{
+                perkara_id: 202,
+                nomor_perkara: '202/Pdt.G/2026/PN Ntn',
+                alur_kode: 'Pdt.G',
+                permohonan_banding: '2026-12-14',
+                pemberitahuan_inzage: null
+            }]
+        },
+        staff_by_perkara: {}
+    };
+
+    const svc = new SiCepuService({
+        db,
+        whatsappService: { isConnected: () => true, getStatus: () => ({ status: 'connected', connected: true }) }
+    });
+    db.prepare(
+        `INSERT INTO sicepu_audit_snapshots (id, target_date, checked_at, total_findings, total_cases, critical_count, payload_json, error)
+         VALUES (1, '2026-12-21', '2026-12-21T01:00:00Z', 0, 0, 0, ?, NULL)`
+    ).run(JSON.stringify(auditRaw));
+    svc.updateConfig({
+        enabled: true,
+        auto_send_enabled: true,
+        admin_it_phone: '081900001111',
+        group_jid: '120363000888@g.us',
+        group_name: 'SATGAS SIPP',
+        custom_holidays: [{ tanggal: '2026-12-28', nama: 'Cuti Lokal PN' }]
+    });
+
+    const now = new Date('2026-12-21T00:30:00Z'); // Mon 07:30 WIB
+
+    // 1. Monday 2026-12-21 with 2 hearings + Monday 08:05 Admin Digest
+    const monPlan = svc.getBotSchedulePlan({ month: '2026-12', date: '2026-12-21', now });
+    assert.equal(monPlan.days.length, 31);
+    const monMeta = monPlan.days.find(d => d.date === '2026-12-21');
+    assert.equal(monMeta.dayStatus, 'active');
+    assert.equal(monMeta.hearingCount, 2);
+    assert.equal(monPlan.selectedDay.totalHearings, 2);
+    assert.equal(monPlan.selectedDay.timeline.find(t => t.id === 'slot-0745-jadwal').status, 'will_send');
+    assert.equal(monPlan.selectedDay.timeline.find(t => t.id === 'slot-1500-sore').status, 'conditional');
+    const monDigest = monPlan.selectedDay.timeline.find(t => t.id === 'monday_health');
+    assert.ok(monDigest);
+    assert.equal(monDigest.status, 'will_send');
+
+    // 2. Wednesday 2026-12-23 with 0 hearings still plans BHT/Inzage/Minutasi alerts
+    const wedPlan = svc.getBotSchedulePlan({ month: '2026-12', date: '2026-12-23', now });
+    assert.equal(wedPlan.selectedDay.totalHearings, 0);
+    assert.equal(wedPlan.selectedDay.timeline.find(t => t.id === 'slot-0745-jadwal').status, 'skip_clean');
+    assert.equal(wedPlan.selectedDay.timeline.find(t => t.id === 'slot-0800-bht').status, 'will_send');
+    assert.equal(wedPlan.selectedDay.timeline.find(t => t.id === 'slot-1500-sore').status, 'conditional');
+    assert.equal(wedPlan.selectedDay.timeline.find(t => t.id === 'slot-1615-jumat'), undefined);
+
+    // 3. Cuti Bersama (24), Natal Friday (25), Weekend (27), Custom Holiday (28) all silent on every slot
+    for (const offDate of ['2026-12-24', '2026-12-25', '2026-12-27', '2026-12-28']) {
+        const offPlan = svc.getBotSchedulePlan({ month: '2026-12', date: offDate, now });
+        const meta = offPlan.days.find(d => d.date === offDate);
+        assert.equal(meta.dayStatus, 'off', `${offDate} should be off`);
+        assert.ok(offPlan.selectedDay.timeline.length > 0);
+        for (const item of offPlan.selectedDay.timeline) {
+            assert.equal(item.status, 'skip_offday', `${offDate} slot ${item.id} should be skip_offday`);
+        }
+    }
+
+    // 4. Workday Friday 2026-12-18 has weekly_recap will_send
+    const friPlan = svc.getBotSchedulePlan({ month: '2026-12', date: '2026-12-18', now });
+    assert.equal(friPlan.selectedDay.timeline.find(t => t.id === 'slot-1615-jumat').status, 'will_send');
+
+    // 5. Existing sent log overrides slot status to 'sent'
+    svc._insertLog({
+        targetDate: '2026-12-21',
+        slotId: 'slot-0745-jadwal',
+        slotLabel: 'Jadwal Sidang Pagi Ini',
+        triggerType: 'scheduled',
+        groupJid: '120363000888@g.us',
+        status: 'sent',
+        findingCount: 0,
+        caseCount: 2,
+        sentAt: '2026-12-21T00:45:00Z'
+    });
+    const monAfterLog = svc.getBotSchedulePlan({ month: '2026-12', date: '2026-12-21', now });
+    assert.equal(monAfterLog.selectedDay.timeline.find(t => t.id === 'slot-0745-jadwal').status, 'sent');
+
+    // 6. Monitor-only mode (auto_send_enabled: false)
+    svc.updateConfig({ auto_send_enabled: false });
+    const monitorPlan = svc.getBotSchedulePlan({ month: '2026-12', date: '2026-12-21', now });
+    assert.equal(monitorPlan.days.find(d => d.date === '2026-12-21').dayStatus, 'monitor_only');
+    assert.equal(monitorPlan.selectedDay.timeline.find(t => t.id === 'slot-0800-bht').status, 'skip_disabled');
 
     db.close();
 });

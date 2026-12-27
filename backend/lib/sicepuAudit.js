@@ -321,6 +321,7 @@ function computeBhtSchedule(row, today, isHolidayFn = isHoliday) {
 
 function evaluateComprehensiveAudit(rawAudit, enabledRules = DEFAULT_AUDIT_RULES, context = {}) {
     const rules = { ...DEFAULT_AUDIT_RULES, ...(enabledRules || {}) };
+    const isHolidayFn = typeof context.isHolidayFn === 'function' ? context.isHolidayFn : isHoliday;
     const today = context.today || rawAudit?.today || todayJakarta(context.now || new Date());
     const currentTime = context.currentTime || currentTimeJakarta(context.now || new Date());
     const monthStart = rawAudit?.month_start || `${today.slice(0, 7)}-01`;
@@ -387,9 +388,9 @@ function evaluateComprehensiveAudit(rawAudit, enabledRules = DEFAULT_AUDIT_RULES
                     ? (row.pelaksanaan_inzage_kasasi || row.pelaksanaan_inzage_pemohon_kasasi || row.pelaksanaan_inzage_termohon_kasasi || row.detil_pelaksanaan_date || null)
                     : (row.pelaksanaan_inzage_pk || row.pelaksanaan_inzage_pemohon_pk || row.pelaksanaan_inzage_termohon_pk || row.detil_pelaksanaan_date || null);
         const missingParties = Number(row.detil_missing_inzage_count || 0);
-        const wDays = workdaysBetween(permohonanDate, today, isHoliday) ?? 0;
+        const wDays = workdaysBetween(permohonanDate, today, isHolidayFn) ?? 0;
         const remainingWorkdays = 7 - wDays;
-        const inzageDueDate = addWorkdaysIso(permohonanDate, 7, isHoliday);
+        const inzageDueDate = addWorkdaysIso(permohonanDate, 7, isHolidayFn);
         const dueCountdownLabel = !inzageDueDate
             ? 'Batas 7 hari kerja'
             : remainingWorkdays < 0
@@ -1277,7 +1278,7 @@ function evaluateComprehensiveAudit(rawAudit, enabledRules = DEFAULT_AUDIT_RULES
         }
 
         // C5 BHT kosong & jadwal pengingat BHT pagi
-        const bhtInfo = computeBhtSchedule(row, today, isHoliday);
+        const bhtInfo = computeBhtSchedule(row, today, isHolidayFn);
         if (row.tanggal_bht) {
             recordCaseDone(row, 'bht', `BHT ${row.tanggal_bht}`);
         } else if (bhtInfo?.cancelled) {
@@ -1612,7 +1613,7 @@ function evaluateComprehensiveAudit(rawAudit, enabledRules = DEFAULT_AUDIT_RULES
     for (const row of activeKasasiRows) {
         const isPid = /^Pid\./i.test(String(row.alur_kode || '')) || isCriminalCase(row.nomor_perkara, null);
         const days = calendarDaysBetween(row.permohonan_kasasi, today) ?? 0;
-        const wDays = workdaysBetween(row.permohonan_kasasi, today, isHoliday) ?? 0;
+        const wDays = workdaysBetween(row.permohonan_kasasi, today, isHolidayFn) ?? 0;
         const noticeLimit = isPid ? 2 : 7;
         const inzageOk = Boolean(row.pemberitahuan_inzage_kasasi || row.pemberitahuan_inzage_pemohon_kasasi || row.pemberitahuan_inzage_termohon_kasasi || row.detil_inzage_date);
         const kasSteps = buildAppealSteps({
@@ -1939,7 +1940,7 @@ function evaluateComprehensiveAudit(rawAudit, enabledRules = DEFAULT_AUDIT_RULES
     }
 
     for (const row of groups.delegations || []) {
-        const wDays = workdaysBetween(row.tgl_surat_diterima, today, isHoliday) ?? 0;
+        const wDays = workdaysBetween(row.tgl_surat_diterima, today, isHolidayFn) ?? 0;
         if (!row.tgl_relaas) {
             if (wDays >= 4) {
                 const sev = wDays > 7 ? 'critical' : 'warning';

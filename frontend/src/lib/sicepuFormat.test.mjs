@@ -135,7 +135,7 @@ test('formatWaPhonePreview, formatLogStatusMeta, and buildBotCommandsGuideText h
     assert.equal(failedMeta.triggerLabel, 'Bot !cepu')
     assert.equal(failedMeta.deliveryMode, 'Teks')
 
-    assert.equal(BOT_COMMAND_DOCS.length, 20)
+    assert.equal(BOT_COMMAND_DOCS.length, 21)
     const guide = buildBotCommandsGuideText()
     assert.match(guide, /\*!cepu\*/)
     assert.match(guide, /!cepu inzage/)

@@ -33,6 +33,24 @@ function createSiCepuRouter(sicepuService, whatsappService, runFullSync = null) 
         }
     });
 
+    router.get('/holidays', (req, res) => {
+        try {
+            res.json(sicepuService.listHolidays());
+        } catch (error) {
+            res.status(500).json({ error: error.message });
+        }
+    });
+
+    router.get('/planner', (req, res) => {
+        try {
+            const month = typeof req.query.month === 'string' ? req.query.month : null;
+            const date = typeof req.query.date === 'string' ? req.query.date : null;
+            res.json(sicepuService.getBotSchedulePlan({ month, date }));
+        } catch (error) {
+            res.status(500).json({ error: error.message });
+        }
+    });
+
     router.post('/check', async (req, res) => {
         try {
             const dates = Array.isArray(req.body?.dates) ? req.body.dates : null;

@@ -1,7 +1,7 @@
 const { execFile } = require('node:child_process');
 const crypto = require('node:crypto');
 const path = require('node:path');
-const { isHoliday } = require('../lib/holidays');
+const { isHoliday, HOLIDAY_MAP, HOLIDAYS_ALL } = require('../lib/holidays');
 const {
     RULE_META,
     DEFAULT_RULES,
@@ -30,6 +30,7 @@ const {
     AUDIT_CATEGORIES,
     AUDIT_RULE_META,
     DEFAULT_AUDIT_RULES,
+    computeBhtSchedule,
     evaluateComprehensiveAudit,
     formatComprehensiveWhatsAppAlert,
     formatBhtMorningWhatsAppAlert,
@@ -343,6 +344,7 @@ function defaultExecSipp(args) {
 function createDefaultReader() {
     return {
         check: dates => defaultExecSipp(['--sicepu-check', ...dates]),
+        singleCase: (nomor, date) => defaultExecSipp(['--sicepu-case', nomor, date]),
         audit: date => defaultExecSipp(['--sicepu-audit', date]),
         full: dates => defaultExecSipp(['--sicepu-full', ...dates]),
         staff: () => defaultExecSipp(['--sicepu-staff'])
@@ -364,6 +366,7 @@ class SiCepuService {
         fetchMisStatus = null,
         triggerQuickSync = null,
         fetchFn = null,
+        allClearDebounceMs = 0,
         logger = console
     } = {}) {
         if (!db) throw new Error('db wajib diisi untuk SiCepuService');
@@ -376,6 +379,7 @@ class SiCepuService {
         this.fetchMisStatus = typeof fetchMisStatus === 'function' ? fetchMisStatus : null;
         this.triggerQuickSync = typeof triggerQuickSync === 'function' ? triggerQuickSync : null;
         this.fetchFn = typeof fetchFn === 'function' ? fetchFn : null;
+        this.allClearDebounceMs = Math.max(0, Number(allClearDebounceMs) || 0);
         this.logger = logger;
         this.checkInFlight = null;
         this.checkInFlightDates = new Set();
@@ -389,6 +393,11 @@ class SiCepuService {
         this.waDisconnectedSinceMs = null;
         this.pendingDisambiguations = new Map();
         this.pendingRegistrations = new Map();
+        this.activeSlotLocks = new Set();
+        this.consecutiveMediaFailures = 0;
+        this.mediaCircuitOpenUntilMs = 0;
+        this._allClearDebounceTimer = null;
+        this._prewarmedSlotKeys = new Set();
         this._ensureSchema();
         this._wireLidStore();
     }
@@ -499,6 +508,29 @@ class SiCepuService {
                 phone TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS sicepu_outbox (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                target_date TEXT NOT NULL,
+                slot_id TEXT NOT NULL,
+                slot_label TEXT,
+                scope TEXT,
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                error TEXT
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_sicepu_outbox_status
+                ON sicepu_outbox(status, expires_at);
+
+            CREATE TABLE IF NOT EXISTS sicepu_bot_messages (
+                stanza_id TEXT PRIMARY KEY,
+                group_jid TEXT,
+                target_date TEXT,
+                cases_json TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
         `);
 
         const logCols = new Set(this.db.prepare('PRAGMA table_info(sicepu_alert_logs)').all().map(c => c.name));
@@ -536,7 +568,7 @@ class SiCepuService {
         if (cleanReason.length < 3) throw new Error('Alasan tunda (snooze) minimal 3 karakter.');
         const snoozeDate = isValidIsoDate(date) ? date : todayJakarta(new Date());
         const clampedDays = Math.max(1, Math.min(5, Number.isInteger(Number(days)) ? Number(days) : 1));
-        const untilDate = clampedDays > 1 ? addWorkdaysIso(snoozeDate, clampedDays - 1, isHoliday) : snoozeDate;
+        const untilDate = clampedDays > 1 ? addWorkdaysIso(snoozeDate, clampedDays - 1, this._isHolidayFn()) : snoozeDate;
         const norm = normalizeCaseKey(cleanCase);
         const nowIso = new Date().toISOString();
         this.db
@@ -699,6 +731,14 @@ class SiCepuService {
                 stored.weekly_recap_positive_metrics_enabled !== undefined
                     ? Boolean(stored.weekly_recap_positive_metrics_enabled)
                     : DEFAULT_CONFIG.weekly_recap_positive_metrics_enabled,
+            custom_holidays: Array.isArray(stored.custom_holidays)
+                ? stored.custom_holidays
+                    .filter(item => item && isValidIsoDate(item.tanggal))
+                    .map(item => ({
+                        tanggal: item.tanggal,
+                        nama: String(item.nama || 'Libur / Cuti Bersama').trim().slice(0, 120)
+                    }))
+                : [],
             admin_it_phone: String(stored.admin_it_phone || '').trim(),
             rules: { ...DEFAULT_RULES, ...(stored.rules || {}) },
             audit_rules: { ...DEFAULT_AUDIT_RULES, ...(stored.audit_rules || {}) },
@@ -782,6 +822,25 @@ class SiCepuService {
 
         if (patch.wa_group_by !== undefined) {
             next.wa_group_by = patch.wa_group_by === 'case' ? 'case' : 'staff';
+        }
+
+        if (patch.custom_holidays !== undefined) {
+            if (!Array.isArray(patch.custom_holidays)) {
+                throw new Error('Daftar hari libur tambahan harus berupa array.');
+            }
+            const seen = new Set();
+            const cleaned = [];
+            for (const item of patch.custom_holidays) {
+                const tanggal = typeof item === 'string' ? item.trim() : String(item?.tanggal || '').trim();
+                if (!isValidIsoDate(tanggal) || seen.has(tanggal)) continue;
+                seen.add(tanggal);
+                const nama = typeof item === 'string'
+                    ? 'Libur / Cuti Bersama Tambahan'
+                    : String(item?.nama || 'Libur / Cuti Bersama Tambahan').trim().slice(0, 120);
+                cleaned.push({ tanggal, nama });
+            }
+            cleaned.sort((a, b) => a.tanggal.localeCompare(b.tanggal));
+            next.custom_holidays = cleaned.slice(0, 100);
         }
 
         if (patch.wa_format !== undefined) {
@@ -1041,6 +1100,10 @@ class SiCepuService {
         let logsDeleted = 0;
         let snoozesDeleted = 0;
         let statsDeleted = 0;
+        let outboxDeleted = 0;
+        let botMsgsDeleted = 0;
+        const outboxCutoffIso = new Date(now.getTime() - 24 * 3600000).toISOString();
+        const botMsgCutoffIso = new Date(now.getTime() - 24 * 3600000).toISOString();
 
         const tx = this.db.transaction(() => {
             snapshotsDeleted = this.db.prepare('DELETE FROM sicepu_snapshots WHERE target_date < ?').run(cutoffSnap).changes;
@@ -1051,10 +1114,981 @@ class SiCepuService {
                 .prepare('DELETE FROM sicepu_alert_logs WHERE id NOT IN (SELECT id FROM sicepu_alert_logs ORDER BY id DESC LIMIT 1500)')
                 .run().changes;
             logsDeleted = logDateRes + logCapRes;
+            outboxDeleted = this.db.prepare('DELETE FROM sicepu_outbox WHERE created_at < ?').run(outboxCutoffIso).changes;
+            botMsgsDeleted = this.db.prepare('DELETE FROM sicepu_bot_messages WHERE created_at < ?').run(botMsgCutoffIso).changes;
         });
         tx();
         this.lastPrunedDay = today;
-        return { skipped: false, snapshotsDeleted, logsDeleted, snoozesDeleted, statsDeleted };
+        return { skipped: false, snapshotsDeleted, logsDeleted, snoozesDeleted, statsDeleted, outboxDeleted, botMsgsDeleted };
+    }
+
+    runWeeklyHousekeeping(now = new Date()) {
+        const result = this.pruneOldRecords(now, { force: true });
+        try {
+            this.db.pragma('wal_checkpoint(TRUNCATE)');
+        } catch {
+            // In-memory or non-WAL SQLite databases ignore checkpoint.
+        }
+        return { ...result, checkpointed: true, ranAt: now.toISOString() };
+    }
+
+    getHolidayInfo(isoDate, config = null) {
+        if (!isValidIsoDate(isoDate)) return null;
+        const cfg = config || this.getConfig();
+        const customMatch = (cfg.custom_holidays || []).find(h => h.tanggal === isoDate);
+        if (customMatch) {
+            return { tanggal: isoDate, nama: customMatch.nama || 'Libur Tambahan', tipe: 'custom' };
+        }
+        if (HOLIDAY_MAP[isoDate]) {
+            return HOLIDAY_MAP[isoDate];
+        }
+        return null;
+    }
+
+    isEffectiveHoliday(isoDate, config = null) {
+        return Boolean(this.getHolidayInfo(isoDate, config));
+    }
+
+    _isHolidayFn(config = null) {
+        const cfg = config || this.getConfig();
+        return isoDate => this.isEffectiveHoliday(isoDate, cfg);
+    }
+
+    listHolidays(now = new Date()) {
+        const config = this.getConfig();
+        const today = todayJakarta(now);
+        const weekdayNames = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+        const byDate = new Map();
+
+        for (const h of HOLIDAYS_ALL) {
+            if (!h?.tanggal || !isValidIsoDate(h.tanggal)) continue;
+            byDate.set(h.tanggal, {
+                tanggal: h.tanggal,
+                nama: h.nama || 'Libur Nasional',
+                tipe: h.tipe === 'cuti' ? 'cuti' : 'libur',
+                source: 'skb',
+                removable: false,
+                skbNama: null
+            });
+        }
+
+        for (const custom of config.custom_holidays || []) {
+            if (!custom?.tanggal || !isValidIsoDate(custom.tanggal)) continue;
+            const existing = byDate.get(custom.tanggal);
+            byDate.set(custom.tanggal, {
+                tanggal: custom.tanggal,
+                nama: custom.nama || existing?.nama || 'Libur / Cuti Tambahan',
+                tipe: 'custom',
+                source: 'custom',
+                removable: true,
+                skbNama: existing ? existing.nama : null
+            });
+        }
+
+        const holidays = Array.from(byDate.values())
+            .sort((a, b) => a.tanggal.localeCompare(b.tanggal))
+            .map(item => {
+                const day = new Date(`${item.tanggal}T12:00:00Z`).getUTCDay();
+                return {
+                    ...item,
+                    year: Number(item.tanggal.slice(0, 4)),
+                    weekday: weekdayNames[day] || '',
+                    formattedDate: formatShortIndoDate(item.tanggal),
+                    isWeekend: day === 0 || day === 6,
+                    isToday: item.tanggal === today,
+                    isPast: item.tanggal < today
+                };
+            });
+
+        const years = Array.from(new Set(holidays.map(h => h.year))).sort((a, b) => a - b);
+        const upcomingList = holidays.filter(h => h.tanggal >= today);
+        const nextHoliday = upcomingList[0] || null;
+        const counts = {
+            total: holidays.length,
+            libur: holidays.filter(h => h.tipe === 'libur').length,
+            cuti: holidays.filter(h => h.tipe === 'cuti').length,
+            custom: holidays.filter(h => h.source === 'custom').length,
+            upcoming: upcomingList.length
+        };
+
+        return {
+            today,
+            isTodayWorkday: this.isEffectiveWorkday(today, config),
+            todayHoliday: this.getHolidayInfo(today, config),
+            years,
+            counts,
+            nextHoliday,
+            holidays
+        };
+    }
+
+    isEffectiveWorkday(isoDate, config = null) {
+        if (!isValidIsoDate(isoDate)) return false;
+        const day = new Date(`${isoDate}T12:00:00Z`).getUTCDay();
+        if (day === 0 || day === 6) return false;
+        return !this.isEffectiveHoliday(isoDate, config);
+    }
+
+    isQuietHoursOrOffDay(now = new Date(), config = null) {
+        const cfg = config || this.getConfig();
+        const today = todayJakarta(now);
+        if (!this.isEffectiveWorkday(today, cfg)) return true;
+        const hhmm = currentTimeJakarta(now);
+        const start = /^\d{2}:\d{2}$/.test(String(cfg.work_start_hour || '')) ? cfg.work_start_hour : '07:00';
+        const end = /^\d{2}:\d{2}$/.test(String(cfg.work_end_hour || '')) ? cfg.work_end_hour : '17:30';
+        return hhmm < start || hhmm > end;
+    }
+
+    _rememberBotMessage(stanzaId, groupJid, targetDate, activeCases = [], now = new Date()) {
+        const cleanId = String(stanzaId || '').trim();
+        if (!cleanId || !Array.isArray(activeCases) || activeCases.length === 0) return;
+        const uniq = Array.from(new Set(activeCases.map(c => String(c || '').trim()).filter(Boolean))).slice(0, 50);
+        if (uniq.length === 0) return;
+        try {
+            this.db.prepare(
+                `INSERT INTO sicepu_bot_messages (stanza_id, group_jid, target_date, cases_json, created_at)
+                 VALUES (?, ?, ?, ?, ?)
+                 ON CONFLICT(stanza_id) DO UPDATE SET cases_json = excluded.cases_json, created_at = excluded.created_at`
+            ).run(cleanId, groupJid || '', targetDate || '', JSON.stringify(uniq), now.toISOString());
+        } catch {
+            // Non-fatal context tracking failure.
+        }
+    }
+
+    _lookupBotMessageCases(stanzaId, now = new Date()) {
+        const cleanId = String(stanzaId || '').trim();
+        if (!cleanId) return null;
+        try {
+            const row = this.db
+                .prepare('SELECT cases_json, target_date, created_at FROM sicepu_bot_messages WHERE stanza_id = ?')
+                .get(cleanId);
+            if (!row) return null;
+            const ageMs = now.getTime() - Date.parse(row.created_at || '');
+            if (Number.isFinite(ageMs) && ageMs > 24 * 3600000) return null;
+            const cases = JSON.parse(row.cases_json || '[]');
+            return Array.isArray(cases) ? { cases, targetDate: row.target_date } : null;
+        } catch {
+            return null;
+        }
+    }
+
+    _loadRawAuditPayload() {
+        const row = this.db
+            .prepare('SELECT target_date, checked_at, payload_json FROM sicepu_audit_snapshots WHERE id = 1')
+            .get();
+        if (!row?.payload_json) return { raw: { groups: {} }, checkedAt: row?.checked_at || null };
+        try {
+            const parsed = JSON.parse(row.payload_json);
+            return { raw: parsed && typeof parsed === 'object' ? parsed : { groups: {} }, checkedAt: row.checked_at || null };
+        } catch {
+            return { raw: { groups: {} }, checkedAt: row.checked_at || null };
+        }
+    }
+
+    _loadMonthHearingsMap(startIso, endIso, todayIso = todayJakarta(new Date())) {
+        const map = new Map();
+        const snapshotDates = new Set();
+        const pushUnique = (iso, entry) => {
+            if (!isValidIsoDate(iso)) return;
+            if (!map.has(iso)) map.set(iso, []);
+            const list = map.get(iso);
+            const key = `${String(entry.nomor_perkara || '').trim().toLowerCase()}|${entry.jam || ''}`;
+            if (list.some(item => `${String(item.nomor_perkara || '').trim().toLowerCase()}|${item.jam || ''}` === key)) return;
+            list.push(entry);
+        };
+
+        try {
+            const snapRows = this.db
+                .prepare('SELECT target_date, payload_json FROM sicepu_snapshots WHERE target_date >= ? AND target_date <= ?')
+                .all(startIso, endIso);
+            for (const row of snapRows) {
+                if (!isValidIsoDate(row.target_date)) continue;
+                snapshotDates.add(row.target_date);
+                try {
+                    const parsed = JSON.parse(row.payload_json || '{"hearings":[]}');
+                    const hearings = Array.isArray(parsed?.hearings) ? parsed.hearings : [];
+                    for (const h of hearings) {
+                        pushUnique(row.target_date, {
+                            nomor_perkara: String(h.nomor_perkara || '').trim(),
+                            jam: String(h.jam_sidang_short || h.jam_sidang || '').slice(0, 5),
+                            agenda: String(h.agenda || '').trim(),
+                            ruangan: String(h.ruangan || '').trim(),
+                            source: 'snapshot'
+                        });
+                    }
+                } catch {
+                    // Ignore malformed snapshot JSON.
+                }
+            }
+        } catch {
+            // Ignore snapshot query errors in minimal fixtures.
+        }
+
+        try {
+            const jadwalRows = this.db
+                .prepare(
+                    `SELECT nomor_perkara, substr(tanggal, 1, 10) AS target_date, jam, agenda, ruangan
+                     FROM jadwal_sidang
+                     WHERE tanggal IS NOT NULL AND substr(tanggal, 1, 10) >= ? AND substr(tanggal, 1, 10) <= ?
+                     ORDER BY target_date ASC, jam ASC, nomor_perkara ASC`
+                )
+                .all(startIso, endIso);
+            for (const r of jadwalRows) {
+                const iso = String(r.target_date || '').slice(0, 10);
+                if (!isValidIsoDate(iso)) continue;
+                const existing = map.get(iso) || [];
+                const canMergeFuture = iso > todayIso && existing.length === 0;
+                if (snapshotDates.has(iso) && !canMergeFuture) continue;
+                pushUnique(iso, {
+                    nomor_perkara: String(r.nomor_perkara || '').trim(),
+                    jam: String(r.jam || '').slice(0, 5),
+                    agenda: String(r.agenda || '').trim(),
+                    ruangan: String(r.ruangan || '').trim(),
+                    source: 'jadwal_sidang'
+                });
+            }
+        } catch {
+            // jadwal_sidang table may not exist in lightweight test DBs.
+        }
+
+        for (const list of map.values()) {
+            list.sort((a, b) => (a.jam || '99:99').localeCompare(b.jam || '99:99') || a.nomor_perkara.localeCompare(b.nomor_perkara));
+        }
+        return map;
+    }
+
+    _collectExactMonthDeadlines(rawAudit, startIso, endIso, isHolidayFn) {
+        const result = new Map();
+        const bump = (iso, field) => {
+            if (!isValidIsoDate(iso) || iso < startIso || iso > endIso) return;
+            if (!result.has(iso)) result.set(iso, { bht: 0, inzage: 0, detention: 0, minutasi: 0, total: 0 });
+            const bucket = result.get(iso);
+            bucket[field] = (bucket[field] || 0) + 1;
+            bucket.total += 1;
+        };
+        const groups = rawAudit?.groups || {};
+        const isClosedAppeal = (row, sendCol) => {
+            if (!row) return true;
+            if (row[sendCol] || row.tanggal_kirim || row.tanggal_cabut || row.tanggal_gugur) return true;
+            const tms = String(row.tidak_memenuhi_syarat ?? '').trim().toLowerCase();
+            return Boolean(tms && !['0', 't', 'tidak', 'false', 'null', 'n'].includes(tms));
+        };
+
+        for (const row of groups.post_decision || []) {
+            if (!row.tanggal_bht) {
+                const info = computeBhtSchedule(row, startIso, isHolidayFn);
+                if (info && !info.cancelled && !info.hasAppeal && info.bhtDueDate) {
+                    bump(info.bhtDueDate, 'bht');
+                }
+            }
+            if (!row.tanggal_minutasi && isValidIsoDate(String(row.tanggal_putusan || '').slice(0, 10))) {
+                const putusDate = String(row.tanggal_putusan).slice(0, 10);
+                const isCrim = /\/pid\.|\/pid\/|\/prk\//i.test(String(row.nomor_perkara || '')) || Number(row.alur_perkara_id) >= 111;
+                const minDue = shiftIsoDate(putusDate, isCrim ? 7 : 14);
+                bump(minDue, 'minutasi');
+            }
+        }
+
+        const appealDefs = [
+            {
+                rows: groups.appeals_banding || [],
+                sendCol: 'pengiriman_berkas_banding',
+                dateCol: 'permohonan_banding',
+                hasInzage: r => Boolean(r.pemberitahuan_inzage || r.pemberitahuan_inzage_pembanding || r.pemberitahuan_inzage_terbanding || r.detil_inzage_date)
+            },
+            {
+                rows: groups.appeals_kasasi || [],
+                sendCol: 'pengiriman_berkas_kasasi',
+                dateCol: 'permohonan_kasasi',
+                hasInzage: r => Boolean(r.pemberitahuan_inzage_kasasi || r.pemberitahuan_inzage_pemohon_kasasi || r.pemberitahuan_inzage_termohon_kasasi || r.detil_inzage_date)
+            },
+            {
+                rows: groups.appeals_pk || [],
+                sendCol: 'pengiriman_berkas_pk',
+                dateCol: 'permohonan_pk',
+                hasInzage: r => Boolean(r.pemberitahuan_inzage_pk || r.pemberitahuan_inzage_pemohon_pk || r.pemberitahuan_inzage_termohon_pk || r.detil_inzage_date)
+            }
+        ];
+        for (const def of appealDefs) {
+            for (const row of def.rows) {
+                if (isClosedAppeal(row, def.sendCol) || def.hasInzage(row)) continue;
+                const permDate = String(row[def.dateCol] || '').slice(0, 10);
+                if (!isValidIsoDate(permDate)) continue;
+                const due = addWorkdaysIso(permDate, 7, isHolidayFn);
+                bump(due, 'inzage');
+            }
+        }
+
+        for (const row of [...(groups.active_detentions || []), ...(groups.appeal_detentions || [])]) {
+            const maxDate = String(row.max_sampai || '').slice(0, 10);
+            if (isValidIsoDate(maxDate)) bump(maxDate, 'detention');
+        }
+        return result;
+    }
+
+    getBotSchedulePlan({ month = null, date = null, now = new Date() } = {}) {
+        const today = todayJakarta(now);
+        const validMonthParam = /^\d{4}-\d{2}$/.test(String(month || ''));
+        const selectedDate = isValidIsoDate(date)
+            ? date
+            : validMonthParam
+                ? (today.startsWith(month) ? today : `${month}-01`)
+                : today;
+        const monthKey = validMonthParam ? month : selectedDate.slice(0, 7);
+        const yearNum = Number(monthKey.slice(0, 4));
+        const monthNum = Number(monthKey.slice(5, 7));
+        const daysInMonth = new Date(Date.UTC(yearNum, monthNum, 0)).getUTCDate();
+        const startIso = `${monthKey}-01`;
+        const endIso = `${monthKey}-${String(daysInMonth).padStart(2, '0')}`;
+
+        const config = this.getConfig();
+        const isHolidayFn = this._isHolidayFn(config);
+        const { raw: rawAudit, checkedAt: auditCheckedAt } = this._loadRawAuditPayload();
+        const hearingsMap = this._loadMonthHearingsMap(startIso, endIso, today);
+        const exactDeadlinesMap = this._collectExactMonthDeadlines(rawAudit, startIso, endIso, isHolidayFn);
+
+        const baselineAudit = evaluateComprehensiveAudit(rawAudit, config.audit_rules, {
+            today,
+            currentTime: '15:00',
+            isHolidayFn
+        });
+        const baselineActiveDeadlines =
+            (baselineAudit.bhtReminders?.length || 0) +
+            (baselineAudit.inzageReminders?.length || 0) +
+            (baselineAudit.detentionReminders?.length || 0) +
+            (baselineAudit.minutasiReminders?.length || 0) +
+            (baselineAudit.appealReminders?.length || 0);
+
+        const activeSlots = Array.isArray(config.slots) ? config.slots : [];
+        const hasWeeklyRecapSlot = activeSlots.some(s => s.enabled && s.scope === 'weekly_recap');
+        const autoReady = Boolean(config.enabled && config.auto_send_enabled);
+
+        const days = [];
+        for (let d = 1; d <= daysInMonth; d += 1) {
+            const iso = `${monthKey}-${String(d).padStart(2, '0')}`;
+            const weekday = new Date(`${iso}T12:00:00Z`).getUTCDay();
+            const isWorkday = this.isEffectiveWorkday(iso, config);
+            const holiday = this.getHolidayInfo(iso, config);
+            const isPaused = Boolean(config.paused_until_date && iso >= today && iso <= config.paused_until_date);
+            const hearingCount = (hearingsMap.get(iso) || []).length;
+            const exactDueCount = exactDeadlinesMap.get(iso)?.total || 0;
+            const hasWeeklyRecap = isWorkday && weekday === 5 && hasWeeklyRecapSlot;
+            const offReason = !isWorkday
+                ? (holiday || { tipe: 'weekend', nama: weekday === 0 ? 'Hari Minggu' : 'Hari Sabtu' })
+                : isPaused
+                    ? { tipe: 'paused', nama: config.pause_reason || 'Dijeda sementara' }
+                    : null;
+
+            let dayStatus = 'quiet_workday';
+            if (!isWorkday) dayStatus = 'off';
+            else if (isPaused) dayStatus = 'paused';
+            else if (!autoReady) dayStatus = 'monitor_only';
+            else if (hearingCount > 0 || exactDueCount > 0 || hasWeeklyRecap || (iso >= today && baselineActiveDeadlines > 0)) {
+                dayStatus = 'active';
+            }
+
+            days.push({
+                date: iso,
+                dayNumber: d,
+                weekday,
+                isToday: iso === today,
+                isPast: iso < today,
+                isWorkday,
+                holiday,
+                isPaused,
+                hearingCount,
+                exactDueCount,
+                hasWeeklyRecap,
+                offReason,
+                dayStatus
+            });
+        }
+
+        const selWeekday = new Date(`${selectedDate}T12:00:00Z`).getUTCDay();
+        const selIsWorkday = this.isEffectiveWorkday(selectedDate, config);
+        const selHoliday = this.getHolidayInfo(selectedDate, config);
+        const selIsPaused = Boolean(config.paused_until_date && selectedDate >= today && selectedDate <= config.paused_until_date);
+        const selOffReason = !selIsWorkday
+            ? (selHoliday || { tipe: 'weekend', nama: selWeekday === 0 ? 'Hari Minggu' : 'Hari Sabtu' })
+            : selIsPaused
+                ? { tipe: 'paused', nama: config.pause_reason || 'Dijeda sementara' }
+                : null;
+        const selectedDayMeta = days.find(d => d.date === selectedDate) || null;
+        const selectedHearingsAll = hearingsMap.has(selectedDate)
+            ? hearingsMap.get(selectedDate)
+            : (this._loadMonthHearingsMap(selectedDate, selectedDate, today).get(selectedDate) || []);
+        const prevWorkday = previousWorkday(selectedDate, isHolidayFn);
+        const prevWorkdayHearingsCount = prevWorkday
+            ? (hearingsMap.has(prevWorkday)
+                ? hearingsMap.get(prevWorkday).length
+                : (this._loadMonthHearingsMap(prevWorkday, prevWorkday, today).get(prevWorkday) || []).length)
+            : 0;
+
+        const selectedAudit = evaluateComprehensiveAudit(rawAudit, config.audit_rules, {
+            today: selectedDate,
+            currentTime: '15:00',
+            isHolidayFn
+        });
+        const deadlines = {
+            bht: {
+                count: selectedAudit.bhtReminders?.length || 0,
+                items: (selectedAudit.bhtReminders || []).slice(0, 6).map(r => ({
+                    nomor_perkara: r.nomor_perkara,
+                    stage: r.stage,
+                    dueDate: r.bhtDueDate,
+                    exactToday: r.bhtDueDate === selectedDate,
+                    label: r.tasks?.[0] || r.ruleLabel || 'Tindak lanjut BHT'
+                }))
+            },
+            inzage: {
+                count: selectedAudit.inzageReminders?.length || 0,
+                items: (selectedAudit.inzageReminders || []).slice(0, 6).map(r => ({
+                    nomor_perkara: r.nomor_perkara,
+                    appealLevel: r.appealLevel || 'Banding',
+                    dueDate: r.inzageDueDate,
+                    exactToday: r.inzageDueDate === selectedDate,
+                    label: r.dueCountdownLabel || `Hari ke-${r.workdaysElapsed || 0}/7hk`
+                }))
+            },
+            detention: {
+                count: selectedAudit.detentionReminders?.length || 0,
+                items: (selectedAudit.detentionReminders || []).slice(0, 6).map(r => ({
+                    nomor_perkara: r.nomor_perkara,
+                    maxSampai: r.maxSampai,
+                    exactToday: r.maxSampai === selectedDate,
+                    label: r.dueLabel || 'Penahanan kritis'
+                }))
+            },
+            minutasi: {
+                count: selectedAudit.minutasiReminders?.length || 0,
+                items: (selectedAudit.minutasiReminders || []).slice(0, 6).map(r => ({
+                    nomor_perkara: r.nomor_perkara,
+                    label: r.dueLabel || 'Tenggat minutasi'
+                }))
+            },
+            appeals: {
+                count: selectedAudit.appealReminders?.length || 0,
+                items: (selectedAudit.appealReminders || []).slice(0, 6).map(r => ({
+                    nomor_perkara: r.nomor_perkara,
+                    label: `${r.typeLabel || 'Upaya Hukum'} · ${r.dueLabel || ''}`.trim()
+                }))
+            }
+        };
+        deadlines.totalCount =
+            deadlines.bht.count +
+            deadlines.inzage.count +
+            deadlines.detention.count +
+            deadlines.minutasi.count +
+            deadlines.appeals.count;
+        deadlines.exactDayCount = exactDeadlinesMap.get(selectedDate)?.total || 0;
+
+        const deadlineParts = [];
+        if (deadlines.detention.count > 0) deadlineParts.push(`${deadlines.detention.count} Tahanan`);
+        if (deadlines.bht.count > 0) deadlineParts.push(`${deadlines.bht.count} BHT`);
+        if (deadlines.inzage.count > 0) deadlineParts.push(`${deadlines.inzage.count} Inzage`);
+        if (deadlines.minutasi.count > 0) deadlineParts.push(`${deadlines.minutasi.count} Minutasi`);
+        if (deadlines.appeals.count > 0) deadlineParts.push(`${deadlines.appeals.count} Upaya Hukum`);
+
+        const sentLogsBySlot = new Map();
+        try {
+            const logRows = this.db
+                .prepare(
+                    `SELECT slot_id, status, finding_count, case_count, sent_at, error
+                     FROM sicepu_alert_logs
+                     WHERE target_date = ? AND trigger_type IN ('scheduled', 'all_clear', 'health')
+                     ORDER BY id ASC`
+                )
+                .all(selectedDate);
+            for (const lr of logRows) {
+                sentLogsBySlot.set(lr.slot_id, lr);
+            }
+        } catch {
+            // Non-fatal in minimal fixtures.
+        }
+
+        const timeline = [];
+        const sortedSlots = [...activeSlots].sort((a, b) => String(a.time || '').localeCompare(String(b.time || '')));
+        const offLabelText = selHoliday
+            ? `${selHoliday.tipe === 'cuti' ? 'Cuti Bersama' : selHoliday.tipe === 'custom' ? 'Libur Lokal' : 'Libur Nasional'}: ${selHoliday.nama}`
+            : (selOffReason?.nama || 'Akhir Pekan');
+
+        for (const slot of sortedSlots) {
+            if (Array.isArray(slot.days) && slot.days.length > 0 && !slot.days.includes(selWeekday)) {
+                continue;
+            }
+            const actual = sentLogsBySlot.get(slot.id);
+            let status = 'skip_clean';
+            let statusLabel = 'Senyap';
+            let tone = 'muted';
+            let reason = '';
+
+            if (actual) {
+                if (actual.status === 'sent') {
+                    const sentWib = actual.sent_at ? formatSnapshotWibLabel(actual.sent_at, now) : '';
+                    status = 'sent';
+                    statusLabel = 'Sudah Terkirim';
+                    tone = 'success';
+                    reason = `Terkirim${sentWib ? ` ${sentWib}` : ''} (${actual.case_count || 0} perkara / ${actual.finding_count || 0} temuan).`;
+                } else if (actual.status === 'clean_skipped') {
+                    status = 'skip_clean';
+                    statusLabel = 'Dilewati (Nihil)';
+                    tone = 'muted';
+                    reason = 'Sudah dicek — 0 temuan saat slot berjalan.';
+                } else if (actual.status === 'failed') {
+                    status = 'failed';
+                    statusLabel = 'Gagal Kirim';
+                    tone = 'danger';
+                    reason = actual.error || 'Gagal mengirim ke WhatsApp.';
+                }
+            } else if (!slot.enabled) {
+                status = 'skip_disabled';
+                statusLabel = 'Slot Nonaktif';
+                tone = 'muted';
+                reason = 'Slot ini dimatikan di pengaturan.';
+            } else if (!selIsWorkday) {
+                status = 'skip_offday';
+                statusLabel = 'Senyap (Libur)';
+                tone = 'muted';
+                reason = `Otomatis senyap — ${offLabelText}.`;
+            } else if (selIsPaused) {
+                status = 'skip_paused';
+                statusLabel = 'Dijeda';
+                tone = 'warn';
+                reason = `Mode jeda aktif (${config.pause_reason || 'sementara'}).`;
+            } else if (!autoReady) {
+                status = 'skip_disabled';
+                statusLabel = 'Mode Pantau';
+                tone = 'muted';
+                reason = 'Alarm WA otomatis nonaktif (hanya pantau di dashboard).';
+            } else {
+                const hCount = selectedHearingsAll.length;
+                const dCount = deadlines.totalCount;
+                switch (slot.scope) {
+                    case 'morning_schedule':
+                        if (hCount > 0) {
+                            status = 'will_send';
+                            statusLabel = 'Akan Kirim';
+                            tone = 'accent';
+                            reason = `Kirim jadwal ${hCount} sidang pagi ke grup.`;
+                        } else {
+                            status = 'skip_clean';
+                            statusLabel = 'Senyap (0 sidang)';
+                            tone = 'muted';
+                            reason = 'Tidak ada jadwal sidang terdaftar → dilewati otomatis.';
+                        }
+                        break;
+                    case 'bht_morning':
+                        if (dCount > 0) {
+                            status = 'will_send';
+                            statusLabel = 'Akan Kirim';
+                            tone = 'accent';
+                            reason = `Pengingat ${deadlineParts.join(', ')}.`;
+                        } else {
+                            status = 'skip_clean';
+                            statusLabel = 'Senyap jika nihil';
+                            tone = 'muted';
+                            reason = 'Belum ada BHT, Inzage, Tahanan, Minutasi, atau Upaya Hukum jatuh tempo.';
+                        }
+                        break;
+                    case 'inzage':
+                        if (deadlines.inzage.count > 0) {
+                            status = 'will_send';
+                            statusLabel = 'Akan Kirim';
+                            tone = 'accent';
+                            reason = `Pengingat ${deadlines.inzage.count} perkara Inzage Upaya Hukum.`;
+                        } else {
+                            status = 'skip_clean';
+                            statusLabel = 'Senyap jika nihil';
+                            tone = 'muted';
+                            reason = 'Tidak ada tenggat Inzage yang perlu diingatkan.';
+                        }
+                        break;
+                    case 'prev_workday':
+                        status = 'conditional';
+                        statusLabel = 'Siaga H-1';
+                        tone = 'warn';
+                        reason = `Cek sisa temuan sidang H-1 kerja (${formatShortIndoDate(prevWorkday)}, ${prevWorkdayHearingsCount} sidang); kirim hanya jika belum lengkap.`;
+                        break;
+                    case 'sidang_and_bht':
+                        if (hCount > 0 || dCount > 0) {
+                            status = 'conditional';
+                            statusLabel = 'Siaga Kirim';
+                            tone = 'warn';
+                            reason = `Cek ${hCount} sidang + ${dCount} tenggat BHT/Inzage/dll; batal otomatis bila sudah All-Clear.`;
+                        } else {
+                            status = 'skip_clean';
+                            statusLabel = 'Senyap jika nihil';
+                            tone = 'muted';
+                            reason = '0 sidang & 0 tenggat terprediksi pada tanggal ini.';
+                        }
+                        break;
+                    case 'weekly_recap':
+                        status = 'will_send';
+                        statusLabel = 'Akan Kirim';
+                        tone = 'accent';
+                        reason = 'Kirim kartu Rekap Kepatuhan Mingguan tim PP.';
+                        break;
+                    default: {
+                        if (hCount > 0 || dCount > 0) {
+                            status = 'conditional';
+                            statusLabel = 'Siaga Kirim';
+                            tone = 'warn';
+                            reason = `Cek ${hCount} sidang & ${dCount} tenggat (${slot.scope}); kirim hanya jika ada temuan.`;
+                        } else {
+                            status = 'skip_clean';
+                            statusLabel = 'Senyap jika nihil';
+                            tone = 'muted';
+                            reason = `Tidak ada temuan awal terprediksi (${slot.scope}).`;
+                        }
+                        break;
+                    }
+                }
+            }
+
+            timeline.push({
+                id: slot.id,
+                time: slot.time,
+                label: slot.label || slot.id,
+                scope: slot.scope,
+                status,
+                statusLabel,
+                tone,
+                reason
+            });
+        }
+
+        if (selWeekday === 1 && normalizePhone(config.admin_it_phone)) {
+            const actualMon = sentLogsBySlot.get('monday_health');
+            let monStatus = selIsWorkday ? (config.enabled ? 'will_send' : 'skip_disabled') : 'skip_offday';
+            let monLabel = selIsWorkday ? (config.enabled ? 'Akan Kirim' : 'Nonaktif') : 'Senyap (Libur)';
+            let monTone = selIsWorkday && config.enabled ? 'accent' : 'muted';
+            let monReason = selIsWorkday
+                ? 'Kirim ringkasan kesehatan bot mingguan ke DM Admin IT.'
+                : `Otomatis senyap — ${offLabelText}.`;
+            if (actualMon?.status === 'sent') {
+                monStatus = 'sent';
+                monLabel = 'Sudah Terkirim';
+                monTone = 'success';
+                monReason = 'Digest kesehatan Senin sudah terkirim ke DM Admin IT.';
+            }
+            timeline.push({
+                id: 'monday_health',
+                time: '08:05',
+                label: 'Digest Kesehatan Senin (DM Admin IT)',
+                scope: 'health',
+                status: monStatus,
+                statusLabel: monLabel,
+                tone: monTone,
+                reason: monReason
+            });
+            timeline.sort((a, b) => String(a.time || '').localeCompare(String(b.time || '')));
+        }
+
+        const autoNotes = [];
+        if (config.notify_all_clear) {
+            autoNotes.push('Saat semua temuan hari itu tuntas (0), bot langsung kirim kartu hijau All-Clear & melewati slot 15:00/16:00.');
+        }
+        if (!autoReady) {
+            autoNotes.push('Alarm WA otomatis sedang nonaktif — aktifkan di Pengaturan untuk mengirim sesuai rencana di atas.');
+        } else if (!config.group_jid) {
+            autoNotes.push('Grup WA tujuan belum dipilih di tab WhatsApp & Grup.');
+        }
+
+        return {
+            month: monthKey,
+            year: yearNum,
+            monthNumber: monthNum,
+            today,
+            autoSendEnabled: Boolean(config.auto_send_enabled),
+            botEnabled: Boolean(config.enabled),
+            groupConfigured: Boolean(config.group_jid),
+            auditCheckedAt,
+            days,
+            selectedDay: {
+                date: selectedDate,
+                formattedDate: formatShortIndoDate(selectedDate),
+                weekday: selWeekday,
+                isToday: selectedDate === today,
+                isPast: selectedDate < today,
+                isWorkday: selIsWorkday,
+                isPaused: selIsPaused,
+                holiday: selHoliday,
+                offReason: selOffReason,
+                dayStatus: selectedDayMeta?.dayStatus || (selIsWorkday ? (autoReady ? 'active' : 'monitor_only') : 'off'),
+                prevWorkday,
+                prevWorkdayLabel: formatShortIndoDate(prevWorkday),
+                prevWorkdayHearingsCount,
+                hearings: selectedHearingsAll.slice(0, 25),
+                totalHearings: selectedHearingsAll.length,
+                deadlines,
+                timeline,
+                autoNotes
+            }
+        };
+    }
+
+    _enqueueOutbox({ targetDate, slotId, slotLabel, scope, error = '', now = new Date(), ttlHours = 2 }) {
+        const existing = this.db
+            .prepare(
+                `SELECT id FROM sicepu_outbox
+                 WHERE target_date = ? AND slot_id = ? AND status = 'pending'
+                 LIMIT 1`
+            )
+            .get(targetDate, slotId);
+        if (existing) return existing.id;
+        const createdAt = now.toISOString();
+        const expiresAt = new Date(now.getTime() + ttlHours * 3600000).toISOString();
+        const info = this.db
+            .prepare(
+                `INSERT INTO sicepu_outbox (target_date, slot_id, slot_label, scope, created_at, expires_at, status, error)
+                 VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)`
+            )
+            .run(targetDate, slotId, slotLabel || slotId, scope || '', createdAt, expiresAt, String(error || '').slice(0, 240));
+        return Number(info.lastInsertRowid);
+    }
+
+    async flushOutbox(now = new Date()) {
+        const config = this.getConfig();
+        const today = todayJakarta(now);
+        if (!config.enabled || !config.auto_send_enabled || !this.isEffectiveWorkday(today, config)) {
+            return { skipped: true, reason: 'off_day_or_disabled', sent: 0 };
+        }
+        if (!this.whatsappService?.isConnected()) {
+            return { skipped: true, reason: 'wa_offline', sent: 0 };
+        }
+        const nowIso = now.toISOString();
+        this.db.prepare(`UPDATE sicepu_outbox SET status = 'expired' WHERE status = 'pending' AND expires_at < ?`).run(nowIso);
+        const pending = this.db
+            .prepare(`SELECT * FROM sicepu_outbox WHERE status = 'pending' AND target_date = ? ORDER BY id ASC`)
+            .all(today);
+        let sent = 0;
+        let cancelled = 0;
+        for (const item of pending) {
+            try {
+                const outcome = await this.sendAlert({
+                    targetDate: item.target_date,
+                    slotId: item.slot_id,
+                    slotLabel: item.slot_label,
+                    scope: item.scope || null,
+                    triggerType: 'scheduled',
+                    now
+                });
+                if (outcome?.sent) {
+                    this.db.prepare(`UPDATE sicepu_outbox SET status = 'sent' WHERE id = ?`).run(item.id);
+                    sent += 1;
+                } else {
+                    this.db.prepare(`UPDATE sicepu_outbox SET status = 'cancelled', error = ? WHERE id = ?`).run(
+                        String(outcome?.reason || 'clean_or_skipped'),
+                        item.id
+                    );
+                    cancelled += 1;
+                }
+            } catch (err) {
+                this.db.prepare(`UPDATE sicepu_outbox SET error = ? WHERE id = ?`).run(
+                    String(err.message || '').slice(0, 240),
+                    item.id
+                );
+            }
+        }
+        return { skipped: false, pending: pending.length, sent, cancelled };
+    }
+
+    async runSingleCaseRefresh(caseQuery, today, now = new Date()) {
+        // Coalesce with an in-flight check covering today (#7)
+        if (this.checkInFlight && this.checkInFlightDates.has(today)) {
+            try {
+                await this.checkInFlight;
+                return { mode: 'coalesced' };
+            } catch {
+                // Fall through to fresh single-case query.
+            }
+        }
+        const cleanQuery = String(caseQuery || '').trim();
+        if (typeof this.sippReader?.singleCase === 'function' && cleanQuery.includes('/')) {
+            try {
+                const res = await this.sippReader.singleCase(cleanQuery, today);
+                const freshRows = Array.isArray(res?.hearings) ? res.hearings : [];
+                const existingRow = this.db
+                    .prepare('SELECT payload_json, checked_at FROM sicepu_snapshots WHERE target_date = ?')
+                    .get(today);
+                if (existingRow?.payload_json) {
+                    const parsed = JSON.parse(existingRow.payload_json);
+                    const currentHearings = Array.isArray(parsed?.hearings) ? parsed.hearings : [];
+                    const targetKey = normalizeCaseKey(cleanQuery);
+                    const merged = currentHearings.filter(h => normalizeCaseKey(h.nomor_perkara) !== targetKey);
+                    merged.push(...freshRows);
+                    const config = this.getConfig();
+                    const context = {
+                        today,
+                        currentTime: currentTimeJakarta(now),
+                        onlyAfterHearingTime: config.only_after_hearing_time,
+                        hearingGraceMinutes: Number(config.hearing_grace_minutes ?? 30)
+                    };
+                    const evaluated = evaluateHearingsSnapshot(merged, config.rules, context);
+                    const checkedAt = now.toISOString();
+                    this.db.prepare(
+                        `UPDATE sicepu_snapshots
+                         SET checked_at = ?, hearing_count = ?, finding_count = ?, case_with_findings = ?, payload_json = ?, error = NULL
+                         WHERE target_date = ?`
+                    ).run(
+                        checkedAt,
+                        evaluated.summary.hearingCount,
+                        evaluated.summary.findingCount,
+                        evaluated.summary.caseWithFindings,
+                        JSON.stringify({ targetDate: today, hearings: merged }),
+                        today
+                    );
+                    return { mode: 'single_case', refreshedCount: freshRows.length };
+                }
+            } catch (err) {
+                this.logger.warn('[SiCepu-FastCheck] Fallback ke runCheck:', err.message);
+            }
+        }
+        await this.runCheck({ dates: [today], trigger: 'command', now });
+        return { mode: 'full_check' };
+    }
+
+    scheduleDebouncedAllClear(now = new Date()) {
+        if (this.allClearDebounceMs <= 0) {
+            return this.maybeSendAllClear(now).catch(() => null);
+        }
+        if (this._allClearDebounceTimer) {
+            clearTimeout(this._allClearDebounceTimer);
+        }
+        this._allClearDebounceTimer = setTimeout(() => {
+            this._allClearDebounceTimer = null;
+            void this.maybeSendAllClear(new Date()).catch(err => {
+                this.logger.warn('[SiCepu-AllClear] Debounced check error:', err.message);
+            });
+        }, this.allClearDebounceMs);
+        if (typeof this._allClearDebounceTimer.unref === 'function') {
+            this._allClearDebounceTimer.unref();
+        }
+        return Promise.resolve({ scheduled: true, debounceMs: this.allClearDebounceMs });
+    }
+
+    async prewarmUpcomingSlots(now = new Date(), { leadMinutes = 2 } = {}) {
+        const config = this.getConfig();
+        const today = todayJakarta(now);
+        if (!config.enabled || !config.auto_send_enabled || !this.isEffectiveWorkday(today, config)) {
+            return { skipped: true, reason: 'off_day_or_disabled', warmed: [] };
+        }
+        const hhmm = currentTimeJakarta(now);
+        const toMin = val => {
+            const m = /^(\d{2}):(\d{2})$/.exec(String(val || ''));
+            return m ? Number(m[1]) * 60 + Number(m[2]) : NaN;
+        };
+        const nowMin = toMin(hhmm);
+        const weekday = new Date(`${today}T12:00:00Z`).getUTCDay();
+        const upcoming = (config.slots || []).filter(slot => {
+            if (!slot.enabled) return false;
+            if (Array.isArray(slot.days) && slot.days.length > 0 && !slot.days.includes(weekday)) return false;
+            const slotMin = toMin(slot.time);
+            return Number.isFinite(slotMin) && slotMin - nowMin === leadMinutes;
+        });
+        const warmed = [];
+        for (const slot of upcoming) {
+            const key = `${today}:${slot.id}`;
+            if (this._prewarmedSlotKeys.has(key)) continue;
+            const alreadyDone = this.db
+                .prepare(
+                    `SELECT id FROM sicepu_alert_logs
+                     WHERE target_date = ? AND slot_id = ? AND trigger_type = 'scheduled' AND status IN ('sent', 'clean_skipped')
+                     LIMIT 1`
+                )
+                .get(today, slot.id);
+            if (alreadyDone) continue;
+            this._prewarmedSlotKeys.add(key);
+            try {
+                await this.runCheck({ dates: [today], trigger: 'prewarm', now });
+                if (typeof this.previewAlertWithMedia === 'function') {
+                    await this.previewAlertWithMedia({ targetDate: today, slotId: slot.id, scope: slot.scope, now });
+                }
+                warmed.push(slot.id);
+            } catch (err) {
+                this.logger.warn(`[SiCepu-Prewarm] Gagal prewarm ${slot.id}:`, err.message);
+            }
+        }
+        return { skipped: false, warmed };
+    }
+
+    async maybeSendMondayHealthDigest(now = new Date()) {
+        const config = this.getConfig();
+        const today = todayJakarta(now);
+        if (!config.enabled || !this.isEffectiveWorkday(today, config)) return { skipped: true, reason: 'off_day' };
+        const weekday = new Date(`${today}T12:00:00Z`).getUTCDay();
+        if (weekday !== 1 || currentTimeJakarta(now) !== '08:05') return { skipped: true, reason: 'not_monday_window' };
+        if (!normalizePhone(config.admin_it_phone) || !this.whatsappService?.isConnected()) {
+            return { skipped: true, reason: 'no_admin_or_wa' };
+        }
+        const already = this.db
+            .prepare(`SELECT id FROM sicepu_alert_logs WHERE target_date = ? AND slot_id = 'monday_health' AND status = 'sent' LIMIT 1`)
+            .get(today);
+        if (already) return { skipped: true, reason: 'already_sent' };
+        const contacts = this.listContacts().filter(c => c.active && c.role === 'panitera');
+        const filled = contacts.filter(c => Boolean(normalizePhone(c.phone))).length;
+        const lastAudit = this.db.prepare('SELECT checked_at FROM sicepu_audit_snapshots WHERE id = 1').get();
+        const digest = `📋 *[Si Cepu · Senin]* WA: *OK* · Kontak PP: *${filled}/${contacts.length}* · Sync terakhir: *${lastAudit?.checked_at ? lastAudit.checked_at.slice(11, 16) + ' UTC' : '-'}*`;
+        await this.whatsappService.sendDirectMessage(normalizePhone(config.admin_it_phone), digest);
+        this._insertLog({
+            targetDate: today,
+            slotId: 'monday_health',
+            slotLabel: 'Digest Kesehatan Senin',
+            triggerType: 'health',
+            groupJid: normalizePhone(config.admin_it_phone),
+            groupName: 'Admin IT (DM)',
+            status: 'sent',
+            messageText: digest
+        });
+        return { sent: true, message: digest };
+    }
+
+    async suggestUntaggedStaffMatches(now = new Date()) {
+        const config = this.getConfig();
+        if (!this.isEffectiveWorkday(todayJakarta(now), config)) {
+            return { skipped: true, reason: 'off_day', suggested: 0 };
+        }
+        const adminPhone = normalizePhone(config.admin_it_phone);
+        if (!adminPhone || !config.group_jid || !this.whatsappService?.isConnected()) {
+            return { skipped: true, reason: 'not_ready', suggested: 0 };
+        }
+        if (typeof this.whatsappService.getGroupParticipants !== 'function') {
+            return { skipped: true, reason: 'unsupported', suggested: 0 };
+        }
+        const untagged = this.listContacts().filter(c => c.active && !c.phone && (c.role === 'panitera' || c.role === 'jurusita'));
+        if (untagged.length === 0) return { skipped: true, reason: 'none_untagged', suggested: 0 };
+        let participants = [];
+        try {
+            participants = await this.whatsappService.getGroupParticipants(config.group_jid);
+        } catch {
+            return { skipped: true, reason: 'group_read_failed', suggested: 0 };
+        }
+        let suggested = 0;
+        for (const staff of untagged) {
+            const alertKey = `suggest_staff:${staff.id}`;
+            if ((now.getTime() - (this.lastAdminAlertAt.get(alertKey) || 0)) < 24 * 3600000) continue;
+            const tokens = stripAcademicTitles(staff.sipp_name).toLowerCase().split(/\s+/).filter(t => t.length >= 3);
+            if (tokens.length === 0) continue;
+            const match = participants.find(p => {
+                if (!p?.phone || !p?.name) return false;
+                const pLow = String(p.name).toLowerCase();
+                return tokens.some(t => pLow.includes(t));
+            });
+            if (!match) continue;
+            const phone = normalizePhone(match.phone);
+            if (!phone) continue;
+            this.pendingRegistrations.set(adminPhone, {
+                contactId: staff.id,
+                contactName: staff.sipp_name,
+                requesterPhone: phone,
+                expiresAt: now.getTime() + 24 * 3600000
+            });
+            const msg = `💡 *[Si Cepu · Usul Tautan Kontak]*\nPegawai *${staff.sipp_name}* belum punya nomor WA. Apakah cocok dengan *${match.name}* (+${phone}) di grup?\nBalas *YA* untuk tautkan atau *TOLAK*.`;
+            await this.notifyAdminHealth(alertKey, msg, { now, minIntervalMs: 24 * 3600000 });
+            suggested += 1;
+            break;
+        }
+        return { skipped: false, suggested };
     }
 
     async syncStaffFromSipp() {
@@ -1107,7 +2141,7 @@ class SiCepuService {
 
     async runCheck({ dates = null, trigger = 'manual', now = new Date() } = {}) {
         const today = todayJakarta(now);
-        const prev = previousWorkday(today, isHoliday);
+        const prev = previousWorkday(today, this._isHolidayFn());
         const targetDates = Array.isArray(dates) && dates.length
             ? Array.from(new Set(dates.filter(isValidIsoDate)))
             : Array.from(new Set([today, prev]));
@@ -1163,7 +2197,8 @@ class SiCepuService {
                     today,
                     currentTime: currentTimeJakarta(now),
                     onlyAfterHearingTime: config.only_after_hearing_time,
-                    hearingGraceMinutes: Number(config.hearing_grace_minutes ?? 30)
+                    hearingGraceMinutes: Number(config.hearing_grace_minutes ?? 30),
+                    isHolidayFn: this._isHolidayFn(config)
                 };
                 const upsertSnapshot = this.db.prepare(
                     `INSERT INTO sicepu_snapshots (target_date, checked_at, hearing_count, finding_count, case_with_findings, payload_json, error)
@@ -1284,7 +2319,8 @@ class SiCepuService {
                 if (this.consecutiveSippFailures >= 3) {
                     this.notifyAdminHealth(
                         'sipp_fail',
-                        `⚠️ *[Si Cepu · System Health]*\nPembacaan database SIPP gagal ${this.consecutiveSippFailures}x berturut-turut.\nError: ${error.message}\nMohon periksa koneksi VPN / MySQL SIPP.`
+                        `⚠️ *[Si Cepu · System Health]*\nPembacaan database SIPP gagal ${this.consecutiveSippFailures}x berturut-turut.\nError: ${error.message}\nMohon periksa koneksi VPN / MySQL SIPP.`,
+                        { now }
                     ).catch(() => {});
                 }
                 const nowIso = new Date().toISOString();
@@ -1309,8 +2345,11 @@ class SiCepuService {
         return this.checkInFlight;
     }
 
-    async notifyAdminHealth(key, message, { now = new Date(), minIntervalMs = 3600000 } = {}) {
+    async notifyAdminHealth(key, message, { now = new Date(), minIntervalMs = 3600000, allowOnOffDay = false } = {}) {
         const config = this.getConfig();
+        if (!allowOnOffDay && !this.isEffectiveWorkday(todayJakarta(now), config)) {
+            return { skipped: true, reason: 'off_day' };
+        }
         const adminPhone = normalizePhone(config.admin_it_phone);
         if (!adminPhone) return { skipped: true, reason: 'no_admin_phone' };
         if (!this.whatsappService?.isConnected() || typeof this.whatsappService.sendDirectMessage !== 'function') {
@@ -1331,7 +2370,7 @@ class SiCepuService {
         }
     }
 
-    async handleWhatsAppConnectionEvent(event = {}) {
+    async handleWhatsAppConnectionEvent(event = {}, now = new Date()) {
         if (!event || !event.type) return;
         const config = this.getConfig();
         if (event.type === 'connected' || event.type === 'reconnected') {
@@ -1344,13 +2383,15 @@ class SiCepuService {
                     this.groupMembershipError = err.message || 'Bot tidak dapat mengakses grup tujuan';
                     await this.notifyAdminHealth(
                         'group_access',
-                        `⚠️ *[Si Cepu · Akses Grup Bermasalah]*\nBot gagal membaca anggota grup *${config.group_name || config.group_jid}*.\nDetail: ${this.groupMembershipError}\nPastikan bot masih menjadi anggota grup.`
+                        `⚠️ *[Si Cepu · Akses Grup Bermasalah]*\nBot gagal membaca anggota grup *${config.group_name || config.group_jid}*.\nDetail: ${this.groupMembershipError}\nPastikan bot masih menjadi anggota grup.`,
+                        { now }
                     ).catch(() => {});
                 }
             }
-            if (config.enabled && config.auto_send_enabled) {
+            if (config.enabled && config.auto_send_enabled && this.isEffectiveWorkday(todayJakarta(now), config)) {
                 try {
-                    await this.checkScheduledSlots(new Date(), { allowCatchUp: true });
+                    await this.flushOutbox(now);
+                    await this.checkScheduledSlots(now, { allowCatchUp: true });
                 } catch (err) {
                     this.logger.warn('[SiCepu-CatchUp] Gagal jalankan catch-up slot saat reconnect:', err.message);
                 }
@@ -1359,16 +2400,17 @@ class SiCepuService {
                 const attempts = Number(event.attempts || 0);
                 return this.notifyAdminHealth(
                     'wa_reconnect',
-                    `ℹ️ *[Si Cepu · WhatsApp Pulih]*\nKoneksi WhatsApp tersambung kembali${attempts > 0 ? ` setelah ${attempts}x percobaan ulang` : ''}. Bot Si Cepu kembali aktif memantau.`
+                    `ℹ️ *[Si Cepu · WhatsApp Pulih]*\nKoneksi WhatsApp tersambung kembali${attempts > 0 ? ` setelah ${attempts}x percobaan ulang` : ''}. Bot Si Cepu kembali aktif memantau.`,
+                    { now }
                 );
             }
             return { ok: true, groupMembershipError: this.groupMembershipError };
         }
         if (event.type === 'disconnected' || event.type === 'logged_out' || event.type === 'conflict') {
-            if (!this.waDisconnectedSinceMs) this.waDisconnectedSinceMs = Date.now();
+            if (!this.waDisconnectedSinceMs) this.waDisconnectedSinceMs = now.getTime();
             if (event.type === 'logged_out' || event.type === 'conflict') {
                 this.logger.warn(`[SiCepu-WA] Sesi WhatsApp ${event.type}; scan QR/pairing ulang diperlukan di NatunaSakti.`);
-                await this.checkWaOfflineFallbackAlert(new Date(), { immediate: true, reason: event.type }).catch(() => {});
+                await this.checkWaOfflineFallbackAlert(now, { immediate: true, reason: event.type }).catch(() => {});
             }
         }
     }
@@ -1377,6 +2419,9 @@ class SiCepuService {
         const config = this.getConfig();
         const url = String(config.wa_offline_webhook_url || '').trim();
         if (!url) return { skipped: true, reason: 'no_webhook_url' };
+        if (!immediate && !this.isEffectiveWorkday(todayJakarta(now), config)) {
+            return { skipped: true, reason: 'off_day' };
+        }
         if (this.whatsappService?.isConnected()) {
             this.waDisconnectedSinceMs = null;
             return { skipped: true, reason: 'wa_connected' };
@@ -1433,10 +2478,10 @@ class SiCepuService {
     async checkSyncMonitorHealth({ syncReportsDir = null, fetchMisStatus = null, now = new Date(), forceCheck = false } = {}) {
         const today = todayJakarta(now);
         const hhmm = currentTimeJakarta(now);
-        if (!forceCheck && (!isWorkday(today, isHoliday) || hhmm < '07:30' || hhmm > '08:30')) {
+        const config = this.getConfig();
+        if (!forceCheck && (!this.isEffectiveWorkday(today, config) || hhmm < '07:30' || hhmm > '08:30')) {
             return { skipped: true, reason: 'outside_window' };
         }
-        const config = this.getConfig();
         if (!normalizePhone(config.admin_it_phone)) {
             return { skipped: true, reason: 'no_admin_phone' };
         }
@@ -1546,6 +2591,9 @@ class SiCepuService {
 
     async notifyScheduledSyncResult({ id = null, report = null, now = new Date() } = {}) {
         if (!report || report.trigger !== 'cron') return { ok: true, notified: false };
+        if (!this.isEffectiveWorkday(todayJakarta(now), this.getConfig())) {
+            return { ok: true, notified: false, skipped: 'off_day' };
+        }
         const failedStages = (report.stages || []).filter(s => s && s.status === 'failed');
         if (failedStages.length === 0) return { ok: true, notified: false };
         const labels = { ma: 'MA', pt: 'PT-Kepri', web: 'Web SIPP', mis: 'MIS Badilum' };
@@ -1592,7 +2640,7 @@ class SiCepuService {
                 }
             } catch {}
         }
-        return this.notifyAdminHealth('mis_reset_done', lines.join('\n'), { now, minIntervalMs: 60000 });
+        return this.notifyAdminHealth('mis_reset_done', lines.join('\n'), { now, minIntervalMs: 60000, allowOnOffDay: true });
     }
 
     _lookupLocalCaseIds(nomorList = []) {
@@ -1648,7 +2696,8 @@ class SiCepuService {
         if (!row) {
             const empty = evaluateComprehensiveAudit({ groups: {} }, config.audit_rules, {
                 today: todayJakarta(now),
-                currentTime: currentTimeJakarta(now)
+                currentTime: currentTimeJakarta(now),
+                isHolidayFn: this._isHolidayFn(config)
             });
             return { hasSnapshot: false, checkedAt: null, error: null, ...empty };
         }
@@ -1660,7 +2709,8 @@ class SiCepuService {
         }
         const evaluated = evaluateComprehensiveAudit(raw, config.audit_rules, {
             today: todayJakarta(now),
-            currentTime: currentTimeJakarta(now)
+            currentTime: currentTimeJakarta(now),
+            isHolidayFn: this._isHolidayFn(config)
         });
         const caseMap = this._lookupLocalCaseIds([
             ...evaluated.byCase.map(c => c.nomor_perkara),
@@ -1772,10 +2822,11 @@ class SiCepuService {
 
     getOverview(targetDate = null, now = new Date()) {
         const today = todayJakarta(now);
-        const prev = previousWorkday(today, isHoliday);
-        const selectedDate = isValidIsoDate(targetDate) ? targetDate : today;
         const config = this.getConfig();
+        const prev = previousWorkday(today, this._isHolidayFn(config));
+        const selectedDate = isValidIsoDate(targetDate) ? targetDate : today;
         const contacts = this.listContacts();
+        const holidayList = this.listHolidays(now);
 
         const snapshot = this._evaluateDateSnapshot(selectedDate, config, contacts, now);
         const todayEval = selectedDate === today ? snapshot : this._evaluateDateSnapshot(today, config, contacts, now);
@@ -1802,7 +2853,13 @@ class SiCepuService {
             selectedDate,
             today,
             prevWorkday: prev,
-            isTodayWorkday: isWorkday(today, isHoliday),
+            isTodayWorkday: this.isEffectiveWorkday(today, config),
+            todayHoliday: this.getHolidayInfo(today, config),
+            holidaySummary: {
+                total: holidayList.counts.total,
+                customCount: holidayList.counts.custom,
+                nextHoliday: holidayList.nextHoliday
+            },
             currentTimeWib: currentTimeJakarta(now),
             snapshot,
             audit,
@@ -1891,12 +2948,23 @@ class SiCepuService {
                 reason: `Mode jeda/maintenance aktif s.d. ${formatShortIndoDate(cfg.paused_until_date)}${cfg.pause_reason ? ` (${cfg.pause_reason})` : ''}.`
             };
         }
-        if (!isWorkday(today, isHoliday)) {
+        if (!this.isEffectiveWorkday(today, cfg)) {
+            const hol = this.getHolidayInfo(today, cfg);
+            const label = hol
+                ? hol.tipe === 'cuti'
+                    ? 'Hari Ini Cuti Bersama'
+                    : hol.tipe === 'custom'
+                        ? 'Hari Ini Libur Lokal'
+                        : 'Hari Ini Libur Nasional'
+                : 'Hari Ini Akhir Pekan';
+            const reason = hol
+                ? `Tanggal ${formatShortIndoDate(today)} (${hol.nama}) bukan hari kerja PN. Pengiriman otomatis senyap total; pastikan dulu sebelum kirim manual.`
+                : `Tanggal ${formatShortIndoDate(today)} bukan hari kerja PN (akhir pekan). Pengiriman otomatis senyap total; pastikan dulu sebelum kirim manual.`;
             return {
                 isWarning: true,
                 code: 'non_workday',
-                label: 'Hari Ini Libur / Akhir Pekan',
-                reason: `Tanggal ${formatShortIndoDate(today)} bukan hari kerja PN. Pengiriman otomatis dijeda, pastikan dulu sebelum kirim manual.`
+                label,
+                reason
             };
         }
         if (hhmm < cfg.work_start_hour || hhmm > cfg.work_end_hour) {
@@ -1912,8 +2980,9 @@ class SiCepuService {
 
     resolveTargetDate({ targetDate = null, slotId = null, scope = null } = {}, now = new Date()) {
         const today = todayJakarta(now);
-        const prev = previousWorkday(today, isHoliday);
         const config = this.getConfig();
+        const holidayFn = this._isHolidayFn(config);
+        const prev = previousWorkday(today, holidayFn);
         const slot = slotId ? config.slots.find(s => s.id === slotId) : null;
         const slotTime = slot?.time || currentTimeJakarta(now);
         const effectiveScope = scope || slot?.scope || (isValidIsoDate(targetDate) && targetDate === prev ? 'prev_workday' : 'today');
@@ -1927,7 +2996,7 @@ class SiCepuService {
             return { targetDate: today, slotLabel: slot?.label || 'Pantauan Kritis Pimpinan', scope: 'critical_only', slotTime };
         }
         if (effectiveScope === 'tomorrow') {
-            const nextWork = addWorkdaysIso(today, 1, isHoliday);
+            const nextWork = addWorkdaysIso(today, 1, holidayFn);
             return { targetDate: nextWork, slotLabel: slot?.label || 'Agenda & Tenggat Besok', scope: 'tomorrow', slotTime };
         }
         if (effectiveScope === 'bas_only') {
@@ -2676,7 +3745,7 @@ class SiCepuService {
         }
 
         if (resolved.scope === 'tomorrow') {
-            const nextWork = resolved.targetDate || addWorkdaysIso(todayJakarta(now), 1, isHoliday);
+            const nextWork = resolved.targetDate || addWorkdaysIso(todayJakarta(now), 1, this._isHolidayFn(config));
             const rawEvalData = this._evaluateDateSnapshot(nextWork, config, contacts, now);
             const rawAuditEval = this._evaluateAuditSnapshot(config, contacts, now);
             const hearings = rawEvalData.hearings || [];
@@ -3261,9 +4330,12 @@ class SiCepuService {
         };
     }
 
-    async _deliverGroupAlert({ groupJid, alert, quoted = null }) {
-        const deliverOpts = quoted ? { quoted } : {};
+    async _deliverGroupAlert({ groupJid, alert, quoted = null, priority = 'normal' }) {
+        const deliverOpts = { ...(quoted ? { quoted } : {}), priority };
+        const nowMs = Date.now();
+        const circuitOpen = this.mediaCircuitOpenUntilMs > nowMs;
         if (
+            !circuitOpen &&
             alert.format === 'image' &&
             typeof this.whatsappService?.sendGroupImage === 'function' &&
             typeof this.imageRenderer === 'function' &&
@@ -3286,13 +4358,17 @@ class SiCepuService {
                         p.buffer,
                         pageCaption,
                         pageMentions,
-                        i === 0 ? deliverOpts : {}
+                        i === 0 ? deliverOpts : { priority }
                     );
+                    if (res?.messageId && Array.isArray(alert.activeCases) && alert.activeCases.length > 0) {
+                        this._rememberBotMessage(res.messageId, groupJid, alert.targetDate || todayJakarta(new Date()), alert.activeCases);
+                    }
                     if (i === 0) {
                         firstMessageId = res.messageId;
                         firstRawMessage = res.rawMessage || null;
                     }
                 }
+                this.consecutiveMediaFailures = 0;
                 return {
                     messageId: firstMessageId,
                     rawMessage: firstRawMessage,
@@ -3301,10 +4377,18 @@ class SiCepuService {
                     messageText: firstCaption
                 };
             } catch (err) {
+                this.consecutiveMediaFailures += 1;
+                if (this.consecutiveMediaFailures >= 2) {
+                    this.mediaCircuitOpenUntilMs = Date.now() + 15 * 60000;
+                    this.logger.warn('[SiCepu-WA] Circuit breaker media PNG terbuka 15 menit setelah 2x gagal.');
+                }
                 this.logger.error('[SiCepu-WA] Gagal render/kirim gambar, fallback ke teks:', err.message);
             }
         }
         const res = await this.whatsappService.sendGroupMessage(groupJid, alert.text, alert.mentions || [], deliverOpts);
+        if (res?.messageId && Array.isArray(alert.activeCases) && alert.activeCases.length > 0) {
+            this._rememberBotMessage(res.messageId, groupJid, alert.targetDate || todayJakarta(new Date()), alert.activeCases);
+        }
         return { messageId: res.messageId, rawMessage: res.rawMessage || null, deliveryMode: 'text', pageCount: 0, messageText: alert.text };
     }
 
@@ -3498,9 +4582,10 @@ class SiCepuService {
         error = null,
         fingerprint = null,
         casesJson = null,
-        providerMessageId = null
+        providerMessageId = null,
+        sentAt: sentAtOverride = null
     }) {
-        const sentAt = new Date().toISOString();
+        const sentAt = sentAtOverride || new Date().toISOString();
         const serializedMsgId =
             providerMessageId == null
                 ? null
@@ -3566,6 +4651,9 @@ class SiCepuService {
         const effectiveSlotLabel = slotLabel || resolved.slotLabel;
 
         if (triggerType === 'scheduled') {
+            if (!this.isEffectiveWorkday(todayJakarta(now), config)) {
+                return { skipped: true, reason: 'off_day', targetDate: resolved.targetDate, slotId };
+            }
             const already = this.db
                 .prepare(
                     `SELECT id FROM sicepu_alert_logs
@@ -3576,8 +4664,15 @@ class SiCepuService {
             if (already) {
                 return { skipped: true, reason: 'already_sent', targetDate: resolved.targetDate, slotId };
             }
+            const lockKey = `${resolved.targetDate}:${slotId}`;
+            if (this.activeSlotLocks.has(lockKey)) {
+                return { skipped: true, reason: 'slot_in_flight', targetDate: resolved.targetDate, slotId };
+            }
+            this.activeSlotLocks.add(lockKey);
         }
 
+        const scheduledLockKey = triggerType === 'scheduled' ? `${resolved.targetDate}:${slotId}` : null;
+        try {
         if (!config.group_jid) {
             throw new Error('Grup tujuan WhatsApp (SATGAS SIPP) belum dipilih di pengaturan Si Cepu.');
         }
@@ -3592,7 +4687,16 @@ class SiCepuService {
                     groupName: config.group_name,
                     status: 'failed',
                     messageText: '',
-                    error: 'WhatsApp belum terhubung'
+                    error: 'WhatsApp belum terhubung',
+                    sentAt: now.toISOString()
+                });
+                this._enqueueOutbox({
+                    targetDate: resolved.targetDate,
+                    slotId,
+                    slotLabel: effectiveSlotLabel,
+                    scope: resolved.scope,
+                    error: 'WhatsApp belum terhubung',
+                    now
                 });
             }
             throw new Error('WhatsApp belum terhubung. Scan QR code terlebih dahulu di tab WhatsApp & Grup.');
@@ -3837,10 +4941,14 @@ class SiCepuService {
             });
             throw err;
         }
+        } finally {
+            if (scheduledLockKey) this.activeSlotLocks.delete(scheduledLockKey);
+        }
     }
 
     async _sendAfternoonDmEscalations({ resolved, config, contacts, now = new Date() }) {
         const today = resolved.targetDate || todayJakarta(now);
+        if (!this.isEffectiveWorkday(today, config)) return [];
         const evalData = this._evaluateDateSnapshot(today, config, contacts, now);
         const auditEval = this._evaluateAuditSnapshot(config, contacts, now);
         const snoozedMap = this._getSnoozedMap(today);
@@ -3926,7 +5034,7 @@ class SiCepuService {
         if (config.paused_until_date && today <= config.paused_until_date) {
             return [{ skipped: true, reason: 'paused_maintenance', pausedUntil: config.paused_until_date }];
         }
-        if (!isWorkday(today, isHoliday)) return [];
+        if (!this.isEffectiveWorkday(today, config)) return [];
         const hhmm = currentTimeJakarta(now);
         const toMinutes = val => {
             const m = /^(\d{2}):(\d{2})$/.exec(String(val || ''));
@@ -3934,6 +5042,7 @@ class SiCepuService {
         };
         const nowMin = toMinutes(hhmm);
         const jakartaWeekday = new Date(`${today}T12:00:00Z`).getUTCDay();
+        const backoffMinutes = [2, 5, 10, 15];
         const matching = (config.slots || []).filter(slot => {
             if (!slot.enabled) return false;
             if (Array.isArray(slot.days) && slot.days.length > 0 && !slot.days.includes(jakartaWeekday)) {
@@ -3952,14 +5061,18 @@ class SiCepuService {
                     .get(today, slot.id);
                 if (alreadyDone) return false;
                 if (allowCatchUp) return true;
-                const hadFail = this.db
+                const failRows = this.db
                     .prepare(
-                        `SELECT id FROM sicepu_alert_logs
+                        `SELECT sent_at FROM sicepu_alert_logs
                          WHERE target_date = ? AND slot_id = ? AND trigger_type = 'scheduled' AND status = 'failed'
-                         LIMIT 1`
+                         ORDER BY id DESC`
                     )
-                    .get(today, slot.id);
-                return Boolean(hadFail);
+                    .all(today, slot.id);
+                if (failRows.length === 0 || failRows.length > backoffMinutes.length) return false;
+                const requiredWaitMin = backoffMinutes[Math.min(failRows.length - 1, backoffMinutes.length - 1)];
+                const lastFailMs = Date.parse(failRows[0].sent_at || '');
+                if (!Number.isFinite(lastFailMs)) return true;
+                return (now.getTime() - lastFailMs) >= requiredWaitMin * 60000;
             }
             return false;
         });
@@ -3986,6 +5099,9 @@ class SiCepuService {
         const config = this.getConfig();
         if (!config.enabled || !config.auto_send_enabled || !config.notify_all_clear) return { skipped: true, reason: 'disabled' };
         const today = todayJakarta(now);
+        if (!this.isEffectiveWorkday(today, config)) {
+            return { skipped: true, reason: 'off_day' };
+        }
         if (config.paused_until_date && today <= config.paused_until_date) {
             return { skipped: true, reason: 'paused_maintenance', pausedUntil: config.paused_until_date };
         }
@@ -4145,7 +5261,7 @@ class SiCepuService {
 
     _buildSingleCaseInspection({ caseQuery, config, contacts, now = new Date(), isVerify = false, sippSyncError = null }) {
         const today = todayJakarta(now);
-        const prev = previousWorkday(today, isHoliday);
+        const prev = previousWorkday(today, this._isHolidayFn(config));
         const evalData = this._evaluateDateSnapshot(today, config, contacts, now);
         const prevEvalData = this._evaluateDateSnapshot(prev, config, contacts, now);
         const auditEval = this._evaluateAuditSnapshot(config, contacts, now);
@@ -4445,11 +5561,14 @@ class SiCepuService {
         };
     }
 
-    async _deliverReply({ targetJid, isDirect = false, alert, quoted = null }) {
+    async _deliverReply({ targetJid, isDirect = false, alert, quoted = null, priority = 'high' }) {
         if (!isDirect) {
-            return this._deliverGroupAlert({ groupJid: targetJid, alert, quoted });
+            return this._deliverGroupAlert({ groupJid: targetJid, alert, quoted, priority });
         }
+        const nowMs = Date.now();
+        const circuitOpen = this.mediaCircuitOpenUntilMs > nowMs;
         if (
+            !circuitOpen &&
             alert.format === 'image' &&
             typeof this.whatsappService?.sendDirectImage === 'function' &&
             typeof this.imageRenderer === 'function' &&
@@ -4465,17 +5584,28 @@ class SiCepuService {
                 for (let i = 0; i < pages.length; i += 1) {
                     const p = pages[i];
                     const pageCaption = i === 0 ? firstCaption : '';
-                    const res = await this.whatsappService.sendDirectImage(targetJid, p.buffer, pageCaption);
+                    const res = await this.whatsappService.sendDirectImage(targetJid, p.buffer, pageCaption, { priority });
+                    if (res?.messageId && Array.isArray(alert.activeCases) && alert.activeCases.length > 0) {
+                        this._rememberBotMessage(res.messageId, targetJid, alert.targetDate || todayJakarta(new Date()), alert.activeCases);
+                    }
                     if (i === 0) firstMessageId = res?.messageId || null;
                 }
+                this.consecutiveMediaFailures = 0;
                 return { messageId: firstMessageId, deliveryMode: 'image', pageCount: pages.length, messageText: firstCaption };
             } catch (err) {
+                this.consecutiveMediaFailures += 1;
+                if (this.consecutiveMediaFailures >= 2) {
+                    this.mediaCircuitOpenUntilMs = Date.now() + 15 * 60000;
+                }
                 this.logger.warn('[SiCepu-DM] Fallback teks balasan DM:', err.message);
             }
         }
         const res = typeof this.whatsappService?.sendDirectMessage === 'function'
-            ? await this.whatsappService.sendDirectMessage(targetJid, alert.text)
-            : await this.whatsappService.sendGroupMessage(targetJid, alert.text, [], quoted ? { quoted } : {});
+            ? await this.whatsappService.sendDirectMessage(targetJid, alert.text, { priority })
+            : await this.whatsappService.sendGroupMessage(targetJid, alert.text, [], quoted ? { quoted, priority } : { priority });
+        if (res?.messageId && Array.isArray(alert.activeCases) && alert.activeCases.length > 0) {
+            this._rememberBotMessage(res.messageId, targetJid, alert.targetDate || todayJakarta(new Date()), alert.activeCases);
+        }
         return { messageId: res?.messageId || null, deliveryMode: 'text', pageCount: 0, messageText: alert.text };
     }
 
@@ -4503,7 +5633,7 @@ class SiCepuService {
         };
     }
 
-    async handleIncomingCommand({ remoteJid, senderJid, senderAltJid = null, text, messageKey = null, rawMessage = null, isReplyToBot = false, mentionedJids = [] } = {}, now = new Date()) {
+    async handleIncomingCommand({ remoteJid, senderJid, senderAltJid = null, text, messageKey = null, rawMessage = null, isReplyToBot = false, quotedStanzaId = null, mentionedJids = [] } = {}, now = new Date()) {
         const config = this.getConfig();
         if (!config.bot_commands_enabled) return { ignored: true, reason: 'disabled' };
 
@@ -4545,11 +5675,22 @@ class SiCepuService {
         const adminPhone = normalizePhone(config.admin_it_phone);
         const isAdminSender = Boolean(senderPhone && adminPhone && senderPhone === adminPhone);
         const nowMs = now.getTime();
+        const isQuietOffDay = !isDirectChat && this.isQuietHoursOrOffDay(now, config);
+        const routeViaDmQuiet = Boolean(isQuietOffDay && senderPhone && typeof this.whatsappService?.sendDirectMessage === 'function');
+        const effectiveIsDirect = isDirectChat || routeViaDmQuiet;
+        const effectiveTargetJid = effectiveIsDirect ? (senderPhone || remoteJid) : config.group_jid;
+        const quietSuffix = isQuietOffDay && !routeViaDmQuiet ? `\n_Luar jam kerja/hari libur · data SIPP terakhir._` : '';
         const sendTextReply = async (msg, mentions = []) => {
-            if (isDirectChat && typeof this.whatsappService?.sendDirectMessage === 'function') {
-                return this.whatsappService.sendDirectMessage(targetJid, msg);
+            const finalMsg = `${msg}${quietSuffix}`;
+            if (effectiveIsDirect && typeof this.whatsappService?.sendDirectMessage === 'function') {
+                return this.whatsappService.sendDirectMessage(effectiveTargetJid, finalMsg, { priority: 'high' });
             }
-            return this.whatsappService.sendGroupMessage(config.group_jid, msg, mentions, rawMessage ? { quoted: rawMessage } : {});
+            return this.whatsappService.sendGroupMessage(
+                config.group_jid,
+                finalMsg,
+                mentions,
+                rawMessage ? { quoted: rawMessage, priority: 'high' } : { priority: 'high' }
+            );
         };
         const react = async emoji => {
             if (typeof this.whatsappService?.sendReaction === 'function' && messageKey?.id) {
@@ -4704,9 +5845,9 @@ class SiCepuService {
         }
         const tokens = rawArg ? rawArg.split(/\s+/) : [];
         const rawSub = (tokens[0] || '').toLowerCase();
-        const rawRest = tokens.slice(1).join(' ').trim();
-        const isOkVerifyAlias = ['ok', 'oke', 'sudah', 'sdh', 'udh', 'dah', 'beres', 'done', 'selesai', 'cek'].includes(rawSub) && tokens.length >= 2 && !/^semua$/i.test(rawRest);
-        const isBareSudahAlias =
+        let rawRest = tokens.slice(1).join(' ').trim();
+        let isOkVerifyAlias = ['ok', 'oke', 'sudah', 'sdh', 'udh', 'dah', 'beres', 'done', 'selesai', 'cek'].includes(rawSub) && tokens.length >= 2 && !/^semua$/i.test(rawRest);
+        let isBareSudahAlias =
             (['sudah', 'sdh', 'udh', 'dah', 'beres', 'done', 'selesai', 'clear', 'sudah_saya'].includes(rawSub) && tokens.length === 1) ||
             (['sudah', 'sdh', 'udh', 'dah', 'beres', 'aman'].includes(rawSub) && /^semua$/i.test(rawRest));
         let sub = rawSub;
@@ -4750,10 +5891,74 @@ class SiCepuService {
 
         const today = todayJakarta(now);
 
-        await react('⏳');
-        await typing(true);
+        // #24 Contextual reply-to-bot: bare sudah / emoji on a 1-case bot card verifies that exact case
+        if (isReplyToBot && quotedStanzaId && isBareSudahAlias) {
+            const ctx = this._lookupBotMessageCases(quotedStanzaId, now);
+            if (ctx && Array.isArray(ctx.cases) && ctx.cases.length === 1) {
+                isBareSudahAlias = false;
+                isOkVerifyAlias = true;
+                tokens.splice(0, tokens.length, 'ok', ctx.cases[0]);
+                rawRest = ctx.cases[0];
+                sub = 'ok';
+            }
+        }
+        // Refresh cooldown key if contextual reply resolved to a single case
+        const effectiveCmdKey = isOkVerifyAlias && tokens[0] === 'ok' ? `ok:${normalizeCaseKey(rawRest)}` : cmdKey;
+        if (effectiveCmdKey !== cmdKey) {
+            const lastCaseAt = this.commandCooldowns.get(`${senderKey}:${effectiveCmdKey}`) || 0;
+            if (nowMs - lastCaseAt < 15000) {
+                return { ignored: true, reason: 'cooldown', command: effectiveCmdKey };
+            }
+            this.commandCooldowns.set(`${senderKey}:${effectiveCmdKey}`, nowMs);
+        }
+
+        // #5 Non-blocking reaction & typing indicator so SIPP query starts immediately
+        void react('⏳');
+        void typing(true);
 
         try {
+            if (sub === 'libur') {
+                if (!isAdminSender) {
+                    const res = await sendTextReply('Perintah `!cepu libur` khusus Admin IT.');
+                    void react('❌');
+                    return { replied: true, command: 'libur', denied: true, messageId: res.messageId };
+                }
+                const targetLibur = tokens[1] || '';
+                const reason = tokens.slice(2).join(' ').trim() || 'Libur / Cuti Bersama';
+                if (!isValidIsoDate(targetLibur)) {
+                    const list = (config.custom_holidays || []).map(h => `• ${h.tanggal} — ${h.nama}`).join('\n') || '_Belum ada libur tambahan._';
+                    const res = await sendTextReply(`Contoh: \`!cepu libur 2026-12-31 Cuti Bersama\`\n\n*Libur tambahan aktif:*\n${list}`);
+                    void react('✅');
+                    return { replied: true, command: 'libur_list', messageId: res.messageId };
+                }
+                const nextList = [
+                    ...(config.custom_holidays || []).filter(h => h.tanggal !== targetLibur),
+                    { tanggal: targetLibur, nama: reason }
+                ];
+                this.updateConfig({ custom_holidays: nextList });
+                const res = await sendTextReply(`📅 Tanggal *${targetLibur}* ditambahkan sebagai hari libur (*${reason}*). Bot tidak akan mengirim pengingat otomatis di tanggal tersebut.`);
+                void react('✅');
+                return { replied: true, command: 'libur', tanggal: targetLibur, messageId: res.messageId };
+            }
+
+            if (sub === 'batal-libur') {
+                if (!isAdminSender) {
+                    const res = await sendTextReply('Perintah `!cepu batal-libur` khusus Admin IT.');
+                    void react('❌');
+                    return { replied: true, command: 'batal_libur', denied: true, messageId: res.messageId };
+                }
+                const targetLibur = tokens[1] || '';
+                if (!isValidIsoDate(targetLibur)) {
+                    const res = await sendTextReply('Contoh: `!cepu batal-libur 2026-12-31`');
+                    void react('❌');
+                    return { replied: true, command: 'batal_libur', ok: false, messageId: res.messageId };
+                }
+                const nextList = (config.custom_holidays || []).filter(h => h.tanggal !== targetLibur);
+                this.updateConfig({ custom_holidays: nextList });
+                const res = await sendTextReply(`▶️ Libur tambahan *${targetLibur}* dihapus.`);
+                void react('✅');
+                return { replied: true, command: 'batal_libur', tanggal: targetLibur, messageId: res.messageId };
+            }
             if (cmdKey === 'help') {
                 const helpText = [
                     `*SI CEPU — Perintah Bot*`,
@@ -5090,7 +6295,10 @@ class SiCepuService {
                     summaryLines.push(`❓ Tidak ditemukan: ${notFoundCases.join(', ')}.`);
                 }
                 const res = await sendTextReply(summaryLines.join('\n') || 'Tidak ada perkara yang dapat dicek.');
-                await react(incompleteCases.length === 0 && cleanCases.length > 0 ? '🎉' : '✅');
+                void react(incompleteCases.length === 0 && cleanCases.length > 0 ? '🎉' : '✅');
+                if (cleanCases.length > 0 && incompleteCases.length === 0) {
+                    void this.scheduleDebouncedAllClear(now);
+                }
                 return {
                     replied: true,
                     command: 'multi_ok',
@@ -5105,14 +6313,14 @@ class SiCepuService {
                 const caseQuery = tokens.slice(1).join(' ').trim();
                 let syncErr = null;
                 try {
-                    await this.runCheck({ dates: [today], trigger: 'command', now });
+                    await this.runSingleCaseRefresh(caseQuery, today, now);
                 } catch (err) {
                     syncErr = err.message;
                     this.logger.error('[SiCepu-Bot] Refresh SIPP saat !cepu ok gagal:', err.message);
                 }
                 const freshConfig = this.getConfig();
                 const contacts = this.listContacts();
-                const prev = previousWorkday(today, isHoliday);
+                const prev = previousWorkday(today, this._isHolidayFn(freshConfig));
                 const evalData = this._evaluateDateSnapshot(today, freshConfig, contacts, now);
                 const prevEvalData = this._evaluateDateSnapshot(prev, freshConfig, contacts, now);
                 const auditEval = this._evaluateAuditSnapshot(freshConfig, contacts, now);
@@ -5147,12 +6355,13 @@ class SiCepuService {
                 if (inspection.findingCount === 0) {
                     const cleanMsg = `✅ *${inspection.nomor_perkara}* sudah lengkap di SIPP!`;
                     const res = await sendTextReply(cleanMsg);
-                    await react('🎉');
+                    void react('🎉');
+                    void this.scheduleDebouncedAllClear(now);
                     return {
                         replied: true,
                         command: 'ok',
                         found: true,
-                        isDirect: isDirectChat,
+                        isDirect: effectiveIsDirect,
                         nomor_perkara: inspection.nomor_perkara,
                         findingCount: 0,
                         deliveryMode: 'text',
@@ -5160,8 +6369,8 @@ class SiCepuService {
                     };
                 }
                 const res = await this._deliverReply({
-                    targetJid,
-                    isDirect: isDirectChat,
+                    targetJid: effectiveTargetJid,
+                    isDirect: effectiveIsDirect,
                     alert: inspection,
                     quoted: rawMessage
                 });
@@ -5212,7 +6421,8 @@ class SiCepuService {
                 if (personalAlert.findingCount === 0) {
                     const cleanMsg = `✅ Semua perkara tanggungan *${personalAlert.staffName}* sudah lengkap di SIPP!`;
                     const res = await sendTextReply(cleanMsg);
-                    await react('🎉');
+                    void react('🎉');
+                    void this.scheduleDebouncedAllClear(now);
                     return { replied: true, command: 'sudah_saya', matched: true, findingCount: 0, deliveryMode: 'text', messageId: res.messageId };
                 }
                 const personalCardPayload = this._buildPersonalCardPayload({ personalAlert, today, config: freshConfig, now });
@@ -5327,7 +6537,7 @@ class SiCepuService {
                 }
                 const freshConfig = this.getConfig();
                 const contacts = this.listContacts();
-                const prev = previousWorkday(today, isHoliday);
+                const prev = previousWorkday(today, this._isHolidayFn(freshConfig));
                 const evalData = this._evaluateDateSnapshot(today, freshConfig, contacts, now);
                 const prevEvalData = this._evaluateDateSnapshot(prev, freshConfig, contacts, now);
                 const auditEval = this._evaluateAuditSnapshot(freshConfig, contacts, now);
@@ -5515,10 +6725,10 @@ class SiCepuService {
             await react('✅');
             return { replied: true, command: sub || 'today', isDirect: isDirectChat, deliveryMode: res.deliveryMode, messageId: res.messageId, log };
         } catch (err) {
-            await react('❌');
+            void react('❌');
             throw err;
         } finally {
-            await typing(false);
+            void typing(false);
         }
     }
 

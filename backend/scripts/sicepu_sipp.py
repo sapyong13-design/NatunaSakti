@@ -158,8 +158,8 @@ def _fetch_staff_by_perkara(cursor, perkara_ids):
     }
 
 
-def read_sicepu_check(cursor, dates):
-    """Fetch hearings for target dates along with post-hearing EIS entry state and active staff."""
+def read_sicepu_check(cursor, dates, nomor_perkara=None):
+    """Fetch hearings for target dates (optionally filtered to one case) along with EIS entry state and active staff."""
     target_dates = _valid_dates(dates)
     open_col, has_keterangan = _detect_hearing_open_column(cursor)
     visibility_select = (
@@ -173,6 +173,14 @@ def read_sicepu_check(cursor, dates):
         else "NULL AS keterangan_sidang,"
     )
     placeholders = ", ".join(["%s"] * len(target_dates))
+    where_extra = ""
+    params = list(target_dates)
+    if nomor_perkara is not None:
+        clean_nomor = str(nomor_perkara).strip()
+        if not clean_nomor or len(clean_nomor) > 120:
+            raise ValueError("Invalid case number for Si Cepu single-case check")
+        where_extra = " AND p.nomor_perkara = %s"
+        params.append(clean_nomor)
     cursor.execute(
         f"""
         SELECT
@@ -335,10 +343,10 @@ def read_sicepu_check(cursor, dates):
             ) AS civil_party_count
         FROM perkara_jadwal_sidang j
         JOIN perkara p ON p.perkara_id = j.perkara_id
-        WHERE j.tanggal_sidang IN ({placeholders})
+        WHERE j.tanggal_sidang IN ({placeholders}){where_extra}
         ORDER BY j.tanggal_sidang ASC, j.jam_sidang ASC, j.id ASC
         """,
-        tuple(target_dates),
+        tuple(params),
     )
     hearings = cursor.fetchall()
     if not hearings:
@@ -352,6 +360,11 @@ def read_sicepu_check(cursor, dates):
         row["staff"] = staff_map.get(pid, {"panitera": [], "jurusita": [], "hakim": []})
 
     return {"dates": target_dates, "hearings": hearings}
+
+
+def read_sicepu_case(cursor, nomor_perkara, target_date):
+    """Fast single-case hearing + EIS entry state query for instant bot verification."""
+    return read_sicepu_check(cursor, [target_date], nomor_perkara=nomor_perkara)
 
 
 def read_sicepu_audit(cursor, today_iso):
