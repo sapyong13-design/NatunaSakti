@@ -289,22 +289,22 @@ html.ns-reduced-motion .ns-btn-primary.is-exporting::before {
 }
 
 .ns-toolbar-filters {
-    flex: 1 1 360px;
+    flex: 1 1 auto;
     flex-wrap: wrap;
 }
 
 .ns-report-toolbar-actions {
-    flex: 0 1 auto;
+    flex: 0 0 auto;
     justify-content: flex-end;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
 }
 
 .ns-filter-chip {
-    min-width: 148px;
+    min-width: 124px;
 }
 
 .ns-filter-chip-date {
-    min-width: 188px;
+    min-width: 164px;
 }
 
 .ns-chip-btn {
@@ -335,34 +335,64 @@ input:focus-visible,
 @media (max-width: 760px) {
     .ns-toolbar {
         align-items: stretch;
+        overflow: hidden;
+    }
+
+    .ns-report-toolbar-row {
+        flex-direction: column;
+        align-items: stretch;
+        width: 100%;
+        min-width: 0;
     }
 
     .ns-toolbar-filters {
+        flex: none;
         display: grid;
         grid-template-columns: repeat(2, minmax(0, 1fr));
         gap: 8px;
         width: 100%;
+        min-width: 0;
     }
 
     .ns-filter-chip,
     .ns-filter-chip-date {
+        min-width: 0 !important;
+        width: 100% !important;
+        max-width: 100%;
+    }
+
+    .ns-chip-btn {
         min-width: 0;
+        padding: 0 10px;
+        gap: 4px;
+        font-size: 0.8rem;
+    }
+
+    .ns-chip-year-input {
         width: 100%;
+        min-width: 0;
+        text-align: right;
     }
 
     .ns-report-toolbar-actions {
         width: 100%;
+        min-width: 0;
         display: grid;
         grid-template-columns: 40px minmax(0, 1fr) minmax(0, 1fr);
-        gap: 8px;
+        gap: 6px;
     }
 
     .ns-report-toolbar-actions .ns-btn {
         justify-content: center;
         width: 100%;
+        min-width: 0;
         min-height: 40px;
         height: 40px;
-        padding: 0 10px;
+        padding: 0 8px;
+        font-size: 0.78rem;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
     }
 
     .ns-report-toolbar-actions .ns-btn-icon {

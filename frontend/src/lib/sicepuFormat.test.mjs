@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { HOLIDAYS_2027, isHoliday } from './holidays.js'
 import {
+    ADMIN_BOT_COMMAND_DOCS,
     BOT_COMMAND_DOCS,
     buildBotCommandsGuideText,
     buildSingleCaseWaSummary,
@@ -135,10 +136,12 @@ test('formatWaPhonePreview, formatLogStatusMeta, and buildBotCommandsGuideText h
     assert.equal(failedMeta.triggerLabel, 'Bot !cepu')
     assert.equal(failedMeta.deliveryMode, 'Teks')
 
-    assert.equal(BOT_COMMAND_DOCS.length, 21)
+    assert.equal(BOT_COMMAND_DOCS.length, 5)
+    assert.equal(ADMIN_BOT_COMMAND_DOCS.length, 2)
     const guide = buildBotCommandsGuideText()
     assert.match(guide, /\*!cepu\*/)
-    assert.match(guide, /!cepu inzage/)
+    assert.match(guide, /\*!cepu sudah 62\*/)
+    assert.doesNotMatch(guide, /!cepu inzage/)
 })
 
 test('splitPersonNameAndTitles, humanizeOperationalError, buildSingleCaseWaSummary, and formatRelativeCheckAge work cleanly', () => {

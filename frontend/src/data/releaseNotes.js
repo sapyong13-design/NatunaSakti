@@ -1,4 +1,4 @@
-export const CURRENT_VERSION = 'v0.2.6'
+export const CURRENT_VERSION = 'v0.3.0'
 
 export const APP_CREDITS = {
     author: 'Faris',
@@ -15,6 +15,12 @@ export const APP_QUICK_NOTES = {
             tag: 'DASHBOARD',
             title: 'Data Perkara & Leaderboard',
             desc: 'Memantau register perkara, statistik tahunan/bulanan, jadwal sidang, putusan, anonimisasi publikasi, serta Leaderboard Hakim & Panitera Pengganti.'
+        },
+        {
+            icon: 'wallet',
+            tag: 'ANGGARAN',
+            title: 'Realisasi Anggaran DIPA 01 & 03',
+            desc: 'Pantauan serapan DIPA 01 & DIPA 03 PN Natuna otomatis dari Google Drive tiap 10 menit lengkap dengan ringkasan eksekutif dan rincian per kegiatan.'
         },
         {
             icon: 'activity',
@@ -39,10 +45,24 @@ export const APP_QUICK_NOTES = {
 
 export const RELEASE_HISTORY = [
     {
-        version: 'v0.2.6',
-        date: '27 Desember 2026',
+        version: 'v0.3.0',
+        date: '28 Desember 2026',
         badge: 'Terbaru',
         badgeTone: 'accent',
+        summary: 'Hadirnya tab Realisasi Anggaran DIPA 01 & 03, penyederhanaan antarmuka & filter harian Bot WA Si Cepu, pemolesan kartu bukti PNG dengan sorotan merah deadline BHT hari ini, serta optimasi performa dan penyempurnaan UI/UX global Desktop & Mobile.',
+        changes: [
+            { tag: 'BARU', tone: 'cobalt', text: 'Tab Realisasi Anggaran DIPA 01 & 03: sinkron otomatis tiap 10 menit dari Google Drive dengan parser PDF murni Node (tanpa dependensi baru), deteksi otomatis tahun/bulan, ringkasan eksekutif untuk pimpinan, perbandingan DIPA 01 vs DIPA 03, serta laci rincian kegiatan tanpa tombol ekspor ulang.' },
+            { tag: 'BARU', tone: 'cobalt', text: 'Si Cepu · Mode Tunggal, 5 Perintah Utama & Pratinjau Langsung: 3 kartu preset disederhanakan menjadi 1 Mode Card (Otomatis 08:00 & 15:00 vs Manual / Pantau) dengan alur visual Tuntas otomatis. Kalender & Rencana Aksi Bot kini menampilkan gelembung pratinjau pesan grup WA berisi gambar PNG asli beserta teksnya.' },
+            { tag: 'EIS', tone: 'success', text: 'Sidang & BHT Hari Ini Terpadu: seluruh jadwal sidang hari ini langsung tampil tanpa menunggu jam mulai lewat (only_after_hearing_time default nonaktif). Filter baru alarm_deadline_scope default Tepat Hari Ini Saja (due_today_only) agar hanya BHT & Inzage jatuh tempo hari ini yang tampil di Tab 1, !cepu, dan WA otomatis, sementara data lewat/mendatang tetap lengkap di tab Audit serta !cepu inzage / !cepu bht.' },
+            { tag: 'UI', tone: 'cyan', text: 'Pemolesan Kartu PNG Si Cepu: pil status simetris rata tengah, kolom temuan sejajar vertikal, kapitalisasi nama ruang & agenda dirapikan, format tanggal Indonesia singkat, serta penekanan merah mencolok (header, garis kiri 5px, badge & pil DEADLINE HARI INI) untuk BHT jatuh tempo hari ini.' },
+            { tag: 'PERF', tone: 'success', text: 'Optimasi Performa & Polish UI/UX Global: menghilangkan lag saat berganti Light/Dark Mode serta declutter menyeluruh di Dashboard, Realisasi Anggaran, Monitoring EIS, Si Cepu, dan Monitoring Sinkron untuk Desktop maupun Mobile.' }
+        ]
+    },
+    {
+        version: 'v0.2.6',
+        date: '27 Desember 2026',
+        badge: 'Rilis',
+        badgeTone: 'muted',
         summary: 'Peningkatan kelincahan & keandalan bot WA Si Cepu (25 upgrade teknis), pengaman hari libur & cuti bersama kedap di seluruh jalur otomatis, modal daftar libur SKB 2026–2027 & libur lokal, serta kalender mini simulasi rencana aksi bot jam demi jam.',
         changes: [
             { tag: 'BARU', tone: 'cobalt', text: '25 Peningkatan Teknis Bot WA Si Cepu: query 1 perkara cepat (--sicepu-case), LRU cache PNG & warm-up WASM saat boot, antrean WA 2-prioritas (balasan interaktif didahulukan), heartbeat deteksi zombie socket + auto-reconnect, cache versi Baileys 24 jam, listener perubahan anggota grup ter-debounce, pre-warm 2 menit sebelum slot, mutex per-slot, retry backoff [2, 5, 10, 15] menit, antrean outbox saat WA offline + auto-flush saat reconnect, circuit-breaker media PNG 15 menit, konteks 1 perkara via reply quotedStanzaId, pengalihan DM saat jam tenang, scheduler adaptif 5/10/30 menit dengan mutex terpisah, serta housekeeping mingguan Minggu 03:00 WIB dengan WAL checkpoint.' },

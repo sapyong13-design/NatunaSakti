@@ -315,7 +315,8 @@ function ariaSort(column) {
 .ns-table-scroll { overflow: auto; max-height: min(640px, 72vh); scrollbar-gutter: stable; scrollbar-color: var(--border) transparent; }
 .ns-data-table { width: 100%; min-width: 1020px; table-layout: fixed; border-spacing: 0; border-collapse: separate; font-size: 0.92rem; line-height: 1.45; color: var(--text); font-variant-numeric: tabular-nums; }
 .col-no { width: 38px; }.col-number { width: 248px; }.col-party { width: auto; }.col-kind { width: 154px; }.col-date { width: 110px; }.col-status { width: 146px; }.col-days { width: 68px; }.col-anon { width: 98px; }
-.ns-data-table th { position: sticky; top: 0; z-index: 3; text-align: left; background: color-mix(in srgb, var(--bg-2) 92%, var(--surface-2)); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); color: var(--text-2); font-size: 0.75rem; letter-spacing: 0.05em; text-transform: uppercase; font-weight: 700; padding: 11px 14px; box-shadow: inset 0 -1.5px 0 var(--border); white-space: nowrap; transition: box-shadow 160ms ease; }
+.ns-data-table th { position: sticky; top: 0; z-index: 3; text-align: left; background: var(--bg-2); color: var(--text-2); font-size: 0.75rem; letter-spacing: 0.05em; text-transform: uppercase; font-weight: 700; padding: 11px 14px; box-shadow: inset 0 -1.5px 0 var(--border); white-space: nowrap; transition: box-shadow 160ms ease; }
+[data-mode="light"] .ns-data-table th { background: #f2f6fc; }
 .ns-table-scroll.is-scrolled .ns-data-table th { box-shadow: inset 0 -1.5px 0 var(--border), 0 6px 14px -4px rgba(12, 27, 51, 0.24); }
 [data-mode="light"] .ns-data-table th { background: rgba(242, 246, 252, 0.94); }
 .ns-data-table td { padding: 12px 14px; border-bottom: 1px solid var(--border-soft, var(--border)); vertical-align: middle; }
@@ -325,7 +326,7 @@ function ariaSort(column) {
 .ns-sort-btn span { opacity: 0.45; font-size: 0.75rem; }
 .ns-sort-btn.is-active, .ns-sort-btn:hover { color: var(--accent); }
 .ns-sort-btn.is-active span { opacity: 1; }
-.ns-next-hearing { display: block; margin-top: 4px; font-size: 0.78rem; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ns-next-hearing { display: block; margin-top: 4px; font-size: 0.74rem; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 .ns-next-hearing.is-today { color: var(--warn, #b45309); font-weight: 600; }
 .ns-days.is-overdue { color: var(--danger, #dc2626); font-weight: 700; }
 .ns-data-row { height: 54px; cursor: pointer; animation: ns-p3-row-in 180ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both; animation-delay: calc(var(--row-idx, 0) * 18ms); transition: background-color 150ms var(--p3-ease, ease), box-shadow 150ms var(--p3-ease, ease); }
@@ -359,8 +360,8 @@ function ariaSort(column) {
 .ns-party-button { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; min-height: 0; margin-top: 2px; border: 0; padding: 1px 0; background: none; color: var(--text-3); font: inherit; font-size: 0.76rem; text-align: left; cursor: pointer; }
 .ns-party-role { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); }
 .ns-party-role-single { display: block; margin-top: 2px; font-size: 0.76rem; }
-.ns-party-more { display: inline-flex; align-items: center; flex-shrink: 0; gap: 2px; padding: 2px 8px; border-radius: 6px; background: var(--surface-2); border: 0; font-size: 0.75rem; font-weight: 600; color: var(--p3-text-accent, var(--accent)); transition: background-color 140ms ease; }
-.ns-party-button:hover .ns-party-more { border-color: var(--p3-cyan, var(--accent)); background: var(--p3-cobalt-soft, var(--accent-soft)); }
+.ns-party-more { display: inline-flex; align-items: center; flex-shrink: 0; gap: 2px; padding: 1px 4px; border-radius: 4px; background: transparent; border: 0; font-size: 0.74rem; font-weight: 600; color: var(--text-2); transition: color 140ms ease, background-color 140ms ease; }
+.ns-party-button:hover .ns-party-more { color: var(--p3-text-accent, var(--accent)); background: var(--p3-cobalt-soft, var(--accent-soft)); }
 .ns-classification { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; color: var(--text-2); font-size: 0.8rem; }
 .ns-date { font-family: var(--font-mono); font-size: 0.82rem; letter-spacing: -0.01em; color: var(--text-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ns-days { font-family: var(--font-mono); font-size: 0.84rem; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }

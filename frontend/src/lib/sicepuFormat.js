@@ -452,41 +452,28 @@ export function formatLogStatusMeta(log = {}) {
 }
 
 export const BOT_COMMAND_DOCS = [
-    { cmd: '!cepu', desc: 'Gambar bukti perkara belum update hari ini', primary: true },
-    { cmd: '!cepu saya', desc: 'Gambar bukti khusus tanggungan Anda', primary: true },
-    { cmd: '!cepu sudah 62', desc: 'Tarik ulang SIPP & cek bukti 1 perkara', primary: true },
-    { cmd: '!cepu tunda 62 alasan', desc: 'Tunda pengingat perkara 1 hari (snooze)', primary: true },
-    { cmd: '!cepu jadwal', desc: 'Daftar agenda jadwal sidang hari ini' },
-    { cmd: '!cepu bht', desc: 'Daftar BHT jatuh tempo & pasca-minutasi' },
-    { cmd: '!cepu inzage', desc: 'Status pemberitahuan inzage Banding/Kasasi/PK' },
-    { cmd: '!cepu tahanan', desc: 'Pantauan masa penahanan kritis' },
-    { cmd: '!cepu upaya', desc: 'Daftar upaya hukum aktif' },
-    { cmd: '!cepu sore', desc: 'Cek gabungan sore (sidang, BHT, inzage)' },
-    { cmd: '!cepu rekap', desc: 'Rekap kepatuhan entri mingguan' },
-    { cmd: '!cepu kritis', desc: 'Ringkasan khusus temuan kritis pimpinan' },
-    { cmd: '!cepu besok', desc: 'Jadwal sidang, BHT & tahanan besok' },
-    { cmd: '!cepu bas', desc: 'Filter khusus perkara belum unggah E-Doc BAS' },
-    { cmd: '!cepu putusan', desc: 'Filter khusus Putusan & Anonimisasi belum lengkap' },
-    { cmd: '!cepu cari <nama>', desc: 'Cari perkara dari nama terdakwa / pihak' },
-    { cmd: '!cepu batal 62', desc: 'Batalkan tunda (unsnooze) perkara dari WA' },
-    { cmd: '!cepu daftar <nama>', desc: 'Ajukan penautan nomor WA pegawai ke Admin' },
-    { cmd: '!cepu status', desc: 'Status kesehatan bot, SIPP & antrean WA' },
-    { cmd: '!cepu libur <tgl>', desc: 'Tambah/lihat tanggal libur atau cuti bersama (Admin)' },
-    { cmd: '!cepu 62', desc: 'Inspeksi bukti 1 nomor perkara tertentu' }
+    { cmd: '!cepu', desc: 'Gambar bukti tunggakan hari ini (Sidang, BHT & Inzage)', primary: true },
+    { cmd: '!cepu saya', desc: 'Gambar bukti khusus tanggungan Anda (atau japri DM)', primary: true },
+    { cmd: '!cepu sudah 62', desc: 'Tarik ulang SIPP & cek bukti perkara (atau reply gambar: sudah / 👍)', primary: true },
+    { cmd: '!cepu 62', desc: 'Cek detail bukti 1 nomor perkara tertentu', primary: true },
+    { cmd: '!cepu tunda 62 alasan', desc: 'Tunda pengingat 1–5 hari (!cepu batal 62 untuk membuka)', primary: true }
 ]
 
-export const PRIMARY_BOT_COMMAND_DOCS = BOT_COMMAND_DOCS.filter(item => item.primary)
+export const ADMIN_BOT_COMMAND_DOCS = [
+    { cmd: '!cepu status', desc: 'Cek kesehatan koneksi WA, SIPP & slot berikut' },
+    { cmd: '!cepu libur <tgl> <ket>', desc: 'Tambah/lihat tanggal libur atau cuti mendadak' }
+]
+
+export const PRIMARY_BOT_COMMAND_DOCS = BOT_COMMAND_DOCS
 
 export function buildBotCommandsGuideText() {
     const primaryLines = PRIMARY_BOT_COMMAND_DOCS.map(item => `• *${item.cmd}* — ${item.desc}`)
-    const extraCmds = BOT_COMMAND_DOCS.filter(item => !item.primary).map(item => `\`${item.cmd}\``).join(', ')
     return [
-        '*Panduan Bot WA Si Cepu — 4 Perintah Utama*',
+        '*Panduan Bot WA Si Cepu — 5 Perintah Utama*',
         '',
         ...primaryLines,
         '',
-        '💡 *Pintasan:* reply gambar bot dengan *sudah* / *sudah 62*, atau japri langsung ke nomor bot ini tanpa prefix `!cepu`.',
-        `_Perintah tambahan: ${extraCmds}_`
+        '💡 *Pintasan:* reply gambar bot dengan *sudah* / *sudah 62* / 👍, atau japri langsung ke nomor bot ini tanpa prefix `!cepu`.'
     ].join('\n')
 }
 

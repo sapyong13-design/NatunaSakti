@@ -1552,10 +1552,10 @@ html.ns-reduced-motion .ns-case-slide-down-leave-active {
     border-bottom: 1px solid var(--border);
 }
 
-.ns-detail-head > div {
+.ns-detail-head > div:not(.ns-sheet-handle):not(.ns-detail-head-actions) {
     position: relative;
     z-index: 1;
-    flex: 1;
+    flex: 1 1 auto;
     min-width: 0;
 }
 
@@ -2153,20 +2153,47 @@ html.ns-reduced-motion .ns-case-slide-down-leave-active {
         display: flex;
         justify-content: center;
         width: 100%;
-        flex-basis: 100%;
+        flex: 0 0 100%;
         padding: 0 0 8px;
         background: transparent;
         touch-action: none;
     }
 
     .ns-detail-head {
+        position: relative;
+        flex-shrink: 0;
         flex-wrap: wrap;
-        padding: 10px 16px 14px;
+        gap: 6px 10px;
+        padding: 10px 14px 14px;
+    }
+
+    .ns-detail-eyebrow {
+        padding-right: 132px;
+        min-height: 36px;
+        display: flex;
+        align-items: center;
+    }
+
+    .ns-detail-head > .ns-detail-head-actions {
+        position: absolute;
+        top: 28px;
+        right: 14px;
+        z-index: 3;
+        flex: 0 0 auto;
+        justify-content: flex-end;
+        align-items: center;
+        gap: 6px;
+    }
+
+    .ns-detail-pos-pill {
+        display: none;
     }
 
     .ns-detail-head-actions .ns-icon-btn {
         width: 36px;
         height: 36px;
+        min-width: 36px;
+        min-height: 36px;
     }
 
     .ns-detail-body {

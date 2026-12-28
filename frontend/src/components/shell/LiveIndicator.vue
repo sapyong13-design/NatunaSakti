@@ -24,7 +24,12 @@ const computedTitle = computed(() => {
 </script>
 
 <template>
-    <div class="ns-live" :class="{ 'is-syncing': syncing, [`is-${status}`]: !syncing }" :title="computedTitle">
+    <div
+        class="ns-live"
+        :class="{ 'is-syncing': syncing, [`is-${status}`]: !syncing }"
+        :title="computedTitle"
+        :aria-label="`Status sinkronisasi SIPP: ${computedTitle}`"
+    >
         <span class="ns-live-pulse">
             <span v-if="syncing" class="ns-sonar-ring" aria-hidden="true" />
             <span v-if="syncing" class="ns-sonar-ring is-delayed" aria-hidden="true" />
@@ -32,7 +37,9 @@ const computedTitle = computed(() => {
         </span>
         <Transition name="ns-slot-flip" mode="out-in">
             <span v-if="syncing" key="sync" class="ns-live-label">Syncing…</span>
-            <span v-else-if="status === 'ok'" key="clock" class="ns-live-time">{{ shortClock }}</span>
+            <span v-else-if="status === 'ok'" key="clock" class="ns-live-time">
+                <span class="ns-live-prefix">Sinkron </span>{{ shortClock }}
+            </span>
             <span v-else key="warn" class="ns-live-label">{{ label }}</span>
         </Transition>
         <template v-if="syncing || status !== 'ok'">
@@ -45,6 +52,9 @@ const computedTitle = computed(() => {
 <style scoped>
 .ns-live-pulse {
     position: relative;
+}
+@media (max-width: 1024px) {
+    .ns-live-prefix { display: none; }
 }
 .ns-sonar-ring {
     position: absolute;

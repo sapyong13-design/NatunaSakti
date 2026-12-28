@@ -180,6 +180,10 @@ export function getSiCepuBotPlanner({ month = null, date = null } = {}) {
     return request(`/planner${qs ? `?${qs}` : ''}`, { timeoutMs: 15000 })
 }
 
+export function previewSiCepuPlannerSlot(payload = {}, { signal = null } = {}) {
+    return request('/planner-preview', { method: 'POST', body: payload, timeoutMs: 45000, signal })
+}
+
 export function pingWaConnection() {
     return request('/wa/ping', { method: 'POST', timeoutMs: 12000 })
 }

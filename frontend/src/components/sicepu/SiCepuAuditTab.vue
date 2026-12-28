@@ -764,19 +764,24 @@ function groupCaseFindings(findings = []) {
                                 <div class="sc-meta-line">Permohonan {{ formatIsoDay(item.permohonanDate || item.permohonan_banding) }}</div>
                             </td>
                             <td data-label="Status & Tenggat">
-                                <span class="sc-badge" :class="item.severity === 'critical' ? 'is-danger' : 'is-warn-badge'">
+                                <span class="sc-badge sc-due-nowrap" :class="item.severity === 'critical' ? 'is-danger' : 'is-warn-badge'">
                                     {{
-                                        item.dueCountdownLabel ||
-                                        (item.stage === 'inzage_overdue'
-                                            ? `Lewat Inzage (${item.workdaysElapsed}/7hk)`
-                                            : `Hari ke-${item.workdaysElapsed}/7 hk`)
+                                        (item.dueCountdownLabel || '').includes('(')
+                                            ? item.dueCountdownLabel.split('(')[0].trim()
+                                            : (item.dueCountdownLabel ||
+                                                (item.stage === 'inzage_overdue'
+                                                    ? `Lewat Inzage (${item.workdaysElapsed}/7hk)`
+                                                    : `Hari ke-${item.workdaysElapsed}/7 hk`))
                                     }}
                                 </span>
+                                <div v-if="(item.dueCountdownLabel || '').includes('(')" class="sc-meta-line">
+                                    Batas: {{ item.dueCountdownLabel.split('(').slice(1).join('(').replace(/\)\s*$/, '').trim() }}
+                                </div>
                             </td>
                             <td data-label="Tindak Lanjut">
                                 <div class="sc-staff-col">
                                     <div v-for="(task, idx) in item.tasks" :key="idx" class="sc-meta-line">
-                                        • {{ task }}
+                                        <template v-if="(item.tasks?.length || 0) > 1">• </template>{{ task }}
                                     </div>
                                 </div>
                             </td>

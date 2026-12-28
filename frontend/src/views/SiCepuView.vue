@@ -40,8 +40,7 @@ import {
     verifyAdminPin
 } from '../lib/sicepuApi'
 import { formatRelativeCheckAge, formatTimestamp, humanizeOperationalError } from '../lib/sicepuFormat'
-
-const heroArtUrl = `${import.meta.env.BASE_URL}art/mahkamah-agung-hero.jpg`
+import CourtFacadeArt from '../components/art/CourtFacadeArt.vue'
 
 const VALID_TABS = ['pantauan', 'audit', 'statistik', 'pengaturan']
 
@@ -81,7 +80,7 @@ const statsData = shallowRef(null)
 
 const previewOpen = ref(false)
 const previewData = shallowRef(null)
-const previewScope = ref('today')
+const previewScope = ref('sidang_and_bht')
 const previewFormat = ref('image')
 const holidaysOpen = ref(false)
 const holidaysLoading = ref(false)
@@ -202,6 +201,11 @@ const summary = computed(() => snapshot.value?.summary || {
     byRule: {}
 })
 const audit = computed(() => overview.value?.audit || null)
+const dailyDeadlinesCount = computed(() => Number(overview.value?.dailyDeadlines?.totalCount || 0))
+const dailyTotalFindings = computed(() =>
+    Number(summary.value?.caseWithFindings || 0) +
+    (selectedDate.value === overview.value?.today ? dailyDeadlinesCount.value : 0)
+)
 const snoozes = computed(() => overview.value?.snoozes || [])
 const auditSummary = computed(() => audit.value?.summary || {
     totalFindings: 0,
@@ -611,7 +615,7 @@ async function loadPreviewForScope(scope, formatOverride = null) {
     previewFormat.value = targetFormat
     previewBusy.value = true
     try {
-        const isTodayScope = scope === 'today'
+        const isTodayScope = scope === 'today' || scope === 'sidang_and_bht'
         const data = await previewSiCepuAlert({
             targetDate: isTodayScope ? (selectedDate.value || overview.value?.today) : null,
             scope,
@@ -635,7 +639,7 @@ async function loadPreviewForFormat(format) {
 }
 
 async function openPreview(scopeOverride = null) {
-    const defaultScope = scopeOverride || (activeTab.value === 'audit' ? 'audit_all' : 'today')
+    const defaultScope = scopeOverride || (activeTab.value === 'audit' ? 'audit_all' : 'sidang_and_bht')
     const defaultFormat = overview.value?.config?.wa_format || 'image'
     previewFormat.value = defaultFormat
     previewOpen.value = true
@@ -646,7 +650,9 @@ async function handleSendManual() {
     sendBusy.value = true
     try {
         const res = await sendSiCepuAlert({
-            targetDate: previewScope.value === 'today' ? (previewData.value?.targetDate || selectedDate.value) : null,
+            targetDate: previewScope.value === 'today' || previewScope.value === 'sidang_and_bht'
+                ? (previewData.value?.targetDate || selectedDate.value)
+                : null,
             scope: previewScope.value,
             format: previewFormat.value,
             slotLabel: previewData.value?.slotLabel || 'Pengingat Manual Si Cepu'
@@ -868,18 +874,18 @@ onBeforeUnmount(() => {
 <template>
     <section class="sc-page" :class="{ 'is-reduced-motion': !motionEnabled }" aria-labelledby="sicepu-heading">
         <header class="sc-header" :class="{ 'ns-radar-scan-active': checking }">
-            <img :src="heroArtUrl" alt="" class="sc-header-art" aria-hidden="true" decoding="async" />
+            <CourtFacadeArt class="sc-header-art" />
             <div class="sc-header-left">
                 <div class="sc-title-row">
                     <h1 id="sicepu-heading" class="sc-title ns-title-kinetic">Si Cepu</h1>
                     <span
-                        v-if="snapshot?.hasSnapshot && summary.caseWithFindings > 0"
+                        v-if="snapshot?.hasSnapshot && dailyTotalFindings > 0"
                         class="sc-p3-stamp is-critical"
                     >
-                        {{ summary.caseWithFindings }} TEMUAN
+                        {{ dailyTotalFindings }} TEMUAN
                     </span>
                     <span
-                        v-else-if="snapshot?.hasSnapshot && summary.activeHearingCount > 0 && summary.findingCount === 0"
+                        v-else-if="snapshot?.hasSnapshot && summary.activeHearingCount > 0 && dailyTotalFindings === 0"
                         class="sc-p3-stamp is-clear"
                     >
                         TUNTAS · 0 TEMUAN
@@ -922,10 +928,11 @@ onBeforeUnmount(() => {
                     <button
                         type="button"
                         class="sc-meta-link-btn"
-                        title="Buka pengaturan jadwal alarm"
+                        :class="{ 'is-warn-txt': !overview?.config?.auto_send_enabled }"
+                        title="Buka pengaturan mode pengiriman bot WhatsApp"
                         @click="setActiveTab('pengaturan', 'jadwal')"
                     >
-                        {{ overview?.config?.auto_send_enabled ? 'Alarm Otomatis' : 'Mode Pantau' }}
+                        {{ overview?.config?.auto_send_enabled ? 'Alarm 08:00 & 15:00' : 'Mode Pantau (Auto-WA Mati)' }}
                     </button>
                     <button
                         type="button"
@@ -943,7 +950,7 @@ onBeforeUnmount(() => {
                         title="Pilih grup tujuan WhatsApp"
                         @click="setActiveTab('pengaturan', 'whatsapp')"
                     >
-                        · Grup belum dipilih
+                        <span class="sc-meta-sep" aria-hidden="true">· </span>Grup belum dipilih
                     </button>
                     <button
                         v-if="snoozes.length > 0"
@@ -952,7 +959,7 @@ onBeforeUnmount(() => {
                         title="Lihat perkara yang sedang ditunda hari ini"
                         @click="setActiveTab('pengaturan', 'jadwal')"
                     >
-                        · {{ snoozes.length }} ditunda
+                        <span class="sc-meta-sep" aria-hidden="true">· </span>{{ snoozes.length }} ditunda
                     </button>
                     <span
                         v-if="snapshot?.checkedAt || audit?.checkedAt"
@@ -961,7 +968,7 @@ onBeforeUnmount(() => {
                         :title="`Cek terakhir: ${formatTimestamp(snapshot?.checkedAt || audit?.checkedAt)}`"
                         aria-live="polite"
                     >
-                        · Cek {{ lastCheckMeta.label }}<template v-if="lastCheckMeta.isStale"> · Perlu cek ulang</template>
+                        <span class="sc-meta-sep" aria-hidden="true">· </span>Cek {{ lastCheckMeta.label }}<template v-if="lastCheckMeta.isStale"><span class="sc-meta-sep" aria-hidden="true"> · </span>Perlu cek ulang</template>
                     </span>
                 </div>
             </div>
@@ -998,9 +1005,9 @@ onBeforeUnmount(() => {
                 :aria-selected="activeTab === 'pantauan'"
                 @click="setActiveTab('pantauan')"
             >
-                <span class="sc-tab-label-full">Sidang Hari Ini</span>
+                <span class="sc-tab-label-full">Sidang &amp; BHT Hari Ini</span>
                 <span class="sc-tab-label-short">Hari Ini</span>
-                <span v-if="summary.caseWithFindings > 0" class="sc-tab-badge is-danger">{{ summary.caseWithFindings }}</span>
+                <span v-if="dailyTotalFindings > 0" class="sc-tab-badge is-danger">{{ dailyTotalFindings }}</span>
             </button>
             <button
                 type="button"

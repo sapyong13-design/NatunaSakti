@@ -61,7 +61,7 @@ function getSidangDates(row) {
                         <th class="ns-sticky-col ns-col-jenis">Jenis</th>
                         <th class="ns-sticky-col ns-col-nomor">Nomor Perkara</th>
                         <th class="ns-col-nama">Nama</th>
-                        <th>Anonimisasi</th>
+                        <th class="ns-col-anon" title="Anonimisasi">Anon.</th>
                         <th class="ns-col-jenis-detail">Jenis Perkara</th>
                         <th class="ns-col-tahun">Tahun</th>
                         <th class="ns-col-register">Tgl Register</th>
@@ -123,7 +123,7 @@ function getSidangDates(row) {
                                 :aria-label="`Anonimisasi perkara ${row.nomor_perkara}`"
                                 disabled
                             />
-                            <span v-else>Belum diketahui</span>
+                            <span v-else class="ns-anon-unknown" title="Anonimisasi belum diketahui">—</span>
                         </td>
                         <td class="ns-col-jenis-detail" data-label="Jenis">
                             <span class="ns-jenis-detail" :title="row.nama_perkara">{{ row.nama_perkara }}</span>
@@ -244,47 +244,62 @@ function getSidangDates(row) {
 }
 
 .ns-col-no {
-    width: 54px;
+    width: 46px;
     text-align: center;
 }
 
 .ns-col-jenis {
-    width: 96px;
+    width: 82px;
 }
 
 .ns-col-nomor {
-    width: 190px;
+    width: 168px;
 }
 
 .ns-col-nama {
-    width: 180px;
+    width: 168px;
+}
+
+.ns-col-anon {
+    width: 62px;
+    text-align: center;
+}
+
+.ns-anon-unknown {
+    color: var(--text-3);
+    white-space: nowrap;
 }
 
 .ns-col-jenis-detail {
-    width: 190px;
+    width: 152px;
 }
 
 .ns-col-tahun {
-    width: 72px;
+    width: 60px;
     text-align: center;
 }
 
 .ns-col-register {
-    width: 118px;
+    width: 104px;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.45;
 }
 
 .ns-col-sidang {
-    width: 140px;
+    width: 118px;
     white-space: normal;
-    line-height: 1.5;
+    line-height: 1.45;
+    font-variant-numeric: tabular-nums;
 }
 
 .ns-col-putus {
-    width: 118px;
+    width: 104px;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.45;
 }
 
 .ns-col-ket {
-    width: 130px;
+    width: 102px;
     text-align: center;
 }
 
@@ -329,13 +344,13 @@ function getSidangDates(row) {
 }
 
 .ns-kategori-pill.is-registered {
-    background: rgba(16, 185, 129, 0.12);
-    color: #059669;
+    background: rgba(16, 185, 129, 0.14);
+    color: #047857;
 }
 
 .ns-kategori-pill.is-hearing {
-    background: rgba(59, 130, 246, 0.12);
-    color: #2563eb;
+    background: rgba(29, 78, 216, 0.12);
+    color: #1d4ed8;
 }
 
 .ns-kategori-pill.is-both {
@@ -545,8 +560,8 @@ function getSidangDates(row) {
 
     .ns-report-table tr.ns-row {
         display: grid;
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-        gap: 6px 8px;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px 12px;
         padding: 12px;
         border: 1px solid var(--border);
         border-radius: 10px;
@@ -567,19 +582,30 @@ function getSidangDates(row) {
     }
 
     .ns-col-jenis {
-        grid-column: 1 / 2;
+        grid-row: 1;
+        grid-column: 1;
         align-self: center;
     }
 
     .ns-col-ket {
-        grid-column: 2 / -1;
+        grid-row: 1;
+        grid-column: 2;
         justify-self: end;
         align-self: center;
     }
 
-    .ns-col-nomor,
-    .ns-col-nama,
+    .ns-col-nomor {
+        grid-row: 2;
+        grid-column: 1 / -1;
+    }
+
+    .ns-col-nama {
+        grid-row: 3;
+        grid-column: 1 / -1;
+    }
+
     .ns-col-jenis-detail {
+        grid-row: 4;
         grid-column: 1 / -1;
     }
 
@@ -588,7 +614,24 @@ function getSidangDates(row) {
     .ns-col-putus {
         padding-top: 6px !important;
         border-top: 1px solid var(--border-soft, var(--border)) !important;
-        font-size: 12px;
+        font-size: 0.78rem;
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
+
+    .ns-col-register {
+        grid-row: 5;
+        grid-column: 1;
+    }
+
+    .ns-col-putus {
+        grid-row: 5;
+        grid-column: 2;
+    }
+
+    .ns-col-sidang {
+        grid-row: 6;
+        grid-column: 1 / -1;
     }
 
     .ns-col-register::before,
@@ -597,11 +640,11 @@ function getSidangDates(row) {
         content: attr(data-label);
         display: block;
         margin-bottom: 2px;
-        font-size: 12px;
+        font-size: 11px;
         font-weight: 700;
         color: var(--text-3);
         text-transform: uppercase;
-        letter-spacing: 0.02em;
+        letter-spacing: 0.03em;
     }
 }
 </style>

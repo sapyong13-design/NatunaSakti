@@ -59,6 +59,82 @@ async function downloadCasePng(row) {
 const prevWorkdayFindings = computed(() => Number(props.overview?.datesSummary?.prevWorkday?.caseWithFindings ?? 0))
 const auditCasesCount = computed(() => Number(props.auditSummary?.totalCases ?? 0))
 const isShowingPrevWorkday = computed(() => Boolean(props.overview?.prevWorkday && props.selectedDate === props.overview.prevWorkday))
+const isViewingToday = computed(() => Boolean(props.overview?.today && props.selectedDate === props.overview.today))
+const dailyDeadlines = computed(() => (isViewingToday.value ? props.overview?.dailyDeadlines || null : null))
+
+function formatStaffNames(staffObj) {
+    if (!staffObj) return ''
+    const names = [
+        ...(staffObj.panitera || []).map(p => formatPersonName(p.panitera_nama || p.name)),
+        ...(staffObj.jurusita || []).map(j => formatPersonName(j.jurusita_nama || j.name))
+    ].filter(Boolean)
+    return Array.from(new Set(names)).join(' · ')
+}
+
+const dailyDeadlineItems = computed(() => {
+    const dl = dailyDeadlines.value
+    if (!dl) return []
+    const items = []
+    for (const r of dl.detentionReminders || []) {
+        items.push({
+            key: `det-${r.perkara_id ?? r.nomor_perkara}`,
+            kind: 'detention',
+            badge: 'Tahanan',
+            tone: 'danger',
+            nomor_perkara: r.nomor_perkara,
+            detail: r.dueLabel || 'Penahanan kritis / belum diisi',
+            staffText: formatStaffNames(r.staff)
+        })
+    }
+    for (const r of dl.bhtReminders || []) {
+        const isPost = r.stage === 'post_bht_upload'
+        const isOver = r.stage === 'bht_overdue'
+        items.push({
+            key: `bht-${r.perkara_id ?? r.nomor_perkara}`,
+            kind: 'bht',
+            badge: isPost ? 'Pasca-BHT' : 'BHT',
+            tone: isOver ? 'danger' : 'warn',
+            nomor_perkara: r.nomor_perkara,
+            detail: r.tasks?.[0] || r.ruleLabel || 'Tindak lanjut BHT hari ini',
+            staffText: formatStaffNames(r.staff)
+        })
+    }
+    for (const r of dl.inzageReminders || []) {
+        const isOver = r.stage === 'inzage_overdue' || Number(r.remainingWorkdays) < 0
+        items.push({
+            key: `inz-${r.perkara_id ?? r.nomor_perkara}`,
+            kind: 'inzage',
+            badge: `Inzage ${r.appealLevel || ''}`.trim(),
+            tone: isOver ? 'danger' : 'accent',
+            nomor_perkara: r.nomor_perkara,
+            detail: r.dueCountdownLabel || `Hari ke-${r.workdaysElapsed || 0}/7hk`,
+            staffText: formatStaffNames(r.staff)
+        })
+    }
+    for (const r of dl.minutasiReminders || []) {
+        items.push({
+            key: `min-${r.perkara_id ?? r.nomor_perkara}`,
+            kind: 'minutasi',
+            badge: 'Minutasi',
+            tone: 'warn',
+            nomor_perkara: r.nomor_perkara,
+            detail: r.dueLabel || 'Tenggat minutasi',
+            staffText: formatStaffNames(r.staff)
+        })
+    }
+    for (const r of dl.appealReminders || []) {
+        items.push({
+            key: `app-${r.perkara_id ?? r.nomor_perkara}-${r.kind || ''}`,
+            kind: 'appeal',
+            badge: r.typeLabel || 'Upaya Hukum',
+            tone: 'danger',
+            nomor_perkara: r.nomor_perkara,
+            detail: r.dueLabel || 'Tenggat upaya hukum',
+            staffText: formatStaffNames(r.staff)
+        })
+    }
+    return items
+})
 
 const statusFilter = ref('all')
 const ruleFilter = ref('all')
@@ -343,7 +419,7 @@ const tableAnimKey = computed(() => `${props.selectedDate}-${statusFilter.value}
         </div>
 
         <VictoryClearBanner
-            v-if="snapshot?.hasSnapshot && summary.activeHearingCount > 0 && summary.findingCount === 0"
+            v-if="snapshot?.hasSnapshot && summary.activeHearingCount > 0 && summary.findingCount === 0 && dailyDeadlineItems.length === 0"
             compact
             :title="`NIHIL TEMUAN · ${summary.activeHearingCount} SIDANG TERTIB`"
             :subtitle="`Seluruh sidang selesai pada ${formatIsoDay(selectedDate)} telah lengkap di SIPP.`"
@@ -726,5 +802,40 @@ const tableAnimKey = computed(() => `${props.selectedDate}-${statusFilter.value}
                 </tbody>
             </table>
         </div>
+
+        <section
+            v-if="isViewingToday && dailyDeadlineItems.length > 0"
+            class="sc-card sc-daily-bht-card"
+            aria-label="Tenggat BHT dan Inzage Hari Ini"
+        >
+            <div class="sc-daily-bht-head">
+                <div class="sc-daily-bht-title-wrap">
+                    <h3 class="sc-card-title">BHT &amp; Inzage Hari Ini</h3>
+                    <span class="sc-badge is-danger">{{ dailyDeadlineItems.length }} perkara</span>
+                    <span v-if="dailyDeadlines?.hiddenCount > 0" class="sc-meta-line">
+                        +{{ dailyDeadlines.hiddenCount }} di luar hari ini di Audit
+                    </span>
+                </div>
+                <button type="button" class="sc-btn sc-btn-sm sc-btn-ghost" @click="emit('open-audit')">
+                    Buka Audit Lengkap →
+                </button>
+            </div>
+            <ul class="sc-daily-bht-list">
+                <li v-for="item in dailyDeadlineItems" :key="item.key" class="sc-daily-bht-row">
+                    <span class="sc-badge sc-daily-bht-badge" :class="`is-${item.tone}`">{{ item.badge }}</span>
+                    <div class="sc-daily-bht-main">
+                        <button
+                            type="button"
+                            class="sc-daily-bht-case"
+                            @click="emit('open-case', item.nomor_perkara)"
+                        >
+                            {{ item.nomor_perkara }}
+                        </button>
+                        <span class="sc-daily-bht-detail">{{ item.detail }}</span>
+                    </div>
+                    <span v-if="item.staffText" class="sc-daily-bht-staff">{{ item.staffText }}</span>
+                </li>
+            </ul>
+        </section>
     </div>
 </template>

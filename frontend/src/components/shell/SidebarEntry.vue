@@ -117,8 +117,14 @@ const active = computed(() => containsRoute(props.item, props.activePath))
 
 <style scoped>
 .ns-nav-branch .ns-nav-label { white-space: nowrap; }
-.ns-nav-nested { min-height: 36px; padding-block: 6px; font-size: 0.87rem; }
-.ns-nav-children { margin-inline-start: 4px; }
+.ns-nav-nested { min-height: 36px; padding: 7px 10px; font-size: 0.855rem; }
+.ns-nav-item:not(.is-active):not(:disabled):not(.is-icon-only) {
+    transition: transform 150ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)), background-color 150ms ease, color 150ms ease;
+}
+.ns-nav-item:not(.is-active):not(:disabled):not(.is-icon-only):hover {
+    transform: translateX(2px);
+}
+.ns-nav-children { margin-inline-start: 14px; }
 .ns-nav-item.is-icon-only { justify-content: center; padding: 10px 8px; }
 .ns-nav-icon { position: relative; display: inline-flex; align-items: center; justify-content: center; }
 .ns-nav-label-row {

@@ -51,6 +51,21 @@ function createSiCepuRouter(sicepuService, whatsappService, runFullSync = null) 
         }
     });
 
+    router.post('/planner-preview', async (req, res) => {
+        try {
+            const result = await sicepuService.previewPlannerSlot({
+                targetDate: req.body?.targetDate || null,
+                slotId: req.body?.slotId || null,
+                slotTime: req.body?.slotTime || null,
+                scope: req.body?.scope || null,
+                mode: req.body?.mode || 'slot'
+            });
+            res.json(result);
+        } catch (error) {
+            res.status(400).json({ error: error.message });
+        }
+    });
+
     router.post('/check', async (req, res) => {
         try {
             const dates = Array.isArray(req.body?.dates) ? req.body.dates : null;

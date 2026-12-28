@@ -42,7 +42,7 @@ const showBackToTop = ref(false)
 const headerScrolled = ref(false)
 const routeLoading = ref(false)
 const routeDir = ref('forward')
-const ROUTE_ORDER = ['/data', '/monitoring-eis', '/si-cepu', '/monitor-sinkron', '/bulanan', '/mingguan', '/kasir']
+const ROUTE_ORDER = ['/data', '/realisasi-anggaran', '/monitoring-eis', '/si-cepu', '/monitor-sinkron', '/bulanan', '/mingguan', '/kasir']
 function routeIdx(path) {
     return ROUTE_ORDER.findIndex(prefix => path === prefix || path.startsWith(`${prefix}/`))
 }
@@ -58,6 +58,7 @@ const activePageTitle = computed(() => {
     const jenis = route.params?.jenis
         ? String(route.params.jenis).charAt(0).toUpperCase() + String(route.params.jenis).slice(1)
         : ''
+    if (path.startsWith('/realisasi-anggaran')) return 'Realisasi Anggaran'
     if (path.startsWith('/monitoring-eis')) return 'Monitoring EIS'
     if (path.startsWith('/si-cepu')) return 'Si Cepu'
     if (path.startsWith('/monitor-sinkron')) return 'Monitoring Sinkron'
@@ -408,13 +409,14 @@ html.ns-reduced-motion .ns-route-guillotine {
     backdrop-filter: blur(10px);
     -webkit-backdrop-filter: blur(10px);
     cursor: pointer;
-    transition: transform 160ms ease, background-color 160ms ease, border-color 160ms ease;
+    transition: transform 180ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)), background-color 160ms ease, border-color 160ms ease, box-shadow 180ms ease;
 }
 
 .ns-back-to-top:hover {
-    transform: translateY(-2px);
+    transform: translateY(-3px);
     background: var(--p3-cobalt, #1d4ed8);
     border-color: var(--p3-cyan, #38bdf8);
+    box-shadow: 0 12px 24px -6px rgba(2, 132, 199, 0.45);
 }
 
 .ns-back-to-top:active {

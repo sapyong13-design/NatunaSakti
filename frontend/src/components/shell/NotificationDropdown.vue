@@ -132,8 +132,9 @@ function getTimeAgo(isoDate) {
     display: flex;
     align-items: center;
     justify-content: center;
-    width: 36px;
-    height: 36px;
+    width: 34px;
+    height: 34px;
+    min-height: 0;
     padding: 0;
     border: 1px solid var(--control-border, var(--border));
     border-radius: 8px;

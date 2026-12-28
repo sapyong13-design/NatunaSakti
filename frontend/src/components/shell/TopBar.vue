@@ -158,7 +158,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-    <header class="ns-topbar ns-topbar-c">
+    <header class="ns-topbar ns-topbar-c" :class="{ 'is-scrolled': scrolled }">
         <div class="ns-top-left">
             <button
                 class="ns-hamburger"
@@ -182,7 +182,12 @@ onUnmounted(() => {
             />
 
             <div class="ns-c-org">
-                <div class="ns-c-org-line">MAHKAMAH AGUNG RI</div>
+                <div class="ns-c-org-line">
+                    <Transition name="ns-sub-swap" mode="out-in">
+                        <span v-if="scrolled && pageTitle" key="org-pn">PENGADILAN NEGERI NATUNA KELAS II</span>
+                        <span v-else key="org-ma">MAHKAMAH AGUNG RI</span>
+                    </Transition>
+                </div>
                 <div class="ns-c-org-sub">
                     <Transition name="ns-sub-swap" mode="out-in">
                         <span v-if="scrolled && pageTitle" :key="`page-${pageTitle}`" class="ns-org-full ns-org-page-active">{{ pageTitle }}</span>
@@ -302,6 +307,16 @@ onUnmounted(() => {
     backdrop-filter: blur(18px) saturate(150%);
     -webkit-backdrop-filter: blur(18px) saturate(150%);
     border-bottom: 1px solid var(--border);
+    transition: box-shadow 200ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)), border-color 180ms ease, background-color 180ms ease;
+}
+
+.ns-topbar-c.is-scrolled {
+    box-shadow: 0 8px 22px -14px rgba(2, 12, 32, 0.45);
+    border-bottom-color: color-mix(in srgb, var(--p3-cyan, var(--accent)) 28%, var(--border));
+}
+
+[data-mode="light"] .ns-topbar-c.is-scrolled {
+    box-shadow: 0 6px 18px -12px rgba(12, 27, 51, 0.22);
 }
 
 .ns-top-left {
@@ -388,7 +403,7 @@ html.ns-reduced-motion .ns-sub-swap-leave-active {
     align-items: center;
     gap: 8px;
     min-width: 192px;
-    height: 36px;
+    height: 34px;
     min-height: 0;
     padding: 0 11px;
     border: 1px solid var(--control-border, var(--border));
@@ -428,7 +443,7 @@ html.ns-reduced-motion .ns-sub-swap-leave-active {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    height: 36px;
+    height: 34px;
     min-height: 0;
     padding: 0 10px;
     border: 1px solid var(--control-border, var(--border));
@@ -578,8 +593,8 @@ html.ns-reduced-motion .ns-sub-swap-leave-active {
     display: flex;
     align-items: center;
     justify-content: center;
-    width: 36px;
-    height: 36px;
+    width: 34px;
+    height: 34px;
     min-height: 0;
     padding: 0;
     border: 1px solid var(--control-border, var(--border));

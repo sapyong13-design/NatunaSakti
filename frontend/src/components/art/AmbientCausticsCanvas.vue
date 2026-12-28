@@ -48,14 +48,6 @@ onBeforeUnmount(() => {
                 fill="url(#nsCausticWaveB)"
             />
         </svg>
-
-        <span class="ns-caustic-mote m-1" />
-        <span class="ns-caustic-mote m-2" />
-        <span class="ns-caustic-mote m-3" />
-        <span class="ns-caustic-mote m-4" />
-        <span class="ns-caustic-mote m-5" />
-        <span class="ns-caustic-mote m-6" />
-        <span class="ns-caustic-mote m-7" />
     </div>
 </template>
 
@@ -81,9 +73,6 @@ onBeforeUnmount(() => {
         transparent 74%
     );
     clip-path: polygon(28% 0, 68% 0, 42% 100%, 2% 100%);
-    transform: translate3d(-2%, 0, 0);
-    animation: ns-caustic-drift 15s ease-in-out infinite alternate;
-    will-change: transform;
 }
 
 .ns-caustic-ribbons {
@@ -97,91 +86,5 @@ onBeforeUnmount(() => {
 
 [data-mode="light"] .ns-caustic-ribbons {
     opacity: 0.56;
-}
-
-.ns-caustic-wave-a {
-    transform-origin: center top;
-    animation: ns-wave-glide-a 16s ease-in-out infinite alternate;
-    will-change: transform;
-}
-
-.ns-caustic-wave-b {
-    transform-origin: center top;
-    animation: ns-wave-glide-b 20s ease-in-out infinite alternate;
-    will-change: transform;
-}
-
-.ns-caustic-mote {
-    position: absolute;
-    bottom: -16px;
-    width: 4px;
-    height: 4px;
-    border-radius: 999px;
-    background: var(--p3-cyan, #38bdf8);
-    box-shadow: 0 0 8px color-mix(in srgb, var(--p3-cyan, #38bdf8) 65%, transparent);
-    opacity: 0;
-    animation: ns-mote-ascend var(--m-dur, 14s) linear infinite;
-    animation-delay: var(--m-delay, 0s);
-    will-change: transform, opacity;
-}
-
-[data-mode="light"] .ns-caustic-mote {
-    background: var(--p3-cobalt, #1d4ed8);
-    box-shadow: 0 0 6px rgba(29, 78, 216, 0.35);
-}
-
-.ns-caustic-mote.m-1 { left: 14%; --m-dur: 13s; --m-delay: -2s; width: 3px; height: 3px; }
-.ns-caustic-mote.m-2 { left: 29%; --m-dur: 16s; --m-delay: -6s; width: 5px; height: 5px; }
-.ns-caustic-mote.m-3 { left: 46%; --m-dur: 14s; --m-delay: -1s; width: 3px; height: 3px; }
-.ns-caustic-mote.m-4 { left: 61%; --m-dur: 18s; --m-delay: -9s; width: 4px; height: 4px; }
-.ns-caustic-mote.m-5 { left: 74%; --m-dur: 12s; --m-delay: -4s; width: 3px; height: 3px; }
-.ns-caustic-mote.m-6 { left: 86%; --m-dur: 17s; --m-delay: -7s; width: 5px; height: 5px; }
-.ns-caustic-mote.m-7 { left: 93%; --m-dur: 15s; --m-delay: -11s; width: 3px; height: 3px; }
-
-.ns-caustic-canvas.is-tab-hidden .ns-caustic-slash,
-.ns-caustic-canvas.is-tab-hidden .ns-caustic-wave-a,
-.ns-caustic-canvas.is-tab-hidden .ns-caustic-wave-b,
-.ns-caustic-canvas.is-tab-hidden .ns-caustic-mote {
-    animation-play-state: paused !important;
-}
-
-@keyframes ns-wave-glide-a {
-    0% { transform: translate3d(-2.5%, 0, 0) scaleY(1); }
-    100% { transform: translate3d(2.5%, 8px, 0) scaleY(1.06); }
-}
-
-@keyframes ns-wave-glide-b {
-    0% { transform: translate3d(2.2%, 4px, 0) scaleY(1.04); }
-    100% { transform: translate3d(-2.2%, -4px, 0) scaleY(0.96); }
-}
-
-@keyframes ns-mote-ascend {
-    0% { transform: translate3d(0, 0, 0) scale(0.75); opacity: 0; }
-    15% { opacity: 0.08; }
-    75% { opacity: 0.07; }
-    100% { transform: translate3d(18px, -78vh, 0) scale(1.1); opacity: 0; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-    .ns-caustic-slash,
-    .ns-caustic-wave-a,
-    .ns-caustic-wave-b,
-    .ns-caustic-mote {
-        animation: none !important;
-    }
-    .ns-caustic-mote {
-        display: none;
-    }
-}
-
-html.ns-reduced-motion .ns-caustic-slash,
-html.ns-reduced-motion .ns-caustic-wave-a,
-html.ns-reduced-motion .ns-caustic-wave-b,
-html.ns-reduced-motion .ns-caustic-mote {
-    animation: none !important;
-}
-
-html.ns-reduced-motion .ns-caustic-mote {
-    display: none;
 }
 </style>

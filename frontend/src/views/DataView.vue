@@ -61,7 +61,7 @@ const quickActionsRef = ref(null)
 
 // Pagination state
 const currentPage = ref(1)
-const itemsPerPage = 100
+const itemsPerPage = 50
 let syncingRouteState = false
 
 const savedAnalytics = typeof localStorage !== 'undefined' ? localStorage.getItem('ns-dashboard-analytics') : null
@@ -1302,10 +1302,11 @@ html.ns-reduced-motion .ns-c-avg-fill {
 .ns-attention-strip {
     display: flex;
     flex-wrap: wrap;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-lg, 12px);
+    border: 1px solid color-mix(in srgb, var(--border) 76%, transparent);
+    border-bottom: 1px solid var(--border-soft, var(--border));
+    border-radius: 14px;
     background: var(--bg-2, var(--surface));
-    box-shadow: var(--card-shadow, none);
+    box-shadow: none;
     overflow: hidden;
     margin-bottom: 12px;
 }
@@ -2088,10 +2089,11 @@ html.ns-reduced-motion .ns-c-avg-fill {
     }
 
     .ns-toolbar-action-row {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr) auto;
-        gap: 6px;
+        display: flex;
+        flex-wrap: nowrap;
+        gap: 8px;
         align-items: center;
+        justify-content: flex-start;
     }
 
     .ns-toolbar-action-row > * {
@@ -2099,11 +2101,13 @@ html.ns-reduced-motion .ns-c-avg-fill {
     }
 
     .ns-toolbar-action-row :deep(.ns-sync-wrapper) {
-        width: 100%;
+        flex: 0 1 auto;
+        width: auto;
         order: 1;
     }
 
     .ns-toolbar-action-row .ns-view-popover-wrap {
+        flex: 0 0 auto;
         order: 2;
     }
 
@@ -2131,11 +2135,11 @@ html.ns-reduced-motion .ns-c-avg-fill {
     }
 
     .ns-toolbar-action-row :deep(.ns-sync-idle-btn) {
-        width: 100%;
+        width: auto;
         justify-content: center;
-        min-height: 0;
+        min-height: 36px;
         height: 36px;
-        padding: 0 10px;
+        padding: 0 14px;
         font-size: 0.78rem;
         white-space: nowrap;
     }
@@ -2144,10 +2148,13 @@ html.ns-reduced-motion .ns-c-avg-fill {
         display: flex !important;
         flex-wrap: nowrap;
         overflow-x: auto;
-        gap: 8px;
+        gap: 4px;
+        padding-right: 22px;
         padding-bottom: 2px;
         scrollbar-width: none;
         -webkit-overflow-scrolling: touch;
+        -webkit-mask-image: linear-gradient(to right, #000 88%, transparent 100%);
+        mask-image: linear-gradient(to right, #000 88%, transparent 100%);
     }
 
     .ns-attention-strip::-webkit-scrollbar {

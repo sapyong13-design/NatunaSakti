@@ -1050,4 +1050,18 @@ select {
         justify-self: start;
     }
 }
+
+@media (max-width: 700px) {
+    .ns-panel,
+    .ns-document-page {
+        padding: 12px;
+    }
+
+    input,
+    select,
+    textarea,
+    button {
+        min-height: 38px;
+    }
+}
 </style>

@@ -54,6 +54,15 @@ const quickActions = computed(() => [
     },
     {
         kind: 'action',
+        label: 'Sinkron Realisasi Anggaran DIPA 01 & 03',
+        detail: 'Realisasi Anggaran · Tarik PDF terbaru dari Google Drive',
+        run: async () => {
+            await router.push('/realisasi-anggaran')
+            dispatchDelayedCmd('anggaran-sync')
+        }
+    },
+    {
+        kind: 'action',
         label: 'Cek Jadwal & Temuan SIPP Sekarang',
         detail: 'Si Cepu · Perbarui pemeriksaan sidang & BHT',
         run: async () => {
@@ -301,8 +310,10 @@ onBeforeUnmount(() => {
 .ns-cp-fade-enter-from, .ns-cp-fade-leave-to { opacity: 0; }
 .ns-cp-fade-enter-from .cp { opacity: 0; transform: scaleY(0.08) translateY(-8px); }
 .ns-cp-fade-leave-to .cp { opacity: 0; transform: scaleY(0.92) translateY(-4px); }
-.cp-input-row { display: flex; align-items: center; border-bottom: 1px solid var(--border-soft, var(--border)); }
-.cp-input { flex: 1 1 auto; min-width: 0; width: 100%; padding: 1rem 1.2rem; border: 0; background: transparent; color: var(--text); font: inherit; font-size: 1.05rem; outline: none; }
+.cp-input-row { display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--border-soft, var(--border)); transition: border-color 140ms ease; }
+.cp-input-row:focus-within { border-bottom-color: var(--p3-cyan, var(--accent)); }
+.cp-input { flex: 1 1 auto; min-width: 0; width: 100%; padding: 1rem 1.2rem; border: 0; background: transparent; color: var(--text); font: inherit; font-size: 1.05rem; outline: none; box-shadow: none; }
+.cp-input:focus, .cp-input:focus-visible { outline: none; box-shadow: none; }
 .cp-close-btn { display: none; }
 .cp-input::placeholder { color: var(--text-2); }
 .cp-section-head { padding: .5rem 1.2rem .15rem; font-size: .72rem; font-weight: 700; text-transform: uppercase; letter-spacing: .07em; color: var(--text-3); }

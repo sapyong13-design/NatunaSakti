@@ -158,8 +158,8 @@ test('SiCepuService skips clean scheduled alert when send_clean_summary is false
         group_name: 'SATGAS SIPP'
     });
 
-    const now1600 = new Date('2026-12-11T09:00:00Z'); // 16:00 WIB
-    const results = await service.checkScheduledSlots(now1600);
+    const now1500 = new Date('2026-12-11T08:00:00Z'); // 15:00 WIB
+    const results = await service.checkScheduledSlots(now1500);
     assert.equal(results.length, 1);
     assert.equal(results[0].skipped, true);
     assert.equal(results[0].reason, 'clean_skipped');
@@ -288,14 +288,14 @@ test('SiCepuService manages admin PIN hash, all-clear notification, 2-way bot co
         group_jid: '120363000111@g.us',
         group_name: 'SATGAS SIPP'
     });
-    const now1600 = new Date('2026-12-11T09:00:00Z');
-    await service.checkScheduledSlots(now1600);
+    const now1500 = new Date('2026-12-11T08:00:00Z');
+    await service.checkScheduledSlots(now1500);
     assert.equal(wa.sent.length, 1);
 
     // Now hearing becomes clean and cron runs -> sends all-clear once
     hearingClean = true;
-    const now1610 = new Date('2026-12-11T09:10:00Z');
-    const cronRes = await service.runCheck({ dates: ['2026-12-11'], trigger: 'cron', now: now1610 });
+    const now1510 = new Date('2026-12-11T08:10:00Z');
+    const cronRes = await service.runCheck({ dates: ['2026-12-11'], trigger: 'cron', now: now1510 });
     assert.equal(cronRes.allClearOutcome.sent, true);
     assert.equal(wa.sent.length, 2);
     assert.ok(wa.sent[1].text.includes('Tuntas'));
@@ -318,7 +318,7 @@ test('SiCepuService manages admin PIN hash, all-clear notification, 2-way bot co
     assert.equal(wa.sent.length, 3);
 
     // 4. Stats endpoint data
-    const stats = service.getStats(now1610);
+    const stats = service.getStats(now1510);
     assert.equal(stats.dailyTrend.length, 1);
     assert.equal(stats.dailyTrend[0].all_clear, 1);
     assert.equal(stats.deliverySummary.sentAlarms, 1);
@@ -759,7 +759,12 @@ test('SiCepuService supports reactions, quoted replies, per-(sender+cmd) cooldow
         auto_send_enabled: true,
         hearing_grace_minutes: 30,
         dm_escalation_enabled: true,
-        admin_it_phone: '081900001111'
+        admin_it_phone: '081900001111',
+        slots: [
+            { id: 'slot-0745-jadwal', time: '07:45', label: 'Jadwal Sidang Pagi Ini', scope: 'morning_schedule', enabled: true },
+            { id: 'slot-0800-bht', time: '08:00', label: 'Pengingat Pagi BHT & Inzage', scope: 'bht_morning', enabled: true },
+            { id: 'slot-1615-jumat', time: '16:15', label: 'Rekap Kepatuhan Mingguan (Jumat)', scope: 'weekly_recap', days: [5], enabled: true }
+        ]
     });
     service.upsertContact({
         role: 'panitera',
@@ -1407,6 +1412,7 @@ test('SiCepuService supports Direct DM, reply-to-bot shortcut, All-Clear PNG car
         group_jid: '120363000111@g.us',
         group_name: 'SATGAS SIPP',
         auto_send_enabled: true,
+        alarm_deadline_scope: 'due_and_overdue',
         notify_all_clear: true,
         bot_commands_enabled: true
     });
@@ -1553,6 +1559,7 @@ test('SiCepuService sends instant All-Clear at any hour (even with 0 hearings), 
         group_jid: '120363000111@g.us',
         group_name: 'SATGAS SIPP',
         auto_send_enabled: true,
+        alarm_deadline_scope: 'all',
         send_clean_summary: true,
         notify_all_clear: true,
         slots: [
@@ -2678,8 +2685,14 @@ test('Workday with 0 hearings skips 07:45 morning schedule but still alerts BHT,
     svc.updateConfig({
         enabled: true,
         auto_send_enabled: true,
+        alarm_deadline_scope: 'all',
         group_jid: '120363000999@g.us',
-        group_name: 'SATGAS SIPP'
+        group_name: 'SATGAS SIPP',
+        slots: [
+            { id: 'slot-0745-jadwal', time: '07:45', label: 'Jadwal Sidang Pagi Ini', scope: 'morning_schedule', enabled: true },
+            { id: 'slot-0800-bht', time: '08:00', label: 'Pengingat Pagi BHT & Inzage', scope: 'bht_morning', enabled: true },
+            { id: 'slot-1500-sore', time: '15:00', label: 'Pengingat Sore (Jika Belum Tuntas)', scope: 'sidang_and_bht', enabled: true }
+        ]
     });
 
     const at0745 = new Date('2026-12-23T00:45:00Z');
@@ -2926,7 +2939,13 @@ test('getBotSchedulePlan predicts per-day actions accurately across hearings, 0-
         admin_it_phone: '081900001111',
         group_jid: '120363000888@g.us',
         group_name: 'SATGAS SIPP',
-        custom_holidays: [{ tanggal: '2026-12-28', nama: 'Cuti Lokal PN' }]
+        custom_holidays: [{ tanggal: '2026-12-28', nama: 'Cuti Lokal PN' }],
+        slots: [
+            { id: 'slot-0745-jadwal', time: '07:45', label: 'Jadwal Sidang Pagi Ini', scope: 'morning_schedule', enabled: true },
+            { id: 'slot-0800-bht', time: '08:00', label: 'Pengingat Pagi BHT & Inzage', scope: 'bht_morning', enabled: true },
+            { id: 'slot-1500-sore', time: '15:00', label: 'Cek Sore Sidang, BHT & Inzage', scope: 'sidang_and_bht', enabled: true },
+            { id: 'slot-1615-jumat', time: '16:15', label: 'Rekap Kepatuhan Mingguan (Jumat)', scope: 'weekly_recap', days: [5], enabled: true }
+        ]
     });
 
     const now = new Date('2026-12-21T00:30:00Z'); // Mon 07:30 WIB
@@ -2987,6 +3006,228 @@ test('getBotSchedulePlan predicts per-day actions accurately across hearings, 0-
     const monitorPlan = svc.getBotSchedulePlan({ month: '2026-12', date: '2026-12-21', now });
     assert.equal(monitorPlan.days.find(d => d.date === '2026-12-21').dayStatus, 'monitor_only');
     assert.equal(monitorPlan.selectedDay.timeline.find(t => t.id === 'slot-0800-bht').status, 'skip_disabled');
+
+    db.close();
+});
+
+test('DEFAULT_SLOTS is simplified to 08:00 & 15:00 and previewPlannerSlot renders slot & all_clear PNG+text while staying silent on holidays', async () => {
+    const { DEFAULT_SLOTS } = require('../lib/sicepuRules');
+    assert.equal(DEFAULT_SLOTS.length, 2);
+    assert.deepEqual(
+        DEFAULT_SLOTS.map(s => `${s.time}:${s.scope}`),
+        ['08:00:sidang_and_bht', '15:00:sidang_and_bht']
+    );
+
+    const db = new Database(':memory:');
+    db.exec(`CREATE TABLE IF NOT EXISTS jadwal_sidang (nomor_perkara TEXT, tanggal TEXT, jam TEXT, agenda TEXT, ruangan TEXT);`);
+    db.prepare(`INSERT INTO jadwal_sidang VALUES ('62/Pid.Sus/2026/PN Ntn', '2026-12-28', '09:00', 'Sidang Saksi', 'Cakra')`).run();
+
+    const svc = new SiCepuService({
+        db,
+        imageRenderer: async payload => ({ buffer: Buffer.from(`png:${payload.title || ''}`), width: 760, height: 420 }),
+        whatsappService: { isConnected: () => true, getStatus: () => ({ status: 'connected', connected: true }) }
+    });
+    svc.updateConfig({
+        enabled: true,
+        auto_send_enabled: true,
+        notify_all_clear: true,
+        group_jid: '120363000888@g.us',
+        group_name: 'SATGAS SIPP'
+    });
+
+    const now = new Date('2026-12-28T00:00:00Z'); // Mon 07:00 WIB
+    const morning = await svc.previewPlannerSlot({ targetDate: '2026-12-28', slotId: 'slot-0800-bht', slotTime: '08:00', scope: 'sidang_and_bht', mode: 'slot', now });
+    assert.equal(morning.isProjected, true);
+    assert.equal(morning.willSend, true);
+    assert.match(morning.caption, /SI CEPU/);
+    assert.ok(morning.imageDataUrl && morning.imageDataUrl.startsWith('data:image/png;base64,'));
+    assert.match(morning.nextStepNote, /15:00/);
+
+    const allClear = await svc.previewPlannerSlot({ targetDate: '2026-12-28', mode: 'all_clear', now });
+    assert.equal(allClear.willSend, true);
+    assert.match(allClear.caption, /Tuntas/i);
+    assert.ok(allClear.imageDataUrl && allClear.imageDataUrl.startsWith('data:image/png;base64,'));
+
+    const weekend = await svc.previewPlannerSlot({ targetDate: '2026-12-27', slotId: 'slot-0800-bht', mode: 'slot', now });
+    assert.equal(weekend.willSend, false);
+    assert.equal(weekend.imageDataUrl, null);
+    assert.match(weekend.silentReason, /senyap/i);
+
+    db.close();
+});
+
+test('alarm_deadline_scope filters far-future/overdue deadlines in auto alerts & planner while !cepu inzage bypasses filter, and hearingContext explains upcoming hearings', async () => {
+    const db = new Database(':memory:');
+    db.exec('CREATE TABLE perkara (id INTEGER PRIMARY KEY, nomor_perkara TEXT, sipp_last_sync TEXT)');
+    const sentGroup = [];
+    const wa = {
+        isConnected: () => true,
+        getStatus: () => ({ status: 'connected', connected: true }),
+        sendGroupMessage: async (jid, text, mentions) => { sentGroup.push({ mode: 'text', text }); return { messageId: `T-${sentGroup.length}` }; },
+        sendGroupImage: async (jid, buf, caption) => { sentGroup.push({ mode: 'image', caption }); return { messageId: `I-${sentGroup.length}` }; }
+    };
+    const today = '2026-12-28'; // Senin
+    const hearingsFixture = [
+        { perkara_id: 1, nomor_perkara: '29/Pdt.P/2026/PN Ntn', tanggal_sidang: today, jam_sidang: '09:00:00', agenda: 'Sidang Pertama', edoc_bas: null, staff: { panitera: [{ panitera_nama: 'Hadry B' }], jurusita: [], hakim: [] } },
+        { perkara_id: 2, nomor_perkara: '19/Pdt.G/2026/PN Ntn', tanggal_sidang: today, jam_sidang: '13:00:00', agenda: 'Pembuktian', edoc_bas: null, staff: { panitera: [{ panitera_nama: 'Hadry B' }], jurusita: [], hakim: [] } },
+        { perkara_id: 3, nomor_perkara: '18/Pdt.G/2026/PN Ntn', tanggal_sidang: today, jam_sidang: '15:00:00', agenda: 'Mediasi', edoc_bas: null, staff: { panitera: [{ panitera_nama: 'Hadry B' }], jurusita: [], hakim: [] } }
+    ];
+    const auditFixture = {
+        today,
+        month_start: '2026-12-01',
+        groups: {
+            post_decision: [
+                // BHT due today (2026-12-28): Pid.B putus 2026-12-21 (+7 days)
+                { perkara_id: 201, nomor_perkara: '61/Pid.B/2026/PN Ntn', alur_perkara_id: 111, tanggal_putusan: '2026-12-21', tanggal_minutasi: '2026-12-22', tanggal_bht: null, amar_putusan_dok: 'ok.pdf', has_arsip: 1 },
+                // BHT overdue (2026-12-23): Pid.B putus 2026-12-16
+                { perkara_id: 202, nomor_perkara: '50/Pid.B/2026/PN Ntn', alur_perkara_id: 111, tanggal_putusan: '2026-12-16', tanggal_minutasi: '2026-12-17', tanggal_bht: null, amar_putusan_dok: 'ok.pdf', has_arsip: 1 }
+            ],
+            appeals_banding: [
+                // Overdue inzage (permohonan 2026-12-10)
+                { perkara_id: 203, nomor_perkara: '51/Pid.Sus/2026/PN Ntn', alur_kode: 'Pid.Sus', permohonan_banding: '2026-12-10', pemberitahuan_inzage: null },
+                // Far-future inzage (permohonan 2026-12-23 -> still several workdays left on 2026-12-28)
+                { perkara_id: 204, nomor_perkara: '57/Pid.Sus/2026/PN Ntn', alur_kode: 'Pid.Sus', permohonan_banding: '2026-12-23', pemberitahuan_inzage: null }
+            ],
+            active_detentions: [
+                // Detention 5 days ahead (2027-01-02)
+                { perkara_id: 205, nomor_perkara: '44/Pid.B/2026/PN Ntn', missing_sampai_count: 0, max_sampai: '2027-01-02' }
+            ]
+        },
+        staff_by_perkara: {
+            '201': { panitera: [{ panitera_nama: 'Hadry B' }], jurusita: [], hakim: [] },
+            '202': { panitera: [{ panitera_nama: 'Hadry B' }], jurusita: [], hakim: [] },
+            '203': { panitera: [{ panitera_nama: 'Hadry B' }], jurusita: [], hakim: [] },
+            '204': { panitera: [{ panitera_nama: 'Hadry B' }], jurusita: [], hakim: [] },
+            '205': { panitera: [{ panitera_nama: 'Hadry B' }], jurusita: [], hakim: [] }
+        }
+    };
+
+    const svc = new SiCepuService({
+        db,
+        whatsappService: wa,
+        imageRenderer: async () => ({ buffer: Buffer.from('png'), width: 760, height: 400 }),
+        sippReader: {
+            check: async dates => ({ hearings: dates.includes(today) ? hearingsFixture : [] }),
+            audit: async () => auditFixture,
+            staff: async () => ({ staff: [] })
+        }
+    });
+    svc.updateConfig({
+        enabled: true,
+        auto_send_enabled: true,
+        bot_commands_enabled: true,
+        group_jid: '120363000777@g.us',
+        group_name: 'SATGAS SIPP'
+    });
+    assert.equal(svc.getConfig().alarm_deadline_scope, 'due_today_only');
+    assert.equal(svc.getConfig().only_after_hearing_time, false);
+
+    const now0930 = new Date('2026-12-28T02:30:00Z'); // 09:30 WIB
+    await svc.runCheck({ dates: [today], trigger: 'manual', now: now0930 });
+
+    // Default due_today_only + only_after_hearing_time: false shows ALL 3 today's hearings + ONLY exact-today BHT (61/Pid.B)
+    const pDefault = await svc.previewPlannerSlot({ targetDate: today, slotId: 'slot-0800-bht', slotTime: '08:00', scope: 'sidang_and_bht', mode: 'slot', now: now0930 });
+    assert.equal(pDefault.isProjected, false);
+    assert.equal(pDefault.alarmDeadlineScope, 'due_today_only');
+    assert.match(pDefault.text, /29\/Pdt\.P/);
+    assert.match(pDefault.text, /19\/Pdt\.G/);
+    assert.match(pDefault.text, /18\/Pdt\.G/);
+    assert.match(pDefault.text, /61\/Pid\.B/);
+    assert.doesNotMatch(pDefault.text, /50\/Pid\.B/);
+    assert.doesNotMatch(pDefault.text, /51\/Pid\.Sus/);
+    assert.doesNotMatch(pDefault.text, /57\/Pid\.Sus/);
+    assert.doesNotMatch(pDefault.text, /44\/Pid\.B/);
+    assert.equal(pDefault.hearingContext.totalToday, 3);
+    assert.equal(pDefault.hearingContext.shownInCard, 3);
+    assert.equal(pDefault.hearingContext.upcomingCount, 0);
+
+    // getOverview exposes dailyDeadlines filtered by default due_today_only
+    const ovDefault = svc.getOverview(today, now0930);
+    assert.equal(ovDefault.dailyDeadlines.scopeMode, 'due_today_only');
+    assert.ok(ovDefault.dailyDeadlines.bhtReminders.some(b => b.nomor_perkara === '61/Pid.B/2026/PN Ntn'));
+    assert.ok(!ovDefault.dailyDeadlines.bhtReminders.some(b => b.nomor_perkara === '50/Pid.B/2026/PN Ntn'));
+    assert.equal(ovDefault.dailyDeadlines.inzageReminders.length, 0);
+    assert.ok(ovDefault.dailyDeadlines.hiddenCount >= 4);
+
+    // !cepu (empty subcommand) uses unified sidang_and_bht respecting alarm_deadline_scope
+    const cepuRes = await svc.handleIncomingCommand({
+        remoteJid: '120363000777@g.us',
+        text: '!cepu',
+        senderPhone: '6281211112222',
+        now: now0930
+    });
+    assert.equal(cepuRes.replied, true);
+    assert.equal(cepuRes.command, 'today');
+    assert.match(sentGroup[0].caption, /SI CEPU/);
+    const cepuAlert = svc._buildAlertForScope({
+        resolved: svc.resolveTargetDate({ scope: 'sidang_and_bht' }, now0930),
+        config: svc.getConfig(),
+        contacts: [],
+        now: now0930,
+        bypassDeadlineFilter: false
+    });
+    assert.match(cepuAlert.text, /29\/Pdt\.P/);
+    assert.match(cepuAlert.text, /19\/Pdt\.G/);
+    assert.match(cepuAlert.text, /61\/Pid\.B/);
+    assert.doesNotMatch(cepuAlert.text, /51\/Pid\.Sus/);
+    assert.doesNotMatch(cepuAlert.text, /57\/Pid\.Sus/);
+
+    // Explicit only_after_hearing_time: true still holds back hearings before start time + grace
+    svc.updateConfig({ only_after_hearing_time: true });
+    const p0800Gated = await svc.previewPlannerSlot({ targetDate: today, slotId: 'slot-0800-bht', slotTime: '08:00', scope: 'sidang_and_bht', mode: 'slot', now: now0930 });
+    assert.equal(p0800Gated.hearingContext.totalToday, 3);
+    assert.equal(p0800Gated.hearingContext.shownInCard, 1);
+    assert.equal(p0800Gated.hearingContext.upcomingCount, 2);
+
+    const p1500Gated = await svc.previewPlannerSlot({ targetDate: today, slotId: 'slot-1500-sore', slotTime: '15:00', scope: 'sidang_and_bht', mode: 'slot', now: now0930 });
+    assert.equal(p1500Gated.hearingContext.totalToday, 3);
+    assert.equal(p1500Gated.hearingContext.shownInCard, 2);
+    assert.equal(p1500Gated.hearingContext.upcomingCount, 1);
+    assert.equal(p1500Gated.hearingContext.upcomingList[0].nomor_perkara, '18/Pdt.G/2026/PN Ntn');
+    svc.updateConfig({ only_after_hearing_time: false });
+
+    // Manual !cepu bht bypasses deadline filter so admin/staff can still inspect all items on demand
+    const cmdRes = await svc.handleIncomingCommand({
+        remoteJid: '120363000777@g.us',
+        text: '!cepu bht',
+        senderPhone: '6281211112222',
+        now: now0930
+    });
+    assert.equal(cmdRes.replied, true);
+    assert.equal(sentGroup.length, 2);
+    const fullBhtAlert = svc._buildAlertForScope({
+        resolved: svc.resolveTargetDate({ scope: 'bht_morning' }, now0930),
+        config: svc.getConfig(),
+        contacts: [],
+        now: now0930,
+        bypassDeadlineFilter: true
+    });
+    assert.match(fullBhtAlert.text, /57\/Pid\.Sus/);
+    assert.match(fullBhtAlert.text, /44\/Pid\.B/);
+    assert.equal(fullBhtAlert.hiddenDeadlinesCount, 0);
+
+    // due_and_overdue includes overdue 50/Pid.B & 51/Pid.Sus while hiding far-future 57/Pid.Sus & 44/Pid.B
+    svc.updateConfig({ alarm_deadline_scope: 'due_and_overdue' });
+    const ovDue = svc.getOverview(today, now0930);
+    assert.equal(ovDue.dailyDeadlines.scopeMode, 'due_and_overdue');
+    assert.ok(ovDue.dailyDeadlines.bhtReminders.some(b => b.nomor_perkara === '61/Pid.B/2026/PN Ntn'));
+    assert.ok(ovDue.dailyDeadlines.bhtReminders.some(b => b.nomor_perkara === '50/Pid.B/2026/PN Ntn'));
+    assert.ok(ovDue.dailyDeadlines.inzageReminders.some(i => i.nomor_perkara === '51/Pid.Sus/2026/PN Ntn'));
+    assert.ok(!ovDue.dailyDeadlines.inzageReminders.some(i => i.nomor_perkara === '57/Pid.Sus/2026/PN Ntn'));
+    const pDue = await svc.previewPlannerSlot({ targetDate: today, slotId: 'slot-0800-bht', slotTime: '08:00', scope: 'sidang_and_bht', mode: 'slot', now: now0930 });
+    assert.equal(pDue.alarmDeadlineScope, 'due_and_overdue');
+    assert.match(pDue.text, /61\/Pid\.B/);
+    assert.match(pDue.text, /50\/Pid\.B/);
+    assert.match(pDue.text, /51\/Pid\.Sus/);
+    assert.doesNotMatch(pDue.text, /57\/Pid\.Sus/);
+    assert.doesNotMatch(pDue.text, /44\/Pid\.B/);
+
+    // all includes tomorrowPreview on follow-up and keeps future items
+    svc.updateConfig({ alarm_deadline_scope: 'all' });
+    const pAll = await svc.previewPlannerSlot({ targetDate: today, slotId: 'slot-0800-bht', slotTime: '08:00', scope: 'sidang_and_bht', mode: 'slot', now: now0930 });
+    assert.equal(pAll.hiddenDeadlinesCount, 0);
+    assert.match(pAll.text, /57\/Pid\.Sus/);
+    assert.match(pAll.text, /44\/Pid\.B/);
 
     db.close();
 });

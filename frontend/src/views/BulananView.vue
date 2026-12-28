@@ -206,6 +206,9 @@ onMounted(fetchData)
         overflow-x: auto;
         scrollbar-width: none;
         padding-bottom: 2px;
+        padding-right: 18px;
+        -webkit-mask-image: linear-gradient(to right, #000 88%, transparent 100%);
+        mask-image: linear-gradient(to right, #000 88%, transparent 100%);
     }
     .ns-report-summary-chips::-webkit-scrollbar {
         display: none;

@@ -5,6 +5,7 @@ import AppShell from './layouts/AppShell.vue'
 
 const ROUTE_ORDER = [
     '/data',
+    '/realisasi-anggaran',
     '/monitoring-eis',
     '/si-cepu',
     '/monitor-sinkron',

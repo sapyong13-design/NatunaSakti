@@ -48,6 +48,7 @@ const {
 } = require('../lib/sicepuCardRenderer');
 
 const VALID_WA_FORMATS = new Set(['image', 'compact', 'detailed']);
+const VALID_ALARM_DEADLINE_SCOPES = new Set(['due_today_only', 'due_and_overdue', 'all']);
 const HEARING_RULE_LABEL_MAP = Object.fromEntries(RULE_META.map(r => [r.id, r.shortLabel || r.label]));
 
 function extractCardStaffNames(staffSummary, staffRaw) {
@@ -250,10 +251,12 @@ function mapBhtToCardRow(item) {
     return {
         nomor_perkara: item.nomor_perkara,
         putusDate: item.tanggal_putusan || '',
+        tanggalBht: item.tanggal_bht || '',
         stage: item.stage,
         daysUntilBht: item.daysUntilBht,
         ruleLabel: item.ruleLabel || '',
         dueDate: item.bhtDueDate || '',
+        arsipDueDate: item.arsipDueDate || '',
         tasks: Array.isArray(item.tasks) ? item.tasks : [],
         staff: extractCardStaffNames(item.staffSummary, item.staff)
     };
@@ -739,6 +742,9 @@ class SiCepuService {
                         nama: String(item.nama || 'Libur / Cuti Bersama').trim().slice(0, 120)
                     }))
                 : [],
+            alarm_deadline_scope: VALID_ALARM_DEADLINE_SCOPES.has(stored.alarm_deadline_scope)
+                ? stored.alarm_deadline_scope
+                : DEFAULT_CONFIG.alarm_deadline_scope,
             admin_it_phone: String(stored.admin_it_phone || '').trim(),
             rules: { ...DEFAULT_RULES, ...(stored.rules || {}) },
             audit_rules: { ...DEFAULT_AUDIT_RULES, ...(stored.audit_rules || {}) },
@@ -845,6 +851,13 @@ class SiCepuService {
 
         if (patch.wa_format !== undefined) {
             next.wa_format = VALID_WA_FORMATS.has(patch.wa_format) ? patch.wa_format : 'image';
+        }
+
+        if (patch.alarm_deadline_scope !== undefined) {
+            if (!VALID_ALARM_DEADLINE_SCOPES.has(patch.alarm_deadline_scope)) {
+                throw new Error('Filter tenggat BHT/Inzage tidak valid (pilih due_today_only, due_and_overdue, atau all).');
+            }
+            next.alarm_deadline_scope = patch.alarm_deadline_scope;
         }
 
         if (patch.dashboard_url !== undefined) {
@@ -1447,10 +1460,17 @@ class SiCepuService {
         const hearingsMap = this._loadMonthHearingsMap(startIso, endIso, today);
         const exactDeadlinesMap = this._collectExactMonthDeadlines(rawAudit, startIso, endIso, isHolidayFn);
 
-        const baselineAudit = evaluateComprehensiveAudit(rawAudit, config.audit_rules, {
+        const alarmDeadlineScope = VALID_ALARM_DEADLINE_SCOPES.has(config.alarm_deadline_scope)
+            ? config.alarm_deadline_scope
+            : 'due_today_only';
+        const rawBaselineAudit = evaluateComprehensiveAudit(rawAudit, config.audit_rules, {
             today,
             currentTime: '15:00',
             isHolidayFn
+        });
+        const { auditEval: baselineAudit } = this._filterAuditForAlarmScope(rawBaselineAudit, {
+            targetDate: today,
+            scopeMode: alarmDeadlineScope
         });
         const baselineActiveDeadlines =
             (baselineAudit.bhtReminders?.length || 0) +
@@ -1524,11 +1544,15 @@ class SiCepuService {
                 : (this._loadMonthHearingsMap(prevWorkday, prevWorkday, today).get(prevWorkday) || []).length)
             : 0;
 
-        const selectedAudit = evaluateComprehensiveAudit(rawAudit, config.audit_rules, {
+        const rawSelectedAudit = evaluateComprehensiveAudit(rawAudit, config.audit_rules, {
             today: selectedDate,
             currentTime: '15:00',
             isHolidayFn
         });
+        const { auditEval: selectedAudit, hiddenCount: hiddenDeadlinesCount } = this._filterAuditForAlarmScope(
+            rawSelectedAudit,
+            { targetDate: selectedDate, scopeMode: alarmDeadlineScope }
+        );
         const deadlines = {
             bht: {
                 count: selectedAudit.bhtReminders?.length || 0,
@@ -1581,6 +1605,9 @@ class SiCepuService {
             deadlines.minutasi.count +
             deadlines.appeals.count;
         deadlines.exactDayCount = exactDeadlinesMap.get(selectedDate)?.total || 0;
+        deadlines.hiddenFutureCount = hiddenDeadlinesCount;
+        deadlines.hiddenDeadlinesCount = hiddenDeadlinesCount;
+        deadlines.alarmDeadlineScope = alarmDeadlineScope;
 
         const deadlineParts = [];
         if (deadlines.detention.count > 0) deadlineParts.push(`${deadlines.detention.count} Tahanan`);
@@ -1712,9 +1739,11 @@ class SiCepuService {
                     case 'sidang_and_bht':
                         if (hCount > 0 || dCount > 0) {
                             status = 'conditional';
-                            statusLabel = 'Siaga Kirim';
-                            tone = 'warn';
-                            reason = `Cek ${hCount} sidang + ${dCount} tenggat BHT/Inzage/dll; batal otomatis bila sudah All-Clear.`;
+                            statusLabel = slot.time >= '14:00' ? 'Siaga Sore' : 'Akan Kirim';
+                            tone = slot.time >= '14:00' ? 'warn' : 'accent';
+                            reason = slot.time >= '14:00'
+                                ? `Pengingat ulang ${hCount} sidang + ${dCount} tenggat BHT/Inzage jika belum beres; otomatis dilewati bila sudah Tuntas sebelum ${slot.time}.`
+                                : `Cek ${hCount} sidang + ${dCount} tenggat (${deadlineParts.join(', ') || 'BHT/Inzage'}); kirim gambar PNG jika ada temuan.`;
                         } else {
                             status = 'skip_clean';
                             statusLabel = 'Senyap jika nihil';
@@ -1753,7 +1782,9 @@ class SiCepuService {
                 status,
                 statusLabel,
                 tone,
-                reason
+                reason,
+                canPreview: Boolean(selIsWorkday && slot.enabled),
+                previewMode: 'slot'
             });
         }
 
@@ -1802,6 +1833,7 @@ class SiCepuService {
             autoSendEnabled: Boolean(config.auto_send_enabled),
             botEnabled: Boolean(config.enabled),
             groupConfigured: Boolean(config.group_jid),
+            alarmDeadlineScope,
             auditCheckedAt,
             days,
             selectedDay: {
@@ -1821,9 +1853,310 @@ class SiCepuService {
                 hearings: selectedHearingsAll.slice(0, 25),
                 totalHearings: selectedHearingsAll.length,
                 deadlines,
+                hiddenDeadlinesCount,
+                alarmDeadlineScope,
                 timeline,
-                autoNotes
+                autoNotes,
+                allClearFlow: {
+                    enabled: Boolean(config.notify_all_clear),
+                    available: selIsWorkday && !selIsPaused,
+                    title: 'Jika Semua Tuntas (0 Temuan)',
+                    summary: config.notify_all_clear
+                        ? 'Begitu seluruh tunggakan beres di jam berapa pun, bot langsung kirim kartu hijau Tuntas & melewati pengingat 15:00.'
+                        : 'Notifikasi Tuntas otomatis sedang dimatikan di pengaturan.'
+                }
             }
+        };
+    }
+
+    async previewPlannerSlot({ targetDate = null, slotId = null, slotTime = null, scope = null, mode = 'slot', now = new Date() } = {}) {
+        const today = todayJakarta(now);
+        const cleanDate = isValidIsoDate(targetDate) ? targetDate : today;
+        const config = this.getConfig();
+        const isHolidayFn = this._isHolidayFn(config);
+        const isWorkday = this.isEffectiveWorkday(cleanDate, config);
+        const holiday = this.getHolidayInfo(cleanDate, config);
+        const isPaused = Boolean(config.paused_until_date && cleanDate >= today && cleanDate <= config.paused_until_date);
+        const selWeekday = new Date(`${cleanDate}T12:00:00Z`).getUTCDay();
+        const offReason = !isWorkday
+            ? (holiday || { tipe: 'weekend', nama: selWeekday === 0 ? 'Hari Minggu' : 'Hari Sabtu' })
+            : isPaused
+                ? { tipe: 'paused', nama: config.pause_reason || 'Dijeda sementara' }
+                : null;
+
+        if (!isWorkday) {
+            return {
+                targetDate: cleanDate,
+                slotId,
+                slotTime: slotTime || '',
+                mode,
+                isProjected: cleanDate > today,
+                willSend: false,
+                silentReason: `Otomatis senyap sepanjang hari — ${offReason.nama}. Bot tidak mengirim pesan di akhir pekan, libur nasional, cuti bersama, atau libur lokal.`,
+                offReason,
+                findingCount: 0,
+                caseCount: 0,
+                caption: '',
+                text: '',
+                images: [],
+                imageDataUrl: null,
+                mentionsCount: 0,
+                nextStepNote: 'Pengingat otomatis berlanjut di hari kerja efektif berikutnya.'
+            };
+        }
+
+        const alarmDeadlineScope = VALID_ALARM_DEADLINE_SCOPES.has(config.alarm_deadline_scope)
+            ? config.alarm_deadline_scope
+            : 'due_today_only';
+        const hearingsMap = this._loadMonthHearingsMap(cleanDate, cleanDate, today);
+        const scheduledHearings = hearingsMap.get(cleanDate) || [];
+        const { raw: rawAudit } = this._loadRawAuditPayload();
+        const rawProjectedAudit = evaluateComprehensiveAudit(rawAudit, config.audit_rules, {
+            today: cleanDate,
+            currentTime: slotTime || '15:00',
+            isHolidayFn
+        });
+        const { auditEval: projectedAudit, hiddenCount: projectedHiddenCount } = this._filterAuditForAlarmScope(
+            rawProjectedAudit,
+            { targetDate: cleanDate, scopeMode: alarmDeadlineScope }
+        );
+        const renderImages = async cardPayload => {
+            if (typeof this.imageRenderer !== 'function' || !cardPayload) return [];
+            try {
+                const pages = await this._renderAlertPages({ cardPayload });
+                return pages.map((p, idx) => ({
+                    dataUrl: `data:image/png;base64,${p.buffer.toString('base64')}`,
+                    width: p.width,
+                    height: p.height,
+                    pageNumber: p.pageNumber || idx + 1,
+                    totalPages: p.totalPages || pages.length
+                }));
+            } catch (err) {
+                this.logger.warn('[SiCepu-PlannerPreview] Gagal merender PNG:', err.message);
+                return [];
+            }
+        };
+
+        if (mode === 'all_clear') {
+            const checkedWib = cleanDate === today ? `${currentTimeJakarta(now)} WIB` : '11:30 WIB';
+            const detailText = scheduledHearings.length > 0
+                ? `Seluruh tunggakan harian (${scheduledHearings.length} perkara bersidang, BHT, Inzage, Tahanan, & Minutasi) telah nihil/tuntas di SIPP (0 temuan).`
+                : 'Seluruh tunggakan harian (BHT, Inzage, Tahanan, & Minutasi) telah nihil/tuntas di SIPP (0 temuan).';
+            const text = `✅ *SI CEPU · Tuntas (${checkedWib})*\nSemua tunggakan SIPP hari ini sudah lengkap (0 temuan). Terima kasih!`;
+            const allClearPayload = {
+                title: 'SI CEPU · SEMUA ENTRI TUNTAS',
+                subtitle: `${formatShortIndoDate(cleanDate)} · Konfirmasi Otomatis`,
+                findingCount: 0,
+                caseCount: 0,
+                firstKpiLabel: 'Perkara Bersidang',
+                firstKpiValue: scheduledHearings.length,
+                secondKpiLabel: 'Temuan Aktif',
+                secondKpiValue: 0,
+                thirdKpiLabel: 'Data SIPP',
+                thirdKpiValue: checkedWib,
+                sippCheckedAt: checkedWib,
+                badgeText: 'TUNTAS · 0 TEMUAN',
+                badgeTone: 'ok',
+                allClearDetail: detailText,
+                tomorrowPreview: alarmDeadlineScope === 'all' ? this._computeTomorrowPreview(projectedAudit) : '',
+                checkedAt: checkedWib,
+                dashboardUrl: config.dashboard_url || '',
+                sections: []
+            };
+            const images = await renderImages(allClearPayload);
+            return {
+                targetDate: cleanDate,
+                slotId: 'all_clear',
+                slotTime: checkedWib.replace(/\s*WIB$/i, ''),
+                slotLabel: 'Notifikasi Tuntas Otomatis (All-Clear)',
+                scope: 'all_clear',
+                mode: 'all_clear',
+                isProjected: true,
+                willSend: Boolean(config.notify_all_clear && !isPaused),
+                silentReason: isPaused
+                    ? `Mode jeda aktif (${config.pause_reason || 'sementara'}).`
+                    : (!config.notify_all_clear ? 'Notifikasi Tuntas otomatis sedang dimatikan.' : ''),
+                findingCount: 0,
+                caseCount: 0,
+                hiddenDeadlinesCount: projectedHiddenCount,
+                alarmDeadlineScope,
+                caption: text,
+                text,
+                images,
+                imageDataUrl: images[0]?.dataUrl || null,
+                mentionsCount: 0,
+                nextStepNote: 'Dikirim seketika saat semua tunggakan hari itu mencapai 0 temuan. Jika terjadi sebelum 15:00, pengingat sore otomatis dilewati.'
+            };
+        }
+
+        const matchedSlot = (config.slots || []).find(s => s.id === slotId) || null;
+        const effectiveTime = /^\d{2}:\d{2}$/.test(String(slotTime || '')) ? slotTime : (matchedSlot?.time || '08:00');
+        const effectiveScope = scope || matchedSlot?.scope || 'sidang_and_bht';
+        const effectiveLabel = matchedSlot?.label || (effectiveTime >= '14:00' ? 'Pengingat Sore (Jika Belum Tuntas)' : 'Pengingat Pagi (Sidang, BHT & Inzage)');
+        const nowTimeJakarta = currentTimeJakarta(now);
+        const simNow = cleanDate === today
+            ? (effectiveTime > nowTimeJakarta ? new Date(`${cleanDate}T${effectiveTime}:00+07:00`) : now)
+            : new Date(`${cleanDate}T${effectiveTime}:00+07:00`);
+        const snapRow = this.db.prepare('SELECT target_date FROM sicepu_snapshots WHERE target_date = ?').get(cleanDate);
+
+        if (snapRow?.target_date) {
+            const contacts = this.listContacts();
+            const rawEvalAtSim = this._evaluateDateSnapshot(cleanDate, config, contacts, simNow);
+            const allHearingsAtSim = rawEvalAtSim.hearings || [];
+            const upcomingHearingsAtSim = allHearingsAtSim.filter(h => h.upcoming);
+            const hearingContext = {
+                totalToday: allHearingsAtSim.length,
+                shownInCard: allHearingsAtSim.filter(h => !h.upcoming && Array.isArray(h.findings) && h.findings.length > 0).length,
+                cleanCount: allHearingsAtSim.filter(h => !h.upcoming && (!Array.isArray(h.findings) || h.findings.length === 0)).length,
+                upcomingCount: upcomingHearingsAtSim.length,
+                upcomingList: upcomingHearingsAtSim.slice(0, 5).map(h => ({
+                    nomor_perkara: h.nomor_perkara,
+                    jam: h.jam_sidang_short || (h.jam_sidang ? String(h.jam_sidang).slice(0, 5) : '--:--')
+                }))
+            };
+            const realPreview = await this.previewAlertWithMedia({
+                targetDate: cleanDate,
+                slotId: matchedSlot?.id || slotId || null,
+                scope: effectiveScope,
+                format: 'image',
+                now: simNow
+            });
+            const willSendReal = !isPaused && Boolean(config.enabled && config.auto_send_enabled) && realPreview.findingCount > 0;
+            return {
+                targetDate: cleanDate,
+                slotId: matchedSlot?.id || slotId || '',
+                slotTime: effectiveTime,
+                slotLabel: realPreview.slotLabel || effectiveLabel,
+                scope: realPreview.scope || effectiveScope,
+                mode: 'slot',
+                isProjected: false,
+                willSend: willSendReal,
+                silentReason: isPaused
+                    ? `Mode jeda aktif (${config.pause_reason || 'sementara'}).`
+                    : (!config.auto_send_enabled
+                        ? 'Mode Pantau aktif — aktifkan Alarm Otomatis agar bot mengirim sesuai jam ini.'
+                        : (realPreview.findingCount === 0 ? '0 temuan saat ini — bot tetap senyap (anti-spam).' : '')),
+                findingCount: realPreview.findingCount || 0,
+                caseCount: realPreview.caseCount || 0,
+                hearingContext,
+                hiddenDeadlinesCount: Number(realPreview.hiddenDeadlinesCount ?? projectedHiddenCount ?? 0),
+                alarmDeadlineScope,
+                caption: realPreview.caption || realPreview.text || '',
+                text: realPreview.text || realPreview.caption || '',
+                images: realPreview.images || [],
+                imageDataUrl: realPreview.imageDataUrl || null,
+                mentionsCount: Array.isArray(realPreview.mentions) ? realPreview.mentions.length : 0,
+                nextStepNote: effectiveTime >= '14:00'
+                    ? 'Slot sore ini otomatis dilewati jika seluruh tunggakan sudah beres (Tuntas) sebelum jam ini.'
+                    : 'Jika semua perkara di atas selesai sebelum 15:00, bot langsung kirim kartu hijau Tuntas & melewati pengingat 15:00.'
+            };
+        }
+
+        // Future date projection without snapshot yet: build realistic PNG card from scheduled hearings + projected audit deadlines
+        const contacts = this.listContacts();
+        const bhtItems = (projectedAudit.bhtReminders || []).slice(0, 6);
+        const inzageItems = (projectedAudit.inzageReminders || []).slice(0, 6);
+        const detItems = (projectedAudit.detentionReminders || []).slice(0, 4);
+        const minItems = (projectedAudit.minutasiReminders || []).slice(0, 4);
+        const hearingRows = scheduledHearings.slice(0, 6).map(h => ({
+            nomor_perkara: h.nomor_perkara,
+            jam: h.jam || '--:--',
+            agenda: h.agenda || 'Agenda sidang terjadwal',
+            findings: [{ ruleLabel: 'Proyeksi', message: 'Akan dicek kelengkapan BAS/tunda/dokumen setelah jam sidang' }],
+            staff: { panitera: [], jurusita: [] }
+        }));
+        const sections = [];
+        if (effectiveScope === 'morning_schedule' || hearingRows.length > 0) {
+            sections.push({
+                title: `PROYEKSI JADWAL SIDANG (${scheduledHearings.length})`,
+                tone: 'accent',
+                rows: hearingRows.map(h => ({
+                    nomor_perkara: h.nomor_perkara,
+                    subline: `${h.jam} WIB · ${h.agenda}`,
+                    chips: [{ label: 'Sidang', ok: false }],
+                    badge: 'TERJADWAL',
+                    badgeTone: 'info',
+                    detail: 'Dicek otomatis 30 mnt setelah jam sidang lewat',
+                    staff: h.staff
+                }))
+            });
+        }
+        if (effectiveScope !== 'morning_schedule' && (bhtItems.length > 0 || inzageItems.length > 0)) {
+            const bhtMapped = bhtItems.map(item => mapBhtToCardRow({ ...item, staffSummary: this._attachStaffSummary(item.staff, contacts) }));
+            const inzMapped = inzageItems.map(item => mapInzageToCardRow({ ...item, staffSummary: this._attachStaffSummary(item.staff, contacts) }));
+            if (bhtMapped.length > 0) {
+                sections.push({ title: `TENGGAT BHT (${projectedAudit.bhtReminders.length})`, tone: 'warn', kind: 'bht', rows: bhtMapped });
+            }
+            if (inzMapped.length > 0) {
+                sections.push({ title: `INZAGE UPAYA HUKUM (${projectedAudit.inzageReminders.length})`, tone: 'accent', kind: 'inzage', rows: inzMapped });
+            }
+        }
+        const totalProjectedCases = scheduledHearings.length + (projectedAudit.bhtReminders?.length || 0) + (projectedAudit.inzageReminders?.length || 0);
+        const totalProjectedFindings = totalProjectedCases + detItems.length + minItems.length;
+        const headerTitle = effectiveTime >= '14:00' ? '⏰ *SI CEPU · PENGINGAT SORE*' : '📌 *SI CEPU · PENGINGAT PAGI*';
+        const caption = buildImageAlertCaption({
+            headerTitle,
+            targetDate: cleanDate,
+            slotLabel: `${effectiveTime} WIB · Simulasi Proyeksi`,
+            sippCheckedAt: `${effectiveTime} WIB`,
+            findingCount: totalProjectedFindings,
+            caseCount: totalProjectedCases,
+            mentions: [],
+            dashboardUrl: config.dashboard_url || ''
+        });
+        const cardPayload = {
+            title: effectiveTime >= '14:00' ? 'SI CEPU · PROYEKSI SORE' : 'SI CEPU · PROYEKSI PAGI',
+            subtitle: `${formatShortIndoDate(cleanDate)} · ${effectiveTime} WIB (Simulasi Proyeksi)`,
+            targetDate: cleanDate,
+            findingCount: totalProjectedFindings,
+            caseCount: totalProjectedCases,
+            firstKpiLabel: 'Jadwal Sidang',
+            firstKpiValue: scheduledHearings.length,
+            secondKpiLabel: 'BHT / Inzage',
+            secondKpiValue: (projectedAudit.bhtReminders?.length || 0) + (projectedAudit.inzageReminders?.length || 0),
+            thirdKpiLabel: 'Tahanan / Min.',
+            thirdKpiValue: detItems.length + minItems.length,
+            sippCheckedAt: `${effectiveTime} WIB`,
+            badgeText: totalProjectedFindings > 0 ? 'SIMULASI PROYEKSI' : 'TERPREDIKSI NIHIL',
+            badgeTone: totalProjectedFindings > 0 ? 'warn' : 'ok',
+            checkedAt: `${effectiveTime} WIB`,
+            dashboardUrl: config.dashboard_url || '',
+            sections
+        };
+        const images = totalProjectedFindings > 0 || scheduledHearings.length > 0 ? await renderImages(cardPayload) : [];
+        return {
+            targetDate: cleanDate,
+            slotId: matchedSlot?.id || slotId || '',
+            slotTime: effectiveTime,
+            slotLabel: effectiveLabel,
+            scope: effectiveScope,
+            mode: 'slot',
+            isProjected: true,
+            willSend: !isPaused && Boolean(config.enabled && config.auto_send_enabled) && totalProjectedFindings > 0,
+            silentReason: isPaused
+                ? `Mode jeda aktif (${config.pause_reason || 'sementara'}).`
+                : (!config.auto_send_enabled
+                    ? 'Mode Pantau aktif — aktifkan Otomatis (08:00 & 15:00) agar bot mengirim di jam ini.'
+                    : (totalProjectedFindings === 0 ? 'Tidak ada sidang atau tenggat terprediksi — bot akan senyap.' : '')),
+            findingCount: totalProjectedFindings,
+            caseCount: totalProjectedCases,
+            hearingContext: {
+                totalToday: scheduledHearings.length,
+                shownInCard: Math.min(scheduledHearings.length, 6),
+                cleanCount: 0,
+                upcomingCount: 0,
+                upcomingList: []
+            },
+            hiddenDeadlinesCount: projectedHiddenCount,
+            alarmDeadlineScope,
+            caption,
+            text: caption,
+            images,
+            imageDataUrl: images[0]?.dataUrl || null,
+            mentionsCount: 0,
+            nextStepNote: effectiveTime >= '14:00'
+                ? 'Slot sore ini otomatis dilewati bila seluruh tunggakan sudah beres sebelum 15:00.'
+                : 'Bila semua perkara di atas selesai sebelum 15:00, bot langsung kirim kartu hijau Tuntas & melewati pengingat 15:00.'
         };
     }
 
@@ -2832,6 +3165,28 @@ class SiCepuService {
         const todayEval = selectedDate === today ? snapshot : this._evaluateDateSnapshot(today, config, contacts, now);
         const prevEval = selectedDate === prev ? snapshot : this._evaluateDateSnapshot(prev, config, contacts, now);
         const audit = this._evaluateAuditSnapshot(config, contacts, now);
+        const alarmDeadlineScope = VALID_ALARM_DEADLINE_SCOPES.has(config.alarm_deadline_scope)
+            ? config.alarm_deadline_scope
+            : 'due_today_only';
+        const { auditEval: dailyAudit, hiddenCount: dailyHiddenCount } = this._filterAuditForAlarmScope(audit, {
+            targetDate: today,
+            scopeMode: alarmDeadlineScope
+        });
+        const dailyDeadlines = {
+            scopeMode: alarmDeadlineScope,
+            hiddenCount: dailyHiddenCount,
+            bhtReminders: dailyAudit?.bhtReminders || [],
+            inzageReminders: dailyAudit?.inzageReminders || [],
+            detentionReminders: dailyAudit?.detentionReminders || [],
+            minutasiReminders: dailyAudit?.minutasiReminders || [],
+            appealReminders: dailyAudit?.appealReminders || [],
+            totalCount:
+                (dailyAudit?.bhtReminders?.length || 0) +
+                (dailyAudit?.inzageReminders?.length || 0) +
+                (dailyAudit?.detentionReminders?.length || 0) +
+                (dailyAudit?.minutasiReminders?.length || 0) +
+                (dailyAudit?.appealReminders?.length || 0)
+        };
 
         const auditRawRow = this.db.prepare('SELECT payload_json FROM sicepu_audit_snapshots WHERE id = 1').get();
         let rawAudit = { groups: {} };
@@ -2863,6 +3218,7 @@ class SiCepuService {
             currentTimeWib: currentTimeJakarta(now),
             snapshot,
             audit,
+            dailyDeadlines,
             auditCategories: AUDIT_CATEGORIES,
             auditRuleMeta: AUDIT_RULE_META,
             staffCompliance,
@@ -3006,7 +3362,7 @@ class SiCepuService {
             return { targetDate: today, slotLabel: slot?.label || 'Filter Putusan & Anonimisasi', scope: 'putusan_only', slotTime };
         }
         if (effectiveScope === 'sidang_and_bht') {
-            return { targetDate: today, slotLabel: slot?.label || 'Cek Sidang Ditunda & BHT Sore', scope: 'sidang_and_bht', slotTime };
+            return { targetDate: today, slotLabel: slot?.label || 'Sidang, BHT & Inzage Hari Ini', scope: 'sidang_and_bht', slotTime };
         }
         if (effectiveScope === 'bht_morning') {
             return { targetDate: today, slotLabel: slot?.label || 'Pengingat BHT & Unggah Pagi', scope: 'bht_morning', slotTime };
@@ -3045,6 +3401,103 @@ class SiCepuService {
             )
             .get(targetDate);
         return Boolean(row);
+    }
+
+    _filterAuditForAlarmScope(auditEval = null, { targetDate = null, scopeMode = 'due_today_only' } = {}) {
+        if (!auditEval) return { auditEval: null, hiddenCount: 0 };
+        const mode = VALID_ALARM_DEADLINE_SCOPES.has(scopeMode) ? scopeMode : 'due_today_only';
+        if (mode === 'all') {
+            return { auditEval, hiddenCount: 0 };
+        }
+        const target = isValidIsoDate(targetDate) ? targetDate : todayJakarta();
+        const beforeCount =
+            (auditEval.bhtReminders?.length || 0) +
+            (auditEval.inzageReminders?.length || 0) +
+            (auditEval.detentionReminders?.length || 0) +
+            (auditEval.minutasiReminders?.length || 0) +
+            (auditEval.appealReminders?.length || 0);
+
+        const bhtReminders = (auditEval.bhtReminders || []).filter(item => {
+            if (!item) return false;
+            if (mode === 'due_today_only') {
+                if (item.stage === 'bht_due_today') return true;
+                if (item.stage === 'post_bht_upload') {
+                    return item.bhtDueDate === target || item.arsipDueDate === target;
+                }
+                return false;
+            }
+            // due_and_overdue
+            if (item.stage === 'bht_due_today' || item.stage === 'bht_overdue') return true;
+            if (item.stage === 'post_bht_upload') {
+                return (
+                    item.bhtDueDate === target ||
+                    item.arsipDueDate === target ||
+                    Number(item.daysSinceBht) > 3
+                );
+            }
+            if (item.stage === 'bht_waiting_pbt') return item.severity === 'critical';
+            return false;
+        });
+
+        const inzageReminders = (auditEval.inzageReminders || []).filter(item => {
+            if (!item) return false;
+            if (mode === 'due_today_only') {
+                return item.inzageDueDate === target || (item.remainingWorkdays != null && Number(item.remainingWorkdays) === 0);
+            }
+            return (
+                item.stage === 'inzage_overdue' ||
+                item.inzageDueDate === target ||
+                (item.remainingWorkdays != null && Number(item.remainingWorkdays) <= 0)
+            );
+        });
+
+        const detentionReminders = (auditEval.detentionReminders || []).filter(item => {
+            if (!item) return false;
+            if (mode === 'due_today_only') {
+                return item.daysLeft != null && Number(item.daysLeft) === 0;
+            }
+            return (
+                item.stage === 'missing_end' ||
+                item.stage === 'detention_expired' ||
+                (item.daysLeft != null && Number(item.daysLeft) <= 0)
+            );
+        });
+
+        const minutasiReminders = (auditEval.minutasiReminders || []).filter(item => {
+            if (!item) return false;
+            if (mode === 'due_today_only') {
+                return item.daysRemaining != null && Number(item.daysRemaining) === 0;
+            }
+            return item.stage === 'minutasi_overdue' || (item.daysRemaining != null && Number(item.daysRemaining) <= 0);
+        });
+
+        const appealReminders =
+            mode === 'due_today_only'
+                ? []
+                : (auditEval.appealReminders || []).filter(
+                      item => item && item.severity === 'critical' && /lewat|habis/i.test(String(item.dueLabel || ''))
+                  );
+
+        const afterCount =
+            bhtReminders.length +
+            inzageReminders.length +
+            detentionReminders.length +
+            minutasiReminders.length +
+            appealReminders.length;
+
+        return {
+            auditEval: {
+                ...auditEval,
+                bhtReminders,
+                bhtUpcoming: [],
+                inzageReminders,
+                inzageMonitoring: [],
+                detentionReminders,
+                minutasiReminders,
+                appealReminders
+            },
+            hiddenCount: Math.max(0, beforeCount - afterCount)
+        };
     }
 
     _filterSnoozedData({ evalData = null, auditEval = null, snoozedMap = new Map() } = {}) {
@@ -3406,7 +3859,8 @@ class SiCepuService {
         const resolvedSinceMorning = isFollowUp
             ? this._computeResolvedSinceMorning({ targetDate: resolved.targetDate, activeCases })
             : [];
-        const tomorrowPreview = (resolved.scope === 'sidang_and_bht' && isFollowUp)
+        const configForPreview = this.getConfig();
+        const tomorrowPreview = (resolved.scope === 'sidang_and_bht' && isFollowUp && configForPreview.alarm_deadline_scope === 'all')
             ? this._computeTomorrowPreview(auditEval)
             : '';
 
@@ -3418,6 +3872,7 @@ class SiCepuService {
         const cardPayload = {
             title: plainTitle,
             subtitle: `${formatShortIndoDate(resolved.targetDate)} · ${resolved.slotLabel}`,
+            targetDate: resolved.targetDate,
             findingCount: alert.findingCount,
             caseCount: alert.caseCount,
             checkedAt: checkedWib,
@@ -3454,12 +3909,15 @@ class SiCepuService {
         return { cardPayload, caption, captionMeta, isFollowUp, progressNote, activeCases, fingerprint, resolvedSinceMorning };
     }
 
-    _buildAlertForScope({ resolved, config, contacts, now, formatOverride = null, focusSection = null }) {
+    _buildAlertForScope({ resolved, config, contacts, now, formatOverride = null, focusSection = null, bypassDeadlineFilter = false }) {
         const groupBy = config.wa_group_by === 'case' ? 'case' : 'staff';
         const effectiveFormat = this._resolveWaFormat(config, formatOverride);
         const waFormat = effectiveFormat === 'detailed' ? 'detailed' : 'compact';
         const isCompact = waFormat !== 'detailed';
         const dashboardUrl = config.dashboard_url || '';
+        const alarmDeadlineScope = VALID_ALARM_DEADLINE_SCOPES.has(config.alarm_deadline_scope)
+            ? config.alarm_deadline_scope
+            : 'due_today_only';
         const isFollowUp =
             this._hasPriorAlarmToday(resolved.targetDate) &&
             (resolved.scope === 'sidang_and_bht' || String(resolved.slotTime || '') >= '14:30');
@@ -3997,7 +4455,10 @@ class SiCepuService {
 
         if (resolved.scope === 'bht_morning') {
             const rawAuditEval = this._evaluateAuditSnapshot(config, contacts, now);
-            const { auditEval, snoozedItems } = this._filterSnoozedData({ auditEval: rawAuditEval, snoozedMap });
+            const { auditEval: unsnoozedAudit, snoozedItems } = this._filterSnoozedData({ auditEval: rawAuditEval, snoozedMap });
+            const { auditEval, hiddenCount: hiddenDeadlinesCount } = bypassDeadlineFilter
+                ? { auditEval: unsnoozedAudit, hiddenCount: 0 }
+                : this._filterAuditForAlarmScope(unsnoozedAudit, { targetDate: resolved.targetDate, scopeMode: alarmDeadlineScope });
             const alert = formatBhtMorningWhatsAppAlert({
                 today: resolved.targetDate,
                 slotLabel: resolved.slotLabel,
@@ -4015,6 +4476,7 @@ class SiCepuService {
                 hasSnapshot: rawAuditEval.hasSnapshot,
                 checkedAt: rawAuditEval.checkedAt,
                 format: effectiveFormat,
+                hiddenDeadlinesCount,
                 ...alert,
                 ...media
             };
@@ -4051,11 +4513,14 @@ class SiCepuService {
 
         if (resolved.scope === 'sidang_and_bht') {
             const rawAuditEval = this._evaluateAuditSnapshot(config, contacts, now);
-            const { evalData, auditEval, snoozedItems } = this._filterSnoozedData({
+            const { evalData, auditEval: unsnoozedAudit, snoozedItems } = this._filterSnoozedData({
                 evalData: rawEvalData,
                 auditEval: rawAuditEval,
                 snoozedMap
             });
+            const { auditEval, hiddenCount: hiddenDeadlinesCount } = bypassDeadlineFilter
+                ? { auditEval: unsnoozedAudit, hiddenCount: 0 }
+                : this._filterAuditForAlarmScope(unsnoozedAudit, { targetDate: resolved.targetDate, scopeMode: alarmDeadlineScope });
             const hearingAlert = formatWhatsAppAlert({
                 targetDate: resolved.targetDate,
                 slotLabel: resolved.slotLabel,
@@ -4135,6 +4600,7 @@ class SiCepuService {
                 hasSnapshot: rawEvalData.hasSnapshot || rawAuditEval.hasSnapshot,
                 checkedAt: rawEvalData.checkedAt || rawAuditEval.checkedAt,
                 format: effectiveFormat,
+                hiddenDeadlinesCount,
                 ...combinedAlert,
                 ...media
             };
@@ -5115,7 +5581,13 @@ class SiCepuService {
             (sum, h) => sum + (!h.upcoming && Array.isArray(h.findings) ? h.findings.length : 0),
             0
         );
-        const auditEval = filtered.auditEval;
+        const alarmDeadlineScope = VALID_ALARM_DEADLINE_SCOPES.has(config.alarm_deadline_scope)
+            ? config.alarm_deadline_scope
+            : 'due_today_only';
+        const { auditEval } = this._filterAuditForAlarmScope(filtered.auditEval, {
+            targetDate: today,
+            scopeMode: alarmDeadlineScope
+        });
         const auditActionableCount = auditEval
             ? (auditEval.bhtReminders?.length || 0) +
               (auditEval.inzageReminders?.length || 0) +
@@ -5168,7 +5640,7 @@ class SiCepuService {
             badgeText: 'TUNTAS · 0 TEMUAN',
             badgeTone: 'ok',
             allClearDetail: detailText,
-            tomorrowPreview: this._computeTomorrowPreview(auditEval),
+            tomorrowPreview: alarmDeadlineScope === 'all' ? this._computeTomorrowPreview(auditEval) : '',
             checkedAt: checkedWib,
             dashboardUrl: config.dashboard_url || '',
             sections: []
@@ -5859,7 +6331,7 @@ class SiCepuService {
         else if (sub === 'anonim') sub = 'putusan';
         else if (sub === 'pihak') sub = 'cari';
         else if (sub === 'ping') sub = 'status';
-        else if (sub === '?') sub = 'help';
+        else if (sub === '?' || sub === 'bantuan') sub = 'help';
 
         const multiCaseTokens = isOkVerifyAlias
             ? rawRest.split(/[\s,;]+/).map(s => s.trim()).filter(Boolean)
@@ -5961,12 +6433,13 @@ class SiCepuService {
             }
             if (cmdKey === 'help') {
                 const helpText = [
-                    `*SI CEPU — Perintah Bot*`,
-                    `• \`!cepu\` — gambar bukti hari ini`,
-                    `• \`!cepu saya\` — tanggungan saya`,
-                    `• \`!cepu sudah <no>\` — cek ulang 1 atau banyak perkara`,
-                    `• \`!cepu tunda <no> <alasan>\` — tunda pengingat`,
-                    `💡 _Reply gambar: \`sudah\`, \`sdh 56 57\`, atau 👍 · DM tanpa \`!cepu\`._`
+                    `*SI CEPU — 5 Perintah Utama*`,
+                    `• \`!cepu\` — gambar bukti tunggakan hari ini`,
+                    `• \`!cepu saya\` — tanggungan saya (atau japri DM)`,
+                    `• \`!cepu sudah <no>\` — verifikasi perkara sudah beres`,
+                    `• \`!cepu <no>\` — cek detail 1 nomor perkara`,
+                    `• \`!cepu tunda <no> <alasan>\` — tunda pengingat (\`!cepu batal <no>\` untuk buka)`,
+                    `💡 _Reply gambar bot dengan \`sudah\` / \`sudah 62\` / 👍._`
                 ].join('\n');
                 const res = await sendTextReply(helpText);
                 await react('✅');
@@ -6588,8 +7061,8 @@ class SiCepuService {
             }
 
             const scopeMap = {
-                '': 'today',
-                cek: isDirectChat ? 'today' : 'today',
+                '': 'sidang_and_bht',
+                cek: 'sidang_and_bht',
                 sidang: 'today',
                 jadwal: 'morning_schedule',
                 bht: 'bht_morning',
@@ -6700,7 +7173,8 @@ class SiCepuService {
                 config: this.getConfig(),
                 contacts,
                 now,
-                focusSection
+                focusSection,
+                bypassDeadlineFilter: sub !== '' && sub !== 'cek'
             });
 
             const res = await this._deliverReply({

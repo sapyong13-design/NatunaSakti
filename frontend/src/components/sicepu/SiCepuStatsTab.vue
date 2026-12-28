@@ -174,7 +174,9 @@ const activeTrendBar = computed(() =>
                             :style="{ '--row-idx': Math.min(rowIdx, 7) }"
                         >
                             <td data-label="Petugas">
-                                <strong class="sc-staff-main">{{ splitPersonNameAndTitles(st.name).main }}</strong><span v-if="splitPersonNameAndTitles(st.name).titles" class="sc-staff-titles">, {{ splitPersonNameAndTitles(st.name).titles }}</span>
+                                <span class="sc-staff-full">
+                                    <strong class="sc-staff-main">{{ splitPersonNameAndTitles(st.name).main }}</strong><span v-if="splitPersonNameAndTitles(st.name).titles" class="sc-staff-titles">, {{ splitPersonNameAndTitles(st.name).titles }}</span>
+                                </span>
                             </td>
                             <td data-label="Peran"><span class="sc-role-pill">{{ roleLabel(st.role) }}</span></td>
                             <td data-label="Total Perkara" class="sc-mono sc-num-col">{{ st.totalCases }}</td>

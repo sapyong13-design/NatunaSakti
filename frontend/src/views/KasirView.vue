@@ -370,22 +370,18 @@ onBeforeUnmount(() => {
                 <span class="ns-kb-label">Penerimaan</span>
                 <strong class="ns-kb-val">{{ formatCurrency(totalPenerimaan) }}</strong>
             </div>
-            <div class="ns-kb-divider" aria-hidden="true" />
             <div class="ns-kb-item">
                 <span class="ns-kb-label">Pengeluaran</span>
                 <strong class="ns-kb-val">{{ formatCurrency(totalPengeluaran) }}</strong>
             </div>
-            <div class="ns-kb-divider" aria-hidden="true" />
             <div class="ns-kb-item">
                 <span class="ns-kb-label">Saldo Pembukuan</span>
                 <strong class="ns-kb-val">{{ formatCurrency(saldoPembukuan) }}</strong>
             </div>
-            <div class="ns-kb-divider" aria-hidden="true" />
             <div class="ns-kb-item">
                 <span class="ns-kb-label">Saldo Kas</span>
                 <strong class="ns-kb-val">{{ formatCurrency(saldoKas) }}</strong>
             </div>
-            <div class="ns-kb-divider" aria-hidden="true" />
             <div class="ns-kb-item is-selisih">
                 <span class="ns-kb-label">Selisih</span>
                 <div class="ns-kb-selisih-row">
@@ -510,24 +506,50 @@ onBeforeUnmount(() => {
                 </div>
             </div>
             <div class="ns-transaction-form">
-                <input v-model="newRow.tanggal" type="date">
-                <select v-model="newRow.buku" aria-label="Pilih buku kasir">
-                    <optgroup v-for="group in bukuGroups" :key="group.label" :label="group.label">
-                        <option v-for="item in group.items" :key="item.value" :value="item.value">{{ item.label }}</option>
-                    </optgroup>
-                </select>
-                <select v-model="newRow.kategori">
-                    <option v-for="kategori in kategoriOptions" :key="kategori" :value="kategori">{{ kategori }}</option>
-                </select>
-                <input v-model="newRow.nomorPerkara" type="text" placeholder="Nomor perkara">
-                <input v-model="newRow.uraian" type="text" placeholder="Uraian">
-                <input v-model.number="newRow.penerimaan" type="number" min="0" placeholder="Penerimaan">
-                <input v-model.number="newRow.pengeluaran" type="number" min="0" placeholder="Pengeluaran">
-                <input v-model="newRow.ket" type="text" placeholder="Ket">
-                <button class="ns-btn ns-btn-primary" @click="addRow">
-                    <Icon name="filePlus" :size="14" />
-                    Tambah
-                </button>
+                <label class="ns-tf-field">
+                    <span>Tanggal</span>
+                    <input v-model="newRow.tanggal" type="date">
+                </label>
+                <label class="ns-tf-field ns-tf-buku">
+                    <span>Buku Kasir</span>
+                    <select v-model="newRow.buku" aria-label="Pilih buku kasir">
+                        <optgroup v-for="group in bukuGroups" :key="group.label" :label="group.label">
+                            <option v-for="item in group.items" :key="item.value" :value="item.value">{{ item.label }}</option>
+                        </optgroup>
+                    </select>
+                </label>
+                <label class="ns-tf-field">
+                    <span>Kategori</span>
+                    <select v-model="newRow.kategori">
+                        <option v-for="kategori in kategoriOptions" :key="kategori" :value="kategori">{{ kategori }}</option>
+                    </select>
+                </label>
+                <label class="ns-tf-field">
+                    <span>Nomor Perkara</span>
+                    <input v-model="newRow.nomorPerkara" type="text" placeholder="Contoh: 12/Pdt.G/2026">
+                </label>
+                <label class="ns-tf-field ns-tf-uraian">
+                    <span>Uraian</span>
+                    <input v-model="newRow.uraian" type="text" placeholder="Uraian transaksi">
+                </label>
+                <label class="ns-tf-field">
+                    <span>Penerimaan (Rp)</span>
+                    <input v-model.number="newRow.penerimaan" type="number" min="0" placeholder="0">
+                </label>
+                <label class="ns-tf-field">
+                    <span>Pengeluaran (Rp)</span>
+                    <input v-model.number="newRow.pengeluaran" type="number" min="0" placeholder="0">
+                </label>
+                <label class="ns-tf-field">
+                    <span>Keterangan</span>
+                    <input v-model="newRow.ket" type="text" placeholder="Opsional">
+                </label>
+                <div class="ns-tf-submit">
+                    <button class="ns-btn ns-btn-primary" @click="addRow">
+                        <Icon name="filePlus" :size="14" />
+                        Tambah
+                    </button>
+                </div>
             </div>
         </section>
 
@@ -683,11 +705,11 @@ onBeforeUnmount(() => {
 }
 
 .ns-kasir-balance-bar {
-    display: flex;
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 12px 0;
     align-items: center;
-    flex-wrap: wrap;
-    gap: 10px 16px;
-    padding: 12px 16px;
+    padding: 13px 18px;
     border-radius: 12px;
     border: 1px solid var(--border);
     background: var(--bg-2);
@@ -709,10 +731,16 @@ onBeforeUnmount(() => {
     flex-direction: column;
     gap: 2px;
     min-width: 0;
+    padding-inline-end: 12px;
+}
+
+.ns-kb-item + .ns-kb-item {
+    border-inline-start: 1px solid var(--border-soft, var(--border));
+    padding-inline-start: 16px;
 }
 
 .ns-kb-item.is-selisih {
-    margin-left: auto;
+    padding-inline-end: 0;
 }
 
 .ns-kb-label {
@@ -750,11 +778,19 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 900px) {
-    .ns-kb-divider {
-        display: none;
+    .ns-kasir-balance-bar {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px 14px;
+    }
+    .ns-kb-item,
+    .ns-kb-item + .ns-kb-item {
+        border-inline-start: 0;
+        padding-inline: 0;
     }
     .ns-kb-item.is-selisih {
-        margin-left: 0;
+        grid-column: 1 / -1;
+        padding-top: 8px;
+        border-top: 1px solid var(--border-soft, var(--border));
     }
 }
 
@@ -907,6 +943,18 @@ select:focus-visible {
     display: flex;
     flex-wrap: wrap;
     gap: 8px;
+}
+
+.ns-quick-actions .ns-btn {
+    min-height: 34px;
+    height: 34px;
+    transition: border-color 140ms ease, color 140ms ease, background-color 140ms ease;
+}
+
+.ns-quick-actions .ns-btn:hover:not(:disabled) {
+    border-color: var(--accent);
+    color: var(--accent);
+    background: var(--accent-soft);
 }
 
 .kasir-tabs-bar {
@@ -1079,8 +1127,45 @@ html.ns-reduced-motion .ns-inline-confirm-fade-leave-active {
 
 .ns-transaction-form {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
-    gap: 8px;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px 12px;
+    align-items: end;
+}
+
+.ns-tf-field {
+    display: grid;
+    gap: 5px;
+    min-width: 0;
+}
+
+.ns-tf-field > span {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text-2);
+}
+
+.ns-tf-field select {
+    padding-right: 28px;
+}
+
+.ns-tf-buku {
+    grid-column: span 2;
+}
+
+.ns-tf-uraian {
+    grid-column: span 3;
+}
+
+.ns-tf-submit {
+    display: flex;
+    align-items: end;
+    justify-content: flex-end;
+}
+
+.ns-tf-submit .ns-btn {
+    width: 100%;
+    height: 36px;
+    justify-content: center;
 }
 
 .ns-actions {
@@ -1090,6 +1175,15 @@ html.ns-reduced-motion .ns-inline-confirm-fade-leave-active {
     min-height: 36px;
     flex-wrap: wrap;
     gap: 8px;
+}
+
+.ns-actions .ns-btn-primary:disabled {
+    opacity: 0.68;
+    background: var(--surface-2);
+    color: var(--text-2);
+    border: 1px solid var(--border);
+    box-shadow: none;
+    cursor: not-allowed;
 }
 
 .ns-table-wrap {
@@ -1184,12 +1278,49 @@ td:nth-child(4) {
     .ns-transaction-form {
         grid-template-columns: repeat(2, minmax(0, 1fr));
     }
+
+    .ns-tf-buku,
+    .ns-tf-uraian {
+        grid-column: span 2;
+    }
 }
 
 @media (max-width: 700px) {
+    .kasir-tabs-bar {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 8px;
+    }
+
+    .kasir-tabs {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 2px;
+        width: 100%;
+        overflow-x: visible;
+    }
+
+    .kasir-tabs button {
+        justify-content: center;
+        text-align: center;
+        min-height: 40px;
+        padding: 8px 4px;
+        font-size: 0.78rem;
+        clip-path: none;
+        border-radius: 8px 8px 0 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+
     .ns-form-grid,
     .ns-transaction-form {
         grid-template-columns: 1fr;
+    }
+
+    .ns-tf-buku,
+    .ns-tf-uraian,
+    .ns-tf-submit {
+        grid-column: 1 / -1;
     }
 
     .ns-panel {

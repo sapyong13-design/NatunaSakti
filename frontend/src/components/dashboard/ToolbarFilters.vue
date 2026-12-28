@@ -308,14 +308,15 @@ onUnmounted(() => {
 
 .ns-search-input {
     width: 100%;
-    min-height: 38px;
-    padding: 8px 32px 8px 32px;
+    height: 36px;
+    min-height: 36px;
+    padding: 0 32px 0 32px;
     border: 1px solid var(--control-border, var(--border));
-    border-radius: 6px;
+    border-radius: 8px;
     background: var(--control-bg, var(--surface));
     box-shadow: var(--control-shadow, none);
     color: var(--text);
-    font-size: 0.88rem;
+    font-size: 0.86rem;
     line-height: 1.25;
     transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
 }
@@ -353,8 +354,9 @@ onUnmounted(() => {
 .ns-connected-filters {
     display: inline-flex;
     align-items: stretch;
+    height: 36px;
     border: 1px solid var(--control-border, var(--border));
-    border-radius: 7px;
+    border-radius: 8px;
     background: var(--control-bg, var(--surface));
     box-shadow: var(--control-shadow, none);
     overflow: hidden;

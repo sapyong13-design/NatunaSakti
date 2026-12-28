@@ -81,12 +81,8 @@ const DEFAULT_RULES = {
 };
 
 const DEFAULT_SLOTS = [
-    { id: 'slot-0745-jadwal', time: '07:45', label: 'Jadwal Sidang Pagi Ini', scope: 'morning_schedule', enabled: true },
-    { id: 'slot-0800-bht', time: '08:00', label: 'Pengingat Pagi BHT & Inzage', scope: 'bht_morning', enabled: true },
-    { id: 'slot-0830', time: '08:30', label: 'Eskalasi H+1 Pagi', scope: 'prev_workday', enabled: true },
-    { id: 'slot-1500-sore', time: '15:00', label: 'Cek Sore Sidang, BHT & Inzage', scope: 'sidang_and_bht', enabled: true },
-    { id: 'slot-1600', time: '16:00', label: 'Pengingat Ulang Sore (Evaluasi Pulang)', scope: 'sidang_and_bht', enabled: true },
-    { id: 'slot-1615-jumat', time: '16:15', label: 'Rekap Kepatuhan Mingguan (Jumat)', scope: 'weekly_recap', days: [5], enabled: true }
+    { id: 'slot-0800-bht', time: '08:00', label: 'Pengingat Pagi (Sidang, BHT & Inzage)', scope: 'sidang_and_bht', enabled: true },
+    { id: 'slot-1500-sore', time: '15:00', label: 'Pengingat Sore (Jika Belum Tuntas)', scope: 'sidang_and_bht', enabled: true }
 ];
 
 const DEFAULT_CONFIG = {
@@ -96,7 +92,7 @@ const DEFAULT_CONFIG = {
     sync_full_cache: true,
     work_start_hour: '07:30',
     work_end_hour: '17:00',
-    only_after_hearing_time: true,
+    only_after_hearing_time: false,
     hearing_grace_minutes: 30,
     send_clean_summary: false,
     group_jid: '',
@@ -104,6 +100,7 @@ const DEFAULT_CONFIG = {
     tag_roles: ['panitera', 'jurusita'],
     wa_group_by: 'staff',
     wa_format: 'image',
+    alarm_deadline_scope: 'due_today_only',
     dashboard_url: '',
     notify_all_clear: true,
     bot_commands_enabled: true,

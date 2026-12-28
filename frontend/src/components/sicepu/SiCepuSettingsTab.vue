@@ -4,7 +4,6 @@ import Icon from '../Icon.vue'
 import SiCepuBotPlanner from './SiCepuBotPlanner.vue'
 import { pingWaConnection, requestWaPairingCode } from '../../lib/sicepuApi'
 import {
-    BOT_COMMAND_DOCS,
     PRIMARY_BOT_COMMAND_DOCS,
     buildBotCommandsGuideText,
     formatLogStatusMeta,
@@ -308,6 +307,7 @@ const plannerRefreshKey = computed(() =>
     JSON.stringify([
         props.overview?.config?.auto_send_enabled,
         props.overview?.config?.enabled,
+        props.overview?.config?.alarm_deadline_scope,
         props.overview?.config?.paused_until_date,
         props.overview?.config?.custom_holidays,
         props.overview?.config?.slots,
@@ -409,7 +409,7 @@ onBeforeUnmount(() => {
     emit('dirty-change', false)
 })
 const newContact = reactive({ role: 'panitera', sipp_name: '', sipp_nip: '', phone: '' })
-const newSlot = reactive({ time: '15:30', label: 'Pengingat Sore', scope: 'today', enabled: true })
+const newSlot = reactive({ time: '15:30', label: 'Pengingat Sore', scope: 'sidang_and_bht', enabled: true })
 const expandedLogId = ref(null)
 
 const missingPhoneCount = computed(() => (props.contacts || []).filter(c => !String(c.phone || '').trim()).length)
@@ -534,66 +534,99 @@ function removeSlot(index) {
     localConfig.value.slots.splice(index, 1)
 }
 
-const EXTRA_BOT_COMMAND_DOCS = BOT_COMMAND_DOCS.filter(item => !item.primary)
+const STANDARD_TWO_SLOTS = [
+    { id: 'slot-0800-bht', time: '08:00', label: 'Pengingat Pagi (Sidang, BHT & Inzage)', scope: 'sidang_and_bht', enabled: true },
+    { id: 'slot-1500-sore', time: '15:00', label: 'Pengingat Sore (Jika Belum Tuntas)', scope: 'sidang_and_bht', enabled: true }
+]
 
-const WA_PRESETS = [
+const SLOT_SCOPE_OPTIONS = [
+    { value: 'sidang_and_bht', label: 'Sidang, BHT & Inzage (Standar)' },
+    { value: 'today', label: 'Sidang Hari Ini Saja' },
+    { value: 'bht_morning', label: 'BHT & Inzage Saja' },
+    { value: 'weekly_recap', label: 'Rekap Mingguan (Jumat)' }
+]
+
+function isKnownSlotScope(scope) {
+    return SLOT_SCOPE_OPTIONS.some(opt => opt.value === scope)
+}
+
+const isStandardTwoSlots = computed(() => {
+    const slots = localConfig.value?.slots || []
+    if (slots.length !== 2) return false
+    const times = slots.map(s => `${s.time}:${s.scope}:${s.enabled !== false ? '1' : '0'}`).sort()
+    return times[0] === '08:00:sidang_and_bht:1' && times[1] === '15:00:sidang_and_bht:1'
+})
+
+const activeBotMode = computed(() => {
+    const cfg = localConfig.value
+    if (!cfg || !cfg.auto_send_enabled) return 'manual'
+    return 'auto'
+})
+
+const ALARM_DEADLINE_OPTIONS = [
     {
-        id: 'ringkas',
-        title: 'Ringkas · 08:00 & 15:00 (Rekomendasi)',
-        desc: 'Otomatis jam 08:00 & 15:00 (bukti PNG), notif Tuntas seketika saat nihil, skip 15:00 jika sudah beres.'
+        value: 'due_today_only',
+        label: 'Tepat Hari Ini Saja',
+        hint: 'Standar: WA otomatis & tab Sidang & BHT Hari Ini hanya menampilkan tenggat yang jatuh tepat pada tanggal hari ini. Data lewat/mendatang tetap bisa dicek lewat tab Audit atau !cepu inzage.'
     },
     {
-        id: 'ketat',
-        title: 'Ketat EIS',
-        desc: 'Semua slot aktif + DM bukti pribadi sore ke PP yang belum update.'
+        value: 'due_and_overdue',
+        label: 'Hari Ini & Lewat',
+        hint: 'Sertakan juga BHT, Inzage, Tahanan & Minutasi yang sudah lewat tenggat. Tenggat yang masih jauh hari tetap disembunyikan dari WA otomatis.'
     },
     {
-        id: 'manual',
-        title: 'Manual Saja',
-        desc: 'Auto-sync SIPP 10 menit aktif; WA hanya dikirim saat diklik / !cepu.'
+        value: 'all',
+        label: 'Semua Aktif',
+        hint: 'Sertakan semua tenggat aktif termasuk yang masih beberapa hari ke depan (beserta info tenggat besok).'
     }
 ]
 
-const activePreset = computed(() => {
-    const cfg = localConfig.value
-    if (!cfg) return ''
-    if (!cfg.auto_send_enabled) return 'manual'
-    if (cfg.dm_escalation_enabled) return 'ketat'
-    if (cfg.wa_format === 'image' && !cfg.send_clean_summary) return 'ringkas'
-    return ''
-})
+const currentDeadlineScope = computed(() => localConfig.value?.alarm_deadline_scope || 'due_today_only')
+const currentDeadlineHint = computed(() =>
+    ALARM_DEADLINE_OPTIONS.find(o => o.value === currentDeadlineScope.value)?.hint || ALARM_DEADLINE_OPTIONS[0].hint
+)
 
-function applyPreset(presetId) {
+function setAlarmDeadlineScope(value) {
     if (!localConfig.value) return
-    if (presetId === 'ringkas') {
+    localConfig.value.alarm_deadline_scope = value
+}
+
+function applyStandardSlots() {
+    if (!localConfig.value) return
+    localConfig.value.slots = STANDARD_TWO_SLOTS.map(s => ({ ...s }))
+    localConfig.value.wa_format = 'image'
+    localConfig.value.alarm_deadline_scope = 'due_today_only'
+    localConfig.value.only_after_hearing_time = false
+    localConfig.value.send_clean_summary = false
+    localConfig.value.notify_all_clear = true
+    toast.info('Jadwal disetel ke standar 08:00 & 15:00 — klik Simpan Pengaturan')
+}
+
+function setBotMode(mode) {
+    if (!localConfig.value) return
+    if (mode === 'auto') {
         localConfig.value.enabled = true
         localConfig.value.auto_send_enabled = true
         localConfig.value.wa_format = 'image'
+        localConfig.value.only_after_hearing_time = false
         localConfig.value.send_clean_summary = false
-        localConfig.value.dm_escalation_enabled = false
         localConfig.value.notify_all_clear = true
         localConfig.value.bot_commands_enabled = true
-        localConfig.value.slots = [
-            { id: 'slot-0800-bht', time: '08:00', label: 'Pemberitahuan Pagi (08:00)', scope: 'sidang_and_bht', enabled: true },
-            { id: 'slot-1500-sore', time: '15:00', label: 'Pengingat Sore (15:00)', scope: 'sidang_and_bht', enabled: true }
-        ]
-        toast.info('Preset Ringkas (08:00 & 15:00) diterapkan — klik Simpan Pengaturan')
-    } else if (presetId === 'ketat') {
-        localConfig.value.enabled = true
-        localConfig.value.auto_send_enabled = true
-        localConfig.value.wa_format = 'image'
-        localConfig.value.send_clean_summary = false
-        localConfig.value.dm_escalation_enabled = true
-        localConfig.value.notify_all_clear = true
-        localConfig.value.bot_commands_enabled = true
-        toast.info('Preset Ketat EIS diterapkan — klik Simpan Pengaturan')
-    } else if (presetId === 'manual') {
+        if (!Array.isArray(localConfig.value.slots) || localConfig.value.slots.length === 0) {
+            localConfig.value.slots = STANDARD_TWO_SLOTS.map(s => ({ ...s }))
+        } else {
+            localConfig.value.slots = localConfig.value.slots.map(s =>
+                s?.id === 'slot-0800-bht' && s.scope === 'today'
+                    ? { ...s, scope: 'sidang_and_bht' }
+                    : s
+            )
+        }
+        toast.info('Mode Otomatis aktif — klik Simpan Pengaturan')
+    } else {
         localConfig.value.enabled = true
         localConfig.value.auto_send_enabled = false
-        localConfig.value.wa_format = 'image'
-        localConfig.value.dm_escalation_enabled = false
         localConfig.value.bot_commands_enabled = true
-        toast.info('Preset Manual Saja diterapkan — klik Simpan Pengaturan')
+        toast.info('Mode Manual / Pantau aktif — klik Simpan Pengaturan')
     }
 }
 
@@ -626,7 +659,7 @@ function toggleCategoryAuditRules(categoryId, value) {
                 <div class="sc-pin-label">
                     <Icon name="settings" :size="15" />
                     <strong>Pengaturan WA terkunci</strong>
-                    <span class="sc-meta-line">· Masukkan PIN Admin untuk mengubah pengaturan atau kirim manual</span>
+                    <span class="sc-meta-line">Masukkan PIN Admin untuk mengubah pengaturan atau kirim manual</span>
                 </div>
                 <div class="sc-inline-form">
                     <input
@@ -1252,79 +1285,181 @@ function toggleCategoryAuditRules(categoryId, value) {
 
         <!-- SUBTAB 3: JADWAL & RIWAYAT -->
         <div v-else-if="subTab === 'jadwal' && localConfig" key="jadwal" class="sc-panel">
-            <div class="sc-preset-row" role="group" aria-label="Preset cepat Bot WA Si Cepu">
-                <button
-                    v-for="preset in WA_PRESETS"
-                    :key="preset.id"
-                    type="button"
-                    class="sc-preset-card"
-                    :class="{ 'is-active': activePreset === preset.id }"
-                    @click="applyPreset(preset.id)"
-                >
-                    <div class="sc-preset-title">
-                        <strong>{{ preset.title }}</strong>
-                        <span v-if="activePreset === preset.id" class="sc-badge is-success">Aktif</span>
+            <!-- Single Clean Mode Card replacing 3 confusing preset cards -->
+            <section class="sc-card sc-mode-card" aria-label="Mode pengiriman Bot WA Si Cepu">
+                <div class="sc-mode-head">
+                    <div class="sc-mode-title-wrap">
+                        <div class="sc-mode-title-row">
+                            <h2 class="sc-card-title">Mode Pengiriman Bot WA</h2>
+                            <span class="sc-badge" :class="activeBotMode === 'auto' ? 'is-success' : 'is-muted'">
+                                {{ activeBotMode === 'auto' ? 'Otomatis Aktif' : 'Mode Pantau (Auto-WA Mati)' }}
+                            </span>
+                        </div>
+                        <p class="sc-card-desc">
+                            Cek SIPP tetap jalan tiap 10 menit di kedua mode. Pilih apakah bot mengirim alarm otomatis ke grup WA.
+                        </p>
                     </div>
-                    <span class="sc-meta-line">{{ preset.desc }}</span>
-                </button>
-            </div>
+                    <div class="sc-mode-switch" role="group" aria-label="Pilih mode pengiriman">
+                        <button
+                            type="button"
+                            class="sc-mode-opt"
+                            :class="{ 'is-active': activeBotMode === 'auto' }"
+                            :aria-pressed="activeBotMode === 'auto'"
+                            @click="setBotMode('auto')"
+                        >
+                            Otomatis (08:00 &amp; 15:00)
+                        </button>
+                        <button
+                            type="button"
+                            class="sc-mode-opt"
+                            :class="{ 'is-active': activeBotMode === 'manual' }"
+                            :aria-pressed="activeBotMode === 'manual'"
+                            @click="setBotMode('manual')"
+                        >
+                            Manual / Pantau
+                        </button>
+                    </div>
+                </div>
 
-            <div class="sc-two-col">
-                <section class="sc-card">
-                    <h2 class="sc-card-title">Pengaturan Sinkron &amp; Alarm</h2>
+                <div class="sc-flow-strip" aria-label="Alur otomatis harian bot">
+                    <div class="sc-flow-step">
+                        <span class="sc-flow-time sc-mono">08:00 WIB</span>
+                        <span class="sc-flow-desc">Kirim bukti PNG (Sidang, BHT &amp; Inzage) jika ada tunggakan.</span>
+                    </div>
+                    <span class="sc-flow-arrow" aria-hidden="true">→</span>
+                    <div class="sc-flow-step is-clear">
+                        <span class="sc-flow-time">Jika Tuntas (0 Temuan)</span>
+                        <span class="sc-flow-desc">Kirim kartu hijau <strong>Tuntas</strong> seketika &amp; <strong>lewati 15:00</strong>.</span>
+                    </div>
+                    <span class="sc-flow-arrow" aria-hidden="true">→</span>
+                    <div class="sc-flow-step">
+                        <span class="sc-flow-time sc-mono">15:00 WIB</span>
+                        <span class="sc-flow-desc">Kirim pengingat sore hanya jika masih ada yang belum beres.</span>
+                    </div>
+                </div>
+
+                <div class="sc-deadline-scope-row" role="group" aria-label="Filter tenggat BHT dan Inzage di notifikasi WA">
+                    <div class="sc-deadline-scope-head">
+                        <strong class="sc-deadline-scope-title">Tenggat BHT &amp; Inzage di Notif WA</strong>
+                        <div class="sc-deadline-scope-switch">
+                            <button
+                                v-for="opt in ALARM_DEADLINE_OPTIONS"
+                                :key="opt.value"
+                                type="button"
+                                class="sc-deadline-scope-opt"
+                                :class="{ 'is-active': currentDeadlineScope === opt.value }"
+                                :aria-pressed="currentDeadlineScope === opt.value"
+                                @click="setAlarmDeadlineScope(opt.value)"
+                            >
+                                {{ opt.label }}
+                            </button>
+                        </div>
+                    </div>
+                    <p class="sc-deadline-scope-hint">{{ currentDeadlineHint }}</p>
+                </div>
+
+                <div class="sc-mode-foot">
+                    <div class="sc-mode-safeguard">
+                        <Icon name="calendar" :size="14" />
+                        <span>Hanya hari kerja efektif · Sabtu, Minggu, Libur Nasional &amp; Cuti SKB otomatis senyap.</span>
+                    </div>
+                    <div class="sc-btn-row">
+                        <button
+                            v-if="!isStandardTwoSlots"
+                            type="button"
+                            class="sc-btn sc-btn-sm sc-btn-ghost"
+                            @click="applyStandardSlots"
+                        >
+                            Pakai Standar 08:00 &amp; 15:00 ({{ localConfig.slots?.length || 0 }} slot saat ini)
+                        </button>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Interactive Visual Calendar & Live Preview right up front -->
+            <SiCepuBotPlanner
+                :admin-write-locked="adminWriteLocked"
+                :saving-holidays="savingHolidays"
+                :refresh-key="plannerRefreshKey"
+                @toggle-custom-holiday="emit('toggle-custom-holiday', $event)"
+                @open-holidays="emit('open-holidays')"
+            />
+
+            <!-- Clean 5 Core Commands Guide Card -->
+            <section class="sc-card sc-mt" aria-label="Perintah bot WhatsApp">
+                <div class="sc-cmd-card-head">
+                    <div>
+                        <h2 class="sc-card-title">Bot 2-Arah · 5 Perintah Utama</h2>
+                        <p class="sc-card-desc">Cukup 5 perintah di grup WA, atau reply gambar bot dengan <strong>sudah</strong> / <strong>👍</strong>.</p>
+                    </div>
+                    <div class="sc-btn-row">
+                        <button type="button" class="sc-btn sc-btn-sm sc-btn-ghost" @click="copyBotGuide">
+                            {{ copiedKey === 'bot-guide' ? 'Panduan Disalin ✓' : 'Salin Panduan WA' }}
+                        </button>
+                        <label class="sc-toggle" aria-label="Aktifkan bot 2-arah">
+                            <input v-model="localConfig.bot_commands_enabled" type="checkbox" class="sc-toggle-input" />
+                            <span class="sc-toggle-track" aria-hidden="true"><span class="sc-toggle-knob" /></span>
+                        </label>
+                    </div>
+                </div>
+
+                <div class="sc-core-cmd-grid">
+                    <button
+                        v-for="item in PRIMARY_BOT_COMMAND_DOCS"
+                        :key="item.cmd"
+                        type="button"
+                        class="sc-core-cmd-item"
+                        :class="{ 'is-copied': copiedKey === `cmd-${item.cmd}` }"
+                        :title="`Klik untuk menyalin ${item.cmd}`"
+                        @click="copyCommandChip(item)"
+                    >
+                        <code class="sc-core-cmd-code">{{ item.cmd }}</code>
+                        <span class="sc-core-cmd-desc">{{ item.desc }}</span>
+                    </button>
+                </div>
+            </section>
+
+            <!-- Collapsible Custom Hours & Advanced Options -->
+            <details class="sc-card sc-custom-drawer sc-mt">
+                <summary class="sc-custom-drawer-summary">
+                    <span>Atur Jam &amp; Opsi Custom</span>
+                    <span class="sc-meta-line">{{ localConfig.slots?.length || 0 }} slot · Opsi inti &amp; PIN</span>
+                </summary>
+                <div class="sc-two-col sc-mt">
+                <section class="sc-card sc-nested-flat">
+                    <h3 class="sc-card-title">Pengaturan Inti</h3>
                     <div class="sc-switch-group">
-                        <div class="sc-switch-group-title">Sinkronisasi SIPP</div>
                         <div class="sc-toggle-list">
                             <label class="sc-toggle-row">
-                                <span class="sc-toggle-text">Sinkron Si Cepu tiap 10 menit (Senin–Jumat)</span>
+                                <span class="sc-toggle-text">Sinkron otomatis SIPP tiap 10 menit (hari kerja)</span>
                                 <span class="sc-toggle">
                                     <input v-model="localConfig.enabled" type="checkbox" class="sc-toggle-input" />
                                     <span class="sc-toggle-track" aria-hidden="true"><span class="sc-toggle-knob" /></span>
                                 </span>
                             </label>
                             <label class="sc-toggle-row">
-                                <span class="sc-toggle-text">Ikut perbarui cache penuh Dashboard &amp; EIS (sinkron 10 menit)</span>
-                                <span class="sc-toggle">
-                                    <input v-model="localConfig.sync_full_cache" type="checkbox" class="sc-toggle-input" />
-                                    <span class="sc-toggle-track" aria-hidden="true"><span class="sc-toggle-knob" /></span>
-                                </span>
-                            </label>
-                        </div>
-                    </div>
-
-                    <div class="sc-switch-group">
-                        <div class="sc-switch-group-title">Mode Bukti Gambar &amp; Bot WA</div>
-                        <div class="sc-toggle-list">
-                            <label class="sc-toggle-row">
-                                <span class="sc-toggle-text">Alarm WhatsApp otomatis (format Bukti Gambar PNG)</span>
-                                <span class="sc-toggle">
-                                    <input v-model="localConfig.auto_send_enabled" type="checkbox" class="sc-toggle-input" />
-                                    <span class="sc-toggle-track" aria-hidden="true"><span class="sc-toggle-knob" /></span>
-                                </span>
-                            </label>
-                            <label class="sc-toggle-row">
-                                <span class="sc-toggle-text">Eskalasi DM bukti gambar sore ke PP yang belum update</span>
-                                <span class="sc-toggle">
-                                    <input v-model="localConfig.dm_escalation_enabled" type="checkbox" class="sc-toggle-input" />
-                                    <span class="sc-toggle-track" aria-hidden="true"><span class="sc-toggle-knob" /></span>
-                                </span>
-                            </label>
-                            <label class="sc-toggle-row">
-                                <span class="sc-toggle-text">Kirim kartu hijau All-Clear otomatis saat 0 temuan</span>
+                                <span class="sc-toggle-text">Kirim kartu hijau Tuntas otomatis saat 0 temuan</span>
                                 <span class="sc-toggle">
                                     <input v-model="localConfig.notify_all_clear" type="checkbox" class="sc-toggle-input" />
                                     <span class="sc-toggle-track" aria-hidden="true"><span class="sc-toggle-knob" /></span>
                                 </span>
                             </label>
                             <label class="sc-toggle-row">
-                                <span class="sc-toggle-text">Statistik positif &amp; kecepatan respon tim di Rekap Mingguan Jumat</span>
+                                <span class="sc-toggle-text">Tahan sidang belum mulai (hanya ingatkan setelah jam mulai lewat)</span>
                                 <span class="sc-toggle">
-                                    <input v-model="localConfig.weekly_recap_positive_metrics_enabled" type="checkbox" class="sc-toggle-input" />
+                                    <input v-model="localConfig.only_after_hearing_time" type="checkbox" class="sc-toggle-input" />
                                     <span class="sc-toggle-track" aria-hidden="true"><span class="sc-toggle-knob" /></span>
                                 </span>
                             </label>
                             <label class="sc-toggle-row">
-                                <span class="sc-toggle-text">Jeda Alarm Hari Ini (Mode Maintenance / Cuti Lokal)</span>
+                                <span class="sc-toggle-text">Kirim DM bukti PNG sore ke PP yang belum update</span>
+                                <span class="sc-toggle">
+                                    <input v-model="localConfig.dm_escalation_enabled" type="checkbox" class="sc-toggle-input" />
+                                    <span class="sc-toggle-track" aria-hidden="true"><span class="sc-toggle-knob" /></span>
+                                </span>
+                            </label>
+                            <label class="sc-toggle-row">
+                                <span class="sc-toggle-text">Jeda Alarm Hari Ini (Maintenance / Cuti Lokal)</span>
                                 <span class="sc-toggle">
                                     <input v-model="pausedTodayChecked" type="checkbox" class="sc-toggle-input" />
                                     <span class="sc-toggle-track" aria-hidden="true"><span class="sc-toggle-knob" /></span>
@@ -1339,188 +1474,24 @@ function toggleCategoryAuditRules(categoryId, value) {
                                     maxlength="160"
                                 />
                             </div>
-                            <div class="sc-hol-hint-row">
-                                <div class="sc-field-hint">
-                                    Libur Nasional &amp; Cuti Bersama SKB 3 Menteri (2026–2027) serta akhir pekan otomatis senyap.
-                                    <template v-if="localConfig.custom_holidays?.length">
-                                        Libur lokal aktif: <strong>{{ localConfig.custom_holidays.map(h => h.tanggal).join(', ') }}</strong>.
-                                    </template>
-                                    <template v-else>
-                                        Tambah libur mendadak via WA: <code>!cepu libur YYYY-MM-DD alasan</code>.
-                                    </template>
-                                </div>
-                                <button
-                                    type="button"
-                                    class="sc-btn sc-btn-sm sc-btn-ghost"
-                                    @click="emit('open-holidays')"
-                                >
-                                    <Icon name="calendar" :size="14" />
-                                    <span>Lihat Hari Libur &amp; Cuti ({{ overview?.holidaySummary?.total ?? 51 }})</span>
-                                </button>
-                            </div>
-                            <label class="sc-toggle-row">
-                                <div class="sc-toggle-text">
-                                    <div class="sc-cmd-head">
-                                        <span>Bot 2-Arah · Reply &ldquo;sudah&rdquo; atau Japri DM</span>
-                                        <button
-                                            type="button"
-                                            class="sc-btn sc-btn-sm sc-btn-ghost"
-                                            @click.stop.prevent="copyBotGuide"
-                                        >
-                                            {{ copiedKey === 'bot-guide' ? 'Panduan Disalin ✓' : 'Salin Panduan Grup WA' }}
-                                        </button>
-                                    </div>
-                                    <div class="sc-cmd-chips">
-                                        <button
-                                            v-for="item in PRIMARY_BOT_COMMAND_DOCS"
-                                            :key="item.cmd"
-                                            type="button"
-                                            class="sc-cmd-chip is-interactive"
-                                            :class="{ 'is-copied': copiedKey === `cmd-${item.cmd}` }"
-                                            :title="`${item.desc} — klik untuk salin`"
-                                            @click.stop.prevent="copyCommandChip(item)"
-                                        >
-                                            {{ item.cmd }}
-                                        </button>
-                                    </div>
-                                    <details class="sc-extra-cmds" @click.stop>
-                                        <summary class="sc-meta-line">Perintah tambahan ({{ EXTRA_BOT_COMMAND_DOCS.length }})</summary>
-                                        <div class="sc-cmd-chips sc-mt-xs">
-                                            <button
-                                                v-for="item in EXTRA_BOT_COMMAND_DOCS"
-                                                :key="item.cmd"
-                                                type="button"
-                                                class="sc-cmd-chip is-interactive"
-                                                :class="{ 'is-copied': copiedKey === `cmd-${item.cmd}` }"
-                                                :title="`${item.desc} — klik untuk salin`"
-                                                @click.stop.prevent="copyCommandChip(item)"
-                                            >
-                                                {{ item.cmd }}
-                                            </button>
-                                        </div>
-                                    </details>
-                                </div>
-                                <span class="sc-toggle">
-                                    <input v-model="localConfig.bot_commands_enabled" type="checkbox" class="sc-toggle-input" />
-                                    <span class="sc-toggle-track" aria-hidden="true"><span class="sc-toggle-knob" /></span>
-                                </span>
-                            </label>
                         </div>
                     </div>
 
-                    <details class="sc-advanced-box sc-mt">
-                        <summary class="sc-advanced-summary">
-                            <span>Opsi Lanjutan: Format Teks, Jam Kerja &amp; Tag</span>
-                            <span class="sc-meta-line">Default: Gambar PNG</span>
-                        </summary>
-                        <div class="sc-toggle-list sc-mt">
-                            <label class="sc-toggle-row">
-                                <span class="sc-toggle-text">Hanya ingatkan setelah jam mulai sidang lewat</span>
-                                <span class="sc-toggle">
-                                    <input v-model="localConfig.only_after_hearing_time" type="checkbox" class="sc-toggle-input" />
-                                    <span class="sc-toggle-track" aria-hidden="true"><span class="sc-toggle-knob" /></span>
-                                </span>
-                            </label>
-                            <label class="sc-toggle-row">
-                                <span class="sc-toggle-text">Tetap kirim ringkasan ke grup meski 0 temuan</span>
-                                <span class="sc-toggle">
-                                    <input v-model="localConfig.send_clean_summary" type="checkbox" class="sc-toggle-input" />
-                                    <span class="sc-toggle-track" aria-hidden="true"><span class="sc-toggle-knob" /></span>
-                                </span>
-                            </label>
-                            <label class="sc-toggle-row">
-                                <span class="sc-toggle-text">Quote-bump singkat di 15:00 jika temuan masih 100% sama dengan 08:00</span>
-                                <span class="sc-toggle">
-                                    <input v-model="localConfig.smart_quote_bump_morning" type="checkbox" class="sc-toggle-input" />
-                                    <span class="sc-toggle-track" aria-hidden="true"><span class="sc-toggle-knob" /></span>
-                                </span>
-                            </label>
-                        </div>
-                        <div class="sc-two-col sc-mt">
-                            <label class="sc-field">
-                                <span>Webhook Cadangan Admin IT jika WA Putus (ntfy / Telegram / Discord)</span>
-                                <input
-                                    v-model="localConfig.wa_offline_webhook_url"
-                                    type="url"
-                                    class="sc-input"
-                                    placeholder="https://ntfy.sh/natunasakti-admin"
-                                />
-                            </label>
-                            <label class="sc-field">
-                                <span>Batas Waktu WA Putus (menit)</span>
-                                <input
-                                    v-model.number="localConfig.wa_offline_alert_minutes"
-                                    type="number"
-                                    min="1"
-                                    max="120"
-                                    class="sc-input sc-time-input"
-                                />
-                            </label>
-                        </div>
-                        <div class="sc-two-col sc-mt">
-                            <label class="sc-field">
-                                <span>Format Pengelompokan Pesan WA</span>
-                                <select v-model="localConfig.wa_group_by" class="sc-input">
-                                    <option value="staff">Dikelompokkan per Petugas (@Tag sekali)</option>
-                                    <option value="case">Per Nomor Perkara</option>
-                                </select>
-                            </label>
-                            <label class="sc-field">
-                                <span>Gaya Format Pesan WA</span>
-                                <select v-model="localConfig.wa_format" class="sc-input">
-                                    <option value="image">Bukti Gambar PNG + Caption Singkat (Rekomendasi)</option>
-                                    <option value="compact">Teks Ringkas 1-Baris</option>
-                                    <option value="detailed">Teks Lengkap (Kalimat Penuh)</option>
-                                </select>
-                            </label>
-                        </div>
-                        <div class="sc-two-col sc-mt">
-                            <label class="sc-field">
-                                <span>Tautan Dashboard LAN di Footer WA (Opsional)</span>
-                                <input
-                                    v-model="localConfig.dashboard_url"
-                                    type="url"
-                                    class="sc-input"
-                                    placeholder="Contoh: http://192.168.1.2:3000/si-cepu"
-                                />
-                            </label>
-                            <div class="sc-inline-form">
-                                <label class="sc-field">
-                                    <span>Mulai (WIB)</span>
-                                    <input v-model="localConfig.work_start_hour" type="time" class="sc-input sc-time-input" />
-                                </label>
-                                <label class="sc-field">
-                                    <span>Selesai (WIB)</span>
-                                    <input v-model="localConfig.work_end_hour" type="time" class="sc-input sc-time-input" />
-                                </label>
-                                <label class="sc-field">
-                                    <span>Jeda Sidang (mnt)</span>
-                                    <input
-                                        v-model.number="localConfig.hearing_grace_minutes"
-                                        type="number"
-                                        min="0"
-                                        max="240"
-                                        class="sc-input sc-time-input"
-                                    />
-                                </label>
-                            </div>
-                        </div>
-                        <h3 class="sc-card-subtitle sc-mt">Peran yang Di-Tag (@Mention)</h3>
-                        <div class="sc-check-row">
-                            <label class="sc-check">
-                                <input type="checkbox" :checked="localConfig.tag_roles.includes('panitera')" @change="toggleTagRole('panitera')" />
-                                <span>Panitera Pengganti</span>
-                            </label>
-                            <label class="sc-check">
-                                <input type="checkbox" :checked="localConfig.tag_roles.includes('jurusita')" @change="toggleTagRole('jurusita')" />
-                                <span>Jurusita</span>
-                            </label>
-                            <label class="sc-check">
-                                <input type="checkbox" :checked="localConfig.tag_roles.includes('hakim')" @change="toggleTagRole('hakim')" />
-                                <span>Hakim Ketua</span>
-                            </label>
-                        </div>
-                    </details>
+                    <h3 class="sc-card-subtitle sc-mt">Peran yang Di-Tag (@Mention)</h3>
+                    <div class="sc-check-row">
+                        <label class="sc-check">
+                            <input type="checkbox" :checked="localConfig.tag_roles.includes('panitera')" @change="toggleTagRole('panitera')" />
+                            <span>Panitera Pengganti</span>
+                        </label>
+                        <label class="sc-check">
+                            <input type="checkbox" :checked="localConfig.tag_roles.includes('jurusita')" @change="toggleTagRole('jurusita')" />
+                            <span>Jurusita</span>
+                        </label>
+                        <label class="sc-check">
+                            <input type="checkbox" :checked="localConfig.tag_roles.includes('hakim')" @change="toggleTagRole('hakim')" />
+                            <span>Hakim Ketua</span>
+                        </label>
+                    </div>
 
                     <!-- Progressive Disclosure for 7 Daily + 36 Audit Checkboxes -->
                     <details class="sc-advanced-box sc-mt">
@@ -1584,15 +1555,12 @@ function toggleCategoryAuditRules(categoryId, value) {
                             </div>
                             <div class="sc-slot-bottom">
                                 <select v-model="slot.scope" class="sc-input sc-slot-scope-select" aria-label="Cakupan alarm">
-                                    <option value="morning_schedule">Jadwal Sidang Pagi (07:45)</option>
-                                    <option value="bht_morning">BHT &amp; Inzage Pagi (08:00)</option>
-                                    <option value="inzage">Inzage Upaya Hukum (Banding / Kasasi / PK)</option>
-                                    <option value="sidang_and_bht">Sidang, BHT &amp; Inzage Sore (15:00 / 16:00)</option>
-                                    <option value="weekly_recap">Rekap Kepatuhan Mingguan (Jumat)</option>
-                                    <option value="today">Sidang Hari Ini (H+0)</option>
-                                    <option value="prev_workday">Sidang H-1 Kerja</option>
-                                    <option value="audit_all">Audit Keseluruhan EIS</option>
-                                    <option value="combined">Gabungan (Sidang + Audit Kritis)</option>
+                                    <option v-for="opt in SLOT_SCOPE_OPTIONS" :key="opt.value" :value="opt.value">
+                                        {{ opt.label }}
+                                    </option>
+                                    <option v-if="!isKnownSlotScope(slot.scope)" :value="slot.scope">
+                                        {{ slot.scope }} (lama)
+                                    </option>
                                 </select>
                                 <button type="button" class="sc-btn sc-btn-sm sc-btn-ghost" @click="removeSlot(idx)">Hapus</button>
                             </div>
@@ -1606,16 +1574,9 @@ function toggleCategoryAuditRules(categoryId, value) {
                         </div>
                         <div class="sc-slot-bottom">
                             <select v-model="newSlot.scope" class="sc-input sc-slot-scope-select" aria-label="Cakupan slot baru">
-                                <option value="morning_schedule">Jadwal Sidang Pagi (07:45)</option>
-                                <option value="bht_morning">BHT &amp; Inzage Pagi (08:00)</option>
-                                <option value="inzage">Inzage Upaya Hukum (Banding / Kasasi / PK)</option>
-                                <option value="sidang_and_bht">Sidang, BHT &amp; Inzage Sore (15:00 / 16:00)</option>
-                                <option value="weekly_recap">Rekap Kepatuhan Mingguan (Jumat)</option>
-                                <option value="today">Hari Ini (H+0)</option>
-                                <option value="prev_workday">H-1 Kerja</option>
-                                <option value="audit_all">Audit Keseluruhan EIS</option>
-                                <option value="critical_only">Kritis Pimpinan</option>
-                                <option value="combined">Gabungan (Sidang + Audit Kritis)</option>
+                                <option v-for="opt in SLOT_SCOPE_OPTIONS" :key="opt.value" :value="opt.value">
+                                    {{ opt.label }}
+                                </option>
                             </select>
                             <button type="button" class="sc-btn sc-btn-sm sc-btn-ghost" @click="addSlot">+ Tambah Slot</button>
                         </div>
@@ -1632,14 +1593,7 @@ function toggleCategoryAuditRules(categoryId, value) {
                     </div>
                 </section>
             </div>
-
-            <SiCepuBotPlanner
-                :admin-write-locked="adminWriteLocked"
-                :saving-holidays="savingHolidays"
-                :refresh-key="plannerRefreshKey"
-                @toggle-custom-holiday="emit('toggle-custom-holiday', $event)"
-                @open-holidays="emit('open-holidays')"
-            />
+            </details>
 
             <section v-if="snoozes && snoozes.length > 0" class="sc-card sc-mt">
                 <h2 class="sc-card-title">Perkara Ditunda Hari Ini (Snooze via !cepu tunda)</h2>

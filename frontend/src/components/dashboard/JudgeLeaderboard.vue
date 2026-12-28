@@ -484,11 +484,21 @@ tbody tr:last-child > * { border-bottom: 0; }
     .judge-card {
         padding: 14px;
     }
+    .judge-role-tabs {
+        width: 100%;
+    }
+    .judge-role-tab {
+        min-height: 38px;
+        height: 38px;
+    }
     .judge-controls {
         width: 100%;
         display: grid;
         grid-template-columns: repeat(2, minmax(0, 1fr));
         gap: 8px;
+    }
+    .judge-controls label:first-child {
+        grid-column: 1 / -1;
     }
     .judge-controls label,
     .judge-controls select,
@@ -498,6 +508,7 @@ tbody tr:last-child > * { border-bottom: 0; }
     .judge-reload-btn {
         grid-column: 1 / -1;
         width: 100%;
+        min-height: 40px;
     }
 }
 @media (max-width: 640px) {

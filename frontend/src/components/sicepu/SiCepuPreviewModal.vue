@@ -9,7 +9,7 @@ const props = defineProps({
     open: { type: Boolean, default: false },
     previewData: { type: Object, default: null },
     previewBusy: { type: Boolean, default: false },
-    previewScope: { type: String, default: 'today' },
+    previewScope: { type: String, default: 'sidang_and_bht' },
     previewFormat: { type: String, default: 'image' },
     sendBusy: { type: Boolean, default: false },
     sendAdminBusy: { type: Boolean, default: false },
@@ -20,6 +20,14 @@ const props = defineProps({
 })
 
 const emit = defineEmits(['close', 'change-scope', 'change-format', 'send', 'send-admin-test', 'unlock-pin'])
+
+const PREVIEW_SCOPE_OPTIONS = [
+    { value: 'sidang_and_bht', label: 'Sidang, BHT & Inzage Hari Ini (Standar)' },
+    { value: 'today', label: 'Sidang Hari Ini Saja' },
+    { value: 'bht_morning', label: 'BHT & Inzage Hari Ini' },
+    { value: 'prev_workday', label: 'Sidang H-1 Kerja' },
+    { value: 'audit_all', label: 'Audit Keseluruhan EIS' }
+]
 
 const sendConfirmed = ref(false)
 const activePageIdx = ref(0)
@@ -175,23 +183,12 @@ watch(
                         class="sc-input sc-preview-scope-select"
                         @change="emit('change-scope', $event.target.value)"
                     >
-                        <optgroup label="Utama">
-                            <option value="sidang_and_bht">Cek Sore Sidang, BHT &amp; Inzage (15:00)</option>
-                            <option value="morning_schedule">Jadwal Sidang Pagi (07:45)</option>
-                            <option value="bht_morning">Pengingat Pagi BHT &amp; Inzage (08:00)</option>
-                            <option value="today">Sidang Hari Ini (H+0)</option>
-                            <option value="prev_workday">Hari Kerja Sebelumnya (H-1)</option>
-                            <option value="tomorrow">Agenda &amp; Tenggat Besok</option>
-                            <option value="critical_only">Pantauan Kritis Pimpinan</option>
-                        </optgroup>
-                        <optgroup label="Filter Khusus">
-                            <option value="bas_only">Belum E-Doc BAS</option>
-                            <option value="putusan_only">Putusan &amp; Anonimisasi</option>
-                            <option value="inzage">Inzage Upaya Hukum</option>
-                            <option value="audit_all">Audit Keseluruhan EIS (A–F)</option>
-                            <option value="combined">Gabungan (Sidang + Audit)</option>
-                            <option value="weekly_recap">Rekap Mingguan (Jumat 16:15)</option>
-                        </optgroup>
+                        <option v-for="opt in PREVIEW_SCOPE_OPTIONS" :key="opt.value" :value="opt.value">
+                            {{ opt.label }}
+                        </option>
+                        <option v-if="!PREVIEW_SCOPE_OPTIONS.some(o => o.value === previewScope)" :value="previewScope">
+                            {{ previewScope }}
+                        </option>
                     </select>
 
                     <div class="sc-modal-head-right">
@@ -201,16 +198,7 @@ watch(
                             :disabled="previewBusy"
                             @click="emit('change-format', previewFormat === 'image' ? 'compact' : 'image')"
                         >
-                            {{ previewFormat === 'image' ? 'Lihat versi teks' : 'Kembali ke PNG' }}
-                        </button>
-                        <button
-                            v-if="previewFormat !== 'image'"
-                            type="button"
-                            class="sc-format-link is-muted"
-                            :disabled="previewBusy"
-                            @click="emit('change-format', previewFormat === 'compact' ? 'detailed' : 'compact')"
-                        >
-                            {{ previewFormat === 'compact' ? 'Teks lengkap' : 'Teks ringkas' }}
+                            {{ previewFormat === 'image' ? 'Lihat teks' : 'Kembali ke PNG' }}
                         </button>
                         <button type="button" class="sc-btn sc-btn-sm sc-btn-ghost" @click="emit('close')">Tutup</button>
                     </div>

@@ -160,6 +160,88 @@ function splitCaseNumberParts(nomor) {
     return { core: m[1], rest: m[2] };
 }
 
+const INDO_MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+function formatCardIsoDate(value) {
+    const s = String(value || '').trim();
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+    if (!m) return s;
+    const monthIdx = Number(m[2]) - 1;
+    if (monthIdx < 0 || monthIdx > 11) return s;
+    return `${Number(m[3])} ${INDO_MONTHS_SHORT[monthIdx]} ${m[1]}`;
+}
+
+function replaceInlineIsoDates(text) {
+    return String(text || '').replace(/\b(\d{4}-\d{2}-\d{2})\b/g, d => formatCardIsoDate(d));
+}
+
+function formatCardRoomName(name) {
+    let clean = String(name || '').replace(/\s+/g, ' ').trim();
+    if (!clean) return '';
+    clean = clean.replace(/^ruang\s+sidang\s+/i, 'Ruang ');
+    if (!/^ruang\s+/i.test(clean) && clean.length > 0) {
+        clean = `Ruang ${clean}`;
+    }
+    return clean
+        .split(' ')
+        .map(w => {
+            if (/^[IVXLCDM]{1,4}$/i.test(w)) return w.toUpperCase();
+            if (w.length <= 2) return w.charAt(0).toUpperCase() + w.slice(1).toLowerCase();
+            return w.charAt(0).toUpperCase() + w.slice(1).toLowerCase();
+        })
+        .join(' ');
+}
+
+const AGENDA_ACRONYMS = new Set(['BAS', 'JPU', 'SIPP', 'BHT', 'PN', 'PT', 'MA', 'KTP', 'KK', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII']);
+function formatCardAgenda(agenda) {
+    const clean = cleanSvgText(agenda || '');
+    if (!clean) return '';
+    const letters = clean.match(/[A-Za-z]/g) || [];
+    const uppers = clean.match(/[A-Z]/g) || [];
+    // Only normalize ALL-CAPS shouting text; preserve mixed-case strings verbatim.
+    if (letters.length < 12 || uppers.length / letters.length < 0.75) {
+        return clean;
+    }
+    const lower = clean.toLowerCase();
+    const withAcronyms = lower.replace(/\b[a-z]+\b/g, word => {
+        const up = word.toUpperCase();
+        if (AGENDA_ACRONYMS.has(up)) return up;
+        return word;
+    });
+    return withAcronyms.charAt(0).toUpperCase() + withAcronyms.slice(1);
+}
+
+function isBhtDeadlineTodayOrOverdue(row = {}, targetDate = '') {
+    const rawDays = row.daysUntilBht;
+    const hasDays = rawDays !== null && rawDays !== undefined && rawDays !== '' && Number.isFinite(Number(rawDays));
+    const isOverdue = row.stage === 'bht_overdue' || (hasDays && Number(rawDays) < 0);
+    const cleanTarget = String(targetDate || '').slice(0, 10);
+    const dueDate = String(row.dueDate || '').slice(0, 10);
+    const arsipDueDate = String(row.arsipDueDate || '').slice(0, 10);
+    const isDueToday =
+        !isOverdue && (
+            row.stage === 'bht_due_today' ||
+            (cleanTarget && ((dueDate && dueDate === cleanTarget) || (arsipDueDate && arsipDueDate === cleanTarget))) ||
+            (row.stage === 'post_bht_upload' && hasDays && Number(rawDays) === 0)
+        );
+    const deadlineDate =
+        row.stage === 'post_bht_upload' && arsipDueDate
+            ? arsipDueDate
+            : (dueDate || arsipDueDate || '');
+    return { isOverdue, isDueToday, deadlineDate };
+}
+
+function classifyBhtTaskPill(taskText) {
+    const t = String(taskText || '');
+    if (/arsip/i.test(t)) return 'Arsip SIPP';
+    if (/input\s+tanggal\s+bht/i.test(t)) return 'Input BHT';
+    if (/e-?doc\s+putusan|putusan\s+akhir/i.test(t)) return 'E-Doc Putusan';
+    if (/anonim/i.test(t)) return 'Anonimisasi';
+    if (/panjar|sisa\s+biaya/i.test(t)) return 'Sisa Panjar';
+    if (/minutasi/i.test(t)) return 'Minutasi';
+    if (/pbt|verstek/i.test(t)) return 'PBT Verstek';
+    return 'Tindak Lanjut';
+}
+
 function shortenCardFindingText(message, ruleLabel = '') {
     let short = String(message || '').replace(/\s+/g, ' ').trim();
     if (!short) return '';
@@ -515,12 +597,12 @@ function cleanSvgText(value) {
 function approxCharWidth(ch, fontSize, isMono = false) {
     if (isMono) return fontSize * 0.61;
     if (ch === ' ' || ch === '.' || ch === ',' || ch === ':' || ch === 'i' || ch === 'l' || ch === 'I' || ch === '!') {
-        return fontSize * 0.31;
+        return fontSize * 0.30;
     }
-    if (ch === 'W' || ch === 'M' || ch === 'm' || ch === 'w') return fontSize * 0.78;
-    if (ch >= 'A' && ch <= 'Z') return fontSize * 0.65;
-    if (ch >= '0' && ch <= '9') return fontSize * 0.56;
-    return fontSize * 0.51;
+    if (ch === 'W' || ch === 'M' || ch === 'm' || ch === 'w') return fontSize * 0.76;
+    if (ch >= 'A' && ch <= 'Z') return fontSize * 0.60;
+    if (ch >= '0' && ch <= '9') return fontSize * 0.55;
+    return fontSize * 0.50;
 }
 
 function measureTextPx(text, fontSize, isMono = false) {
@@ -580,15 +662,16 @@ function svgTextLines(lines, x, startY, lineHeight, { fontSize = 12, fill = '#1e
         .join('');
 }
 
-function svgPill(x, y, text, { bg = '#fee2e2', border = '#fecaca', color = '#b91c1c', fontSize = 10.5, height = 20, weight = 700, padX = 7 } = {}) {
+function svgPill(x, y, text, { bg = '#fee2e2', border = '#fecaca', color = '#b91c1c', fontSize = 10.5, height = 20, weight = 700, padX = 8, minWidth = 0 } = {}) {
     const label = cleanSvgText(text);
-    const scale = weight >= 600 ? 1.07 : 1.0;
-    const w = Math.max(28, Math.round(measureTextPx(label, fontSize, false) * scale + padX * 2 + 4));
+    const scale = weight >= 600 ? 1.04 : 1.0;
+    const naturalW = Math.round(measureTextPx(label, fontSize, false) * scale + padX * 2);
+    const w = Math.max(28, Number(minWidth || 0), naturalW);
     const textY = y + Math.round(height / 2 + fontSize * 0.35);
     return {
         width: w,
         height,
-        svg: `<rect x="${x}" y="${y}" width="${w}" height="${height}" rx="5" fill="${bg}" stroke="${border}" stroke-width="1"/><text x="${x + padX}" y="${textY}" font-family="Geist" font-size="${fontSize}" font-weight="${weight}" fill="${color}">${escapeHtml(label)}</text>`
+        svg: `<rect x="${x}" y="${y}" width="${w}" height="${height}" rx="5" fill="${bg}" stroke="${border}" stroke-width="1"/><text x="${x + w / 2}" y="${textY}" text-anchor="middle" font-family="Geist" font-size="${fontSize}" font-weight="${weight}" fill="${color}">${escapeHtml(label)}</text>`
     };
 }
 
@@ -645,6 +728,12 @@ function buildStaffSvgBlock(staff = {}, x, topY, maxW) {
 function buildFindingsSvgList(findings = [], x, topY, maxW) {
     let curY = topY;
     const parts = [];
+    const maxPillW = findings.reduce((max, f) => {
+        const p = svgPill(0, 0, f.ruleLabel || 'Temuan', { fontSize: 10.5, height: 21, padX: 8 });
+        return Math.max(max, p.width);
+    }, 0);
+    const colW = Math.min(108, Math.max(78, maxPillW));
+
     for (const f of findings) {
         const sev = String(f.severity || 'error').toLowerCase();
         const style = sev === 'warning'
@@ -652,23 +741,23 @@ function buildFindingsSvgList(findings = [], x, topY, maxW) {
             : sev === 'info'
                 ? { bg: '#e0f2fe', border: '#bae6fd', color: '#0369a1' }
                 : { bg: '#fee2e2', border: '#fecaca', color: '#b91c1c' };
-        const pill = svgPill(x, curY, f.ruleLabel || 'Temuan', { ...style, fontSize: 10.5, height: 21 });
+        const pill = svgPill(x, curY, f.ruleLabel || 'Temuan', { ...style, fontSize: 10.5, height: 21, padX: 8, minWidth: colW });
         parts.push(pill.svg);
-        let textX = x + pill.width + 8;
-        let textMaxW = Math.max(120, maxW - pill.width - 8);
+        let textX = x + Math.max(colW, pill.width) + 10;
+        let textMaxW = Math.max(120, maxW - (textX - x));
         if (f.urgent24h) {
-            const urg = svgPill(textX, curY + 1, 'URGENT < 6 JAM', { bg: '#b91c1c', border: '#b91c1c', color: '#ffffff', fontSize: 9.5, height: 19, padX: 6 });
+            const urg = svgPill(textX, curY + 1, 'URGENT < 6 JAM', { bg: '#b91c1c', border: '#b91c1c', color: '#ffffff', fontSize: 9.5, height: 19, padX: 7 });
             parts.push(urg.svg);
-            textX += urg.width + 6;
-            textMaxW = Math.max(90, textMaxW - urg.width - 6);
+            textX += urg.width + 7;
+            textMaxW = Math.max(90, maxW - (textX - x));
         }
         const suffixParts = [];
         if (f.repeatCount > 1) suffixParts.push(`×${Number(f.repeatCount)}`);
         if (f.dueLabel) suffixParts.push(`[${cleanSvgText(f.dueLabel)}]`);
         const fullDetail = [cleanSvgText(f.detail || f.message || ''), suffixParts.join(' ')].filter(Boolean).join(' ');
-        const lines = wrapSvgText(fullDetail, textMaxW, 12.5, false);
-        parts.push(svgTextLines(lines, textX, curY + 15, 17, { fontSize: 12.5, fill: '#1e293b' }));
-        curY += Math.max(25, lines.length * 17 + 7);
+        const lines = wrapSvgText(fullDetail, textMaxW, 12.2, false);
+        parts.push(svgTextLines(lines, textX, curY + 14.5, 16.5, { fontSize: 12.2, fill: '#1e293b' }));
+        curY += Math.max(25, lines.length * 16.5 + 7);
     }
     return { height: curY - topY, svg: parts.join('') };
 }
@@ -681,7 +770,7 @@ function resolvePrimaryGroupOwner(row = {}) {
     return { role: 'PP', name: 'Belum ada PP' };
 }
 
-function resolveCardStamp(sectionKind, row = {}) {
+function resolveCardStamp(sectionKind, row = {}, targetDate = '') {
     if (row.ageStamp) {
         const tone = (row.severity === 'critical' || row.severity === 'error' || row.highestSeverity === 'critical' || row.stage === 'bht_overdue' || row.stage === 'inzage_overdue' || row.stage === 'inzage_due_soon' || row.urgent24h)
             ? 'danger'
@@ -708,11 +797,17 @@ function resolveCardStamp(sectionKind, row = {}) {
         return { text: row.dueLabel || 'PENAHANAN KRITIS', tone: row.severity === 'critical' ? 'danger' : 'warn' };
     }
     if (sectionKind === 'bht') {
-        const overdue = row.stage === 'bht_overdue';
-        return {
-            text: row.stage === 'bht_due_today' ? 'BHT HARI INI' : overdue ? `LEWAT BHT ${Math.abs(Number(row.daysUntilBht || 0))}H` : 'PASCA-BHT',
-            tone: overdue ? 'danger' : 'warn'
-        };
+        const bhtMeta = isBhtDeadlineTodayOrOverdue(row, targetDate);
+        if (bhtMeta.isOverdue) {
+            return { text: `LEWAT BHT ${Math.abs(Number(row.daysUntilBht || 0))}H`, tone: 'danger' };
+        }
+        if (row.stage === 'bht_due_today') {
+            return { text: 'BHT HARI INI', tone: 'danger' };
+        }
+        if (bhtMeta.isDueToday) {
+            return { text: 'DEADLINE HARI INI', tone: 'danger' };
+        }
+        return { text: 'PASCA-BHT', tone: 'warn' };
     }
     if (sectionKind === 'inzage') {
         const overdue = row.stage === 'inzage_overdue';
@@ -738,15 +833,20 @@ function stampColors(tone) {
     return { bg: '#e0f2fe', border: '#7dd3fc', color: '#0369a1', rail: '#0284c7' };
 }
 
-function buildSvgSection(section, x, topY, width, nextClipId, compactMode = false) {
+function buildSvgSection(section, x, topY, width, nextClipId, compactMode = false, targetDate = '') {
     const rows = Array.isArray(section.rows) ? section.rows : [];
     if (rows.length === 0) return { height: 0, svg: '' };
     const parts = [];
     let curY = topY;
     const isDetention = section.kind === 'detention';
-    const borderCol = isDetention ? '#fecaca' : '#cbd5e1';
-    const headBg = isDetention ? '#fef2f2' : '#f1f5f9';
-    const headFg = isDetention ? '#991b1b' : '#0f172a';
+    const hasUrgentBht = section.kind === 'bht' && rows.some(r => {
+        const b = isBhtDeadlineTodayOrOverdue(r, targetDate);
+        return b.isOverdue || b.isDueToday;
+    });
+    const isUrgentSection = isDetention || hasUrgentBht;
+    const borderCol = isUrgentSection ? '#fca5a5' : '#cbd5e1';
+    const headBg = isUrgentSection ? '#fef2f2' : '#f1f5f9';
+    const headFg = isUrgentSection ? '#991b1b' : '#0f172a';
     const countLabel = section.totalCount != null
         ? section.totalCount
         : (section.kind === 'weekly_recap' ? (rows[0]?.ranking?.length || 0) : rows.length);
@@ -757,17 +857,17 @@ function buildSvgSection(section, x, topY, width, nextClipId, compactMode = fals
     parts.push(`<line x1="${x}" y1="${curY + 36}" x2="${x + width}" y2="${curY + 36}" stroke="${borderCol}" stroke-width="1"/>`);
     parts.push(`<text x="${x + 14}" y="${curY + 23}" font-family="Geist" font-size="12.5" font-weight="700" fill="${headFg}">${escapeHtml(secTitle)}</text>`);
     const cntPill = svgPill(0, 0, `${countLabel} ${countUnit}`, {
-        bg: isDetention ? '#fee2e2' : '#dbeafe',
-        border: isDetention ? '#fecaca' : '#bfdbfe',
-        color: isDetention ? '#b91c1c' : '#1d4ed8',
+        bg: isUrgentSection ? '#fee2e2' : '#dbeafe',
+        border: isUrgentSection ? '#fca5a5' : '#bfdbfe',
+        color: isUrgentSection ? '#b91c1c' : '#1d4ed8',
         fontSize: 10.5,
         height: 21
     });
     parts.push(
         svgPill(x + width - cntPill.width - 14, curY + 7.5, `${countLabel} ${countUnit}`, {
-            bg: isDetention ? '#fee2e2' : '#dbeafe',
-            border: isDetention ? '#fecaca' : '#bfdbfe',
-            color: isDetention ? '#b91c1c' : '#1d4ed8',
+            bg: isUrgentSection ? '#fee2e2' : '#dbeafe',
+            border: isUrgentSection ? '#fca5a5' : '#bfdbfe',
+            color: isUrgentSection ? '#b91c1c' : '#1d4ed8',
             fontSize: 10.5,
             height: 21
         }).svg
@@ -985,12 +1085,13 @@ function buildSvgSection(section, x, topY, width, nextClipId, compactMode = fals
             const rowParts = [];
             let cy = curY + (compactMode ? 8 : 11);
 
+            const bhtMeta = section.kind === 'bht' ? isBhtDeadlineTodayOrOverdue(row, targetDate) : null;
             const baseStamp = section.kind === 'schedule'
                 ? {
                     text: row.upcoming ? 'TERJADWAL' : row.findingCount > 0 ? `${Number(row.findingCount)} TEMUAN` : 'LENGKAP',
                     tone: row.upcoming ? 'info' : row.findingCount > 0 ? 'danger' : 'ok'
                 }
-                : resolveCardStamp(section.kind, row);
+                : resolveCardStamp(section.kind, row, targetDate);
 
             // #19: Single merged status badge on top-right (zero side-by-side badge clash)
             let stampInfo = baseStamp;
@@ -1047,17 +1148,19 @@ function buildSvgSection(section, x, topY, width, nextClipId, compactMode = fals
                     const timeEnd = section.kind === 'schedule' && row.sampaiJam && row.sampaiJam > row.jam ? `-${row.sampaiJam}` : '';
                     metaBits.push(`${row.jam}${timeEnd} WIB`);
                 }
-                if (row.ruangan && !compactMode) metaBits.push(row.ruangan);
+                if (row.ruangan && !compactMode) metaBits.push(formatCardRoomName(row.ruangan));
             } else {
-                if (row.putusDate) metaBits.push(`Putus ${row.putusDate}`);
-                else if (row.tanggal_putusan) metaBits.push(`Putus ${row.tanggal_putusan}`);
-                else if (row.permohonanDate) metaBits.push(`${row.appealLevel || 'Banding'} ${row.permohonanDate}`);
-                else if (row.permohonanBanding) metaBits.push(`Banding ${row.permohonanBanding}`);
-                else if (row.maxSampai) metaBits.push(`Akhir tahanan ${row.maxSampai}`);
-                else if (row.eventDate) metaBits.push(`Tgl ${row.eventDate}`);
+                if (row.putusDate) metaBits.push(`Putus ${formatCardIsoDate(row.putusDate)}`);
+                else if (row.tanggal_putusan) metaBits.push(`Putus ${formatCardIsoDate(row.tanggal_putusan)}`);
+                else if (row.permohonanDate) metaBits.push(`${row.appealLevel || 'Banding'} ${formatCardIsoDate(row.permohonanDate)}`);
+                else if (row.permohonanBanding) metaBits.push(`Banding ${formatCardIsoDate(row.permohonanBanding)}`);
+                else if (row.maxSampai) metaBits.push(`Akhir tahanan ${formatCardIsoDate(row.maxSampai)}`);
+                else if (row.eventDate) metaBits.push(`Tgl ${formatCardIsoDate(row.eventDate)}`);
                 if (row.pnAsal) metaBits.push(`Dari ${row.pnAsal}`);
                 if (row.ruleLabel) metaBits.push(row.ruleLabel);
-                if (row.dueDate) metaBits.push(`Batas ${row.dueDate}`);
+                if (row.dueDate && !(bhtMeta && (bhtMeta.isOverdue || bhtMeta.isDueToday))) {
+                    metaBits.push(`Batas ${formatCardIsoDate(row.dueDate)}`);
+                }
                 if (row.dueCountdownLabel) metaBits.push(row.dueCountdownLabel);
                 if (row.typeLabel && section.kind !== 'delegations') metaBits.push(row.typeLabel);
             }
@@ -1069,7 +1172,7 @@ function buildSvgSection(section, x, topY, width, nextClipId, compactMode = fals
                 if (!group.name || group.role !== 'JS') staffBits.push(`JS ${formatPersonShortName(n)}`);
             }
             if (compactMode && (section.kind === 'hearings' || section.kind === 'schedule') && row.agenda) {
-                metaBits.push(cleanSvgText(row.agenda));
+                metaBits.push(formatCardAgenda(row.agenda));
             }
             const subLineText = [...metaBits, ...staffBits].filter(Boolean).join(' · ');
             if (subLineText) {
@@ -1077,16 +1180,30 @@ function buildSvgSection(section, x, topY, width, nextClipId, compactMode = fals
                 rowParts.push(svgTextLines(subLines.slice(0, compactMode ? 1 : 2), x + innerPadX + 4, cy + 10.5, 14.5, {
                     fontSize: 11.5, weight: 500, fill: '#475569'
                 }));
-                cy += subLines.slice(0, compactMode ? 1 : 2).length * 14.5 + (compactMode ? 3 : 4);
+                cy += subLines.slice(0, compactMode ? 1 : 2).length * 14.5 + (compactMode ? 3 : 5);
             }
 
             // Row 3: Agenda (full mode only — merged in compact mode)
             if (!compactMode && (section.kind === 'hearings' || section.kind === 'schedule') && row.agenda) {
-                const agLines = wrapSvgText(row.agenda, innerW - 6, 12.5, false);
-                rowParts.push(svgTextLines(agLines.slice(0, 2), x + innerPadX + 4, cy + 12, 16, {
-                    fontSize: 12.5, weight: 700, fill: '#0f172a'
+                const cleanAgenda = formatCardAgenda(row.agenda);
+                const agLines = wrapSvgText(cleanAgenda, innerW - 6, 12, false);
+                rowParts.push(svgTextLines(agLines.slice(0, 2), x + innerPadX + 4, cy + 11.5, 15.5, {
+                    fontSize: 12, weight: 600, fill: '#1e293b'
                 }));
-                cy += agLines.slice(0, 2).length * 16 + 4;
+                cy += agLines.slice(0, 2).length * 15.5 + 6;
+            }
+
+            // BHT Red Deadline Highlight Pill (when due today or overdue)
+            if (section.kind === 'bht' && bhtMeta && (bhtMeta.isOverdue || bhtMeta.isDueToday)) {
+                const datePart = bhtMeta.deadlineDate ? ` · ${formatCardIsoDate(bhtMeta.deadlineDate)}` : '';
+                const dlText = bhtMeta.isOverdue
+                    ? `LEWAT TENGGAT${datePart}`
+                    : `DEADLINE HARI INI${datePart}`;
+                const dlPill = svgPill(x + innerPadX + 4, cy, dlText, {
+                    bg: '#fee2e2', border: '#f87171', color: '#991b1b', fontSize: 10.5, height: 22, weight: 700, padX: 9
+                });
+                rowParts.push(dlPill.svg);
+                cy += 29;
             }
 
             // #16: No duplicate evidenceChips on grouped list rows (only shown inside case_detail)
@@ -1116,21 +1233,40 @@ function buildSvgSection(section, x, topY, width, nextClipId, compactMode = fals
                 rowParts.push(fl.svg);
                 cy += fl.height;
             } else if (Array.isArray(row.tasks) && row.tasks.length > 0) {
-                for (const taskText of row.tasks) {
-                    const tLines = wrapSvgText(`• ${taskText}`, innerW - 8, 12.5, false);
-                    rowParts.push(svgTextLines(tLines, x + innerPadX + 4, cy + 13, 17, { fontSize: 12.5, fill: '#1e293b' }));
-                    cy += tLines.length * 17 + 3;
+                if (section.kind === 'bht') {
+                    const taskFindings = row.tasks.map(t => {
+                        let cleaned = replaceInlineIsoDates(t);
+                        if (bhtMeta && (bhtMeta.isOverdue || bhtMeta.isDueToday)) {
+                            cleaned = cleaned.replace(/\s*\(batas(?:\s+\d+\s+hari\s+pasca-BHT)?\s+s\.d\.\s+[^)]+\)/i, '').trim();
+                        }
+                        return {
+                            ruleLabel: classifyBhtTaskPill(t),
+                            severity: bhtMeta && (bhtMeta.isOverdue || bhtMeta.isDueToday) ? 'error' : 'warning',
+                            detail: cleaned
+                        };
+                    });
+                    const fl = buildFindingsSvgList(taskFindings, x + innerPadX + 4, cy, innerW - 6);
+                    rowParts.push(fl.svg);
+                    cy += fl.height;
+                } else {
+                    for (const taskText of row.tasks) {
+                        const tLines = wrapSvgText(`• ${replaceInlineIsoDates(taskText)}`, innerW - 8, 12.5, false);
+                        rowParts.push(svgTextLines(tLines, x + innerPadX + 4, cy + 13, 17, { fontSize: 12.5, fill: '#1e293b' }));
+                        cy += tLines.length * 17 + 3;
+                    }
                 }
             } else if (row.detail && section.kind !== 'schedule') {
-                const dLines = wrapSvgText(row.detail, innerW - 8, 12.5, false);
+                const dLines = wrapSvgText(replaceInlineIsoDates(row.detail), innerW - 8, 12.5, false);
                 rowParts.push(svgTextLines(dLines, x + innerPadX + 4, cy + 13, 17, { fontSize: 12.5, fill: '#1e293b' }));
                 cy += dLines.length * 17 + 3;
             }
 
+            const isUrgentBhtRow = section.kind === 'bht' && stampInfo.tone === 'danger';
             const rowH = Math.max(compactMode ? 44 : 52, (cy + (compactMode ? 6 : 9)) - rowStartY);
-            const bg = renderedCount % 2 === 1 ? '#fafcff' : '#ffffff';
+            const bg = isUrgentBhtRow ? '#fff5f5' : (renderedCount % 2 === 1 ? '#fafcff' : '#ffffff');
+            const railW = isUrgentBhtRow ? 5 : 4;
             parts.push(`<rect x="${x}" y="${rowStartY}" width="${width}" height="${rowH}" fill="${bg}"/>`);
-            parts.push(`<rect x="${x}" y="${rowStartY}" width="4" height="${rowH}" fill="${sc.rail}"/>`);
+            parts.push(`<rect x="${x}" y="${rowStartY}" width="${railW}" height="${rowH}" fill="${sc.rail}"/>`);
             parts.push(rowParts.join(''));
             renderedCount += 1;
             if (renderedCount < visibleRows.length || overflowCount > 0) {
@@ -1248,9 +1384,10 @@ function buildSiCepuCardSvg(cardPayload = {}) {
     }
 
     let renderedSections = 0;
+    const targetDate = cleanSvgText(cardPayload.targetDate || '');
     for (const sec of sections) {
         if (!sec || !Array.isArray(sec.rows) || sec.rows.length === 0) continue;
-        const built = buildSvgSection(sec, contentX, bodyY, contentW, nextClipId, compactMode);
+        const built = buildSvgSection(sec, contentX, bodyY, contentW, nextClipId, compactMode, targetDate);
         if (built.height > 0) {
             bodyParts.push(built.svg);
             bodyY += built.height + 12;

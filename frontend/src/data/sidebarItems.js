@@ -6,6 +6,12 @@ export const SIDEBAR_ITEMS = [
         to: '/data'
     },
     {
+        id: 'realisasi-anggaran',
+        label: 'Realisasi Anggaran',
+        icon: 'wallet',
+        to: '/realisasi-anggaran'
+    },
+    {
         id: 'monitoring',
         label: 'Monitoring',
         icon: 'activity',

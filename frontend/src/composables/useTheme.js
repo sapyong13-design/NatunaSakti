@@ -130,28 +130,15 @@ const TOKEN_ALIASES = {
     borderSoft: '--borderSoft'
 }
 
+let lastAppliedMode = null
+
 function applyTheme(m) {
-    const t = m === 'dark' ? darkTheme : lightTheme
+    if (typeof document === 'undefined') return
+    if (lastAppliedMode === m && document.documentElement.dataset.mode === m) return
     const root = document.documentElement
-
-    // Add transition class for smooth theme switch
-    root.classList.add('ns-theme-transitioning')
-
     root.dataset.mode = m
     root.style.colorScheme = m
-    root.style.setProperty('--p3-ease', 'cubic-bezier(0.16, 1, 0.3, 1)')
-    for (const [key, value] of Object.entries(t)) {
-        root.style.setProperty(`--${kebab(key)}`, value)
-        if (TOKEN_ALIASES[key]) {
-            root.style.setProperty(TOKEN_ALIASES[key], value)
-        }
-    }
-    if (m === 'light') {
-        root.style.removeProperty('--bg-dark')
-    }
-    setTimeout(() => {
-        root.classList.remove('ns-theme-transitioning')
-    }, 140)
+    lastAppliedMode = m
 }
 
 const mode = ref(initialMode())
@@ -179,7 +166,9 @@ export function useTheme() {
         isLight: () => mode.value === 'light',
         toggle() {
             const nextMode = mode.value === 'dark' ? 'light' : 'dark'
+            const isMobile = typeof window !== 'undefined' && window.innerWidth <= 768
             const canViewTransition =
+                !isMobile &&
                 typeof document !== 'undefined' &&
                 typeof document.startViewTransition === 'function' &&
                 !document.documentElement.classList.contains('ns-reduced-motion') &&
@@ -188,6 +177,7 @@ export function useTheme() {
             if (!canViewTransition) {
                 mode.value = nextMode
                 isSystem.value = false
+                applyTheme(nextMode)
                 return
             }
 
@@ -206,6 +196,7 @@ export function useTheme() {
                 root.classList.remove('ns-vt-theme')
                 mode.value = nextMode
                 isSystem.value = false
+                applyTheme(nextMode)
             }
         },
         set(value) {

@@ -487,3 +487,63 @@ test('warmUpCardRenderer initializes runtime and PNG LRU cache returns cacheHit 
     assert.equal(p2.cacheHit, true);
     assert.equal(p2.pages[0].cacheHit, true);
 });
+
+test('BHT due today / overdue renders red urgency emphasis, aligned action pills, and cleans ALL-CAPS room/agenda', () => {
+    const svg = buildSiCepuCardSvg({
+        title: 'SI CEPU · Pagi',
+        subtitle: 'Sen, 28 Des 2026',
+        targetDate: '2026-12-28',
+        findingCount: 2,
+        caseCount: 2,
+        sections: [
+            {
+                kind: 'hearings',
+                title: 'Sidang Hari Ini',
+                rows: [
+                    {
+                        nomor_perkara: '29/Pdt.P/2026/PN Ntn',
+                        urutan: 1,
+                        jam: '09:00',
+                        ruangan: 'RUANG SIDANG CANDRA',
+                        agenda: 'SIDANG PERTAMA, PEMBACAAN PERMOHONAN, BUKTI SURAT DAN PENETAPAN',
+                        severity: 'error',
+                        findings: [{ ruleLabel: 'E-Doc BAS', severity: 'error', detail: 'Belum diunggah di SIPP' }],
+                        staff: { panitera: ['Hadry B'], jurusita: ['Hadry.B'] }
+                    }
+                ]
+            },
+            {
+                kind: 'bht',
+                title: 'BHT & Kewajiban Unggah',
+                rows: [
+                    {
+                        nomor_perkara: '61/Pid.B/2026/PN Ntn',
+                        putusDate: '2026-12-18',
+                        stage: 'post_bht_upload',
+                        daysUntilBht: 0,
+                        dueDate: '2026-12-25',
+                        arsipDueDate: '2026-12-28',
+                        ruleLabel: '7 hari kalender (Pidana)',
+                        tasks: ['Masukkan ke Arsip SIPP (batas s.d. 2026-12-28)'],
+                        staff: { panitera: ['Ari Putra Utama'], jurusita: ['Hadry.B'] }
+                    }
+                ]
+            }
+        ]
+    });
+
+    // Clean room & agenda casing
+    assert.ok(svg.includes('Ruang Candra'));
+    assert.equal(svg.includes('RUANG SIDANG CANDRA'), false);
+    assert.ok(svg.includes('Sidang pertama, pembacaan permohonan, bukti surat dan penetapan'));
+    // Red urgency emphasis for BHT due today
+    assert.ok(svg.includes('#fef2f2')); // urgent section header bg
+    assert.ok(svg.includes('#991b1b')); // dark crimson heading/pill text
+    assert.ok(svg.includes('#fff5f5')); // subtle crimson row tint
+    assert.ok(svg.includes('#dc2626')); // solid red stamp & rail
+    assert.ok(svg.includes('DEADLINE HARI INI'));
+    assert.ok(svg.includes('DEADLINE HARI INI · 28 Des 2026'));
+    assert.ok(svg.includes('Arsip SIPP'));
+    assert.ok(svg.includes('Putus 18 Des 2026'));
+    assert.equal(svg.includes('(batas s.d. 2026-12-28)'), false);
+});

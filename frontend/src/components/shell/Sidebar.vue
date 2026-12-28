@@ -289,14 +289,14 @@ function toggleGroup(id) {
 
     .ns-sidebar-pref-btn,
     .ns-sidebar-pref-toggle {
-        min-height: 28px;
-        padding: 3px 9px;
-        border-radius: 6px;
+        min-height: 36px;
+        padding: 5px 11px;
+        border-radius: 7px;
         border: 0;
         background: transparent;
-        color: rgba(214, 228, 248, 0.78);
+        color: rgba(214, 228, 248, 0.85);
         font: inherit;
-        font-size: 0.75rem;
+        font-size: 0.78rem;
         font-weight: 600;
         cursor: pointer;
     }
@@ -407,8 +407,8 @@ html.ns-reduced-motion .ns-watermark-rings {
     height: 32px;
     min-height: 0;
     color: #CBD8EB;
-    background: rgba(56, 189, 248, 0.08);
-    border: 1px solid rgba(148, 197, 255, 0.22);
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid transparent;
     border-radius: 8px;
     font-family: var(--font-mono);
     font-size: 0.76rem;
@@ -430,8 +430,8 @@ html.ns-reduced-motion .ns-watermark-rings {
 
 .ns-app-version:hover {
     color: #FFFFFF;
-    border-color: #38BDF8;
-    background: rgba(56, 189, 248, 0.18);
+    border-color: rgba(148, 197, 255, 0.28);
+    background: rgba(255, 255, 255, 0.08);
 }
 
 .is-collapsed:not(.is-mobile-open) .ns-sidebar-footer {
@@ -461,24 +461,24 @@ html.ns-reduced-motion .ns-watermark-rings {
     align-items: center;
     justify-content: center;
     gap: 6px;
-    height: 34px;
+    height: 32px;
     min-height: 0;
-    padding: 0 10px;
-    border: 1px solid rgba(148, 197, 255, 0.22);
-    border-radius: 6px;
-    background: rgba(56, 189, 248, 0.08);
+    padding: 0 9px;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    background: transparent;
     color: #CBD8EB;
     font: inherit;
-    font-size: 0.82rem;
+    font-size: 0.81rem;
     font-weight: 600;
     cursor: pointer;
     transition: border-color 150ms ease, color 150ms ease, background 150ms ease;
 }
 
 .ns-collapse-btn:hover {
-    border-color: #38BDF8;
+    border-color: transparent;
     color: #FFFFFF;
-    background: rgba(56, 189, 248, 0.18);
+    background: rgba(255, 255, 255, 0.08);
 }
 
 .is-collapsed:not(.is-mobile-open) .ns-collapse-btn {
@@ -561,6 +561,7 @@ html.ns-reduced-motion .ns-watermark-rings {
         bottom: 0;
         z-index: var(--z-sidebar, 900);
         width: 272px !important;
+        padding-bottom: calc(14px + env(safe-area-inset-bottom, 0px));
         transform: translateX(-100%);
         transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1);
     }

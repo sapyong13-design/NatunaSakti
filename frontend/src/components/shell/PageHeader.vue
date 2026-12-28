@@ -1,16 +1,16 @@
 <script setup>
+import CourtFacadeArt from '../art/CourtFacadeArt.vue'
+
 defineProps({
     eyebrow: { type: String, default: '' },
     title: { type: String, required: true },
     sub: { type: String, default: '' }
 })
-
-const heroArtUrl = `${import.meta.env.BASE_URL}art/mahkamah-agung-hero.jpg`
 </script>
 
 <template>
     <div class="ns-c-page-header">
-        <img :src="heroArtUrl" alt="" class="ns-header-art" aria-hidden="true" decoding="async" />
+        <CourtFacadeArt class="ns-header-art" />
         <div class="ns-header-content">
             <div v-if="eyebrow" class="ns-c-eyebrow ns-eyebrow-kinetic">{{ eyebrow }}</div>
             <h1 class="ns-h1 ns-h1-c ns-title-kinetic">{{ title }}</h1>
@@ -30,42 +30,26 @@ const heroArtUrl = `${import.meta.env.BASE_URL}art/mahkamah-agung-hero.jpg`
     align-items: center;
     justify-content: space-between;
     gap: 16px;
-    padding: 8px 0 18px 0;
-    border-bottom: 1px solid var(--border);
-}
-
-.ns-c-page-header::after {
-    content: '';
-    position: absolute;
-    top: -18px;
-    right: -24px;
-    width: 140px;
-    height: 150%;
-    background: linear-gradient(160deg, color-mix(in srgb, var(--p3-cyan, var(--accent)) 10%, transparent), transparent 72%);
-    clip-path: polygon(36% 0, 100% 0, 64% 100%, 0% 100%);
-    pointer-events: none;
+    padding: 14px 0 18px 0;
+    border-bottom: 1px solid color-mix(in srgb, var(--border) 72%, transparent);
 }
 
 .ns-header-art {
     position: absolute;
-    inset: 0 0 0 32%;
+    inset: 0 22% 0 18%;
     height: 100%;
-    width: 68%;
-    object-fit: cover;
-    object-position: center 34%;
-    opacity: 0.22;
-    filter: saturate(0.84) brightness(0.76);
+    width: 60%;
     pointer-events: none;
     z-index: 0;
-    border-radius: 0 12px 0 0;
-    -webkit-mask-image: linear-gradient(95deg, transparent 0%, rgba(0, 0, 0, 0.5) 42%, rgba(0, 0, 0, 0.88) 100%);
-    mask-image: linear-gradient(95deg, transparent 0%, rgba(0, 0, 0, 0.5) 42%, rgba(0, 0, 0, 0.88) 100%);
-    animation: ns-hero-art-slide 280ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both;
+    -webkit-mask-image: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.88) 22%, rgba(0, 0, 0, 0.94) 74%, transparent 100%);
+    mask-image: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.88) 22%, rgba(0, 0, 0, 0.94) 74%, transparent 100%);
 }
 
-[data-mode="light"] .ns-header-art {
-    opacity: 0.16;
-    filter: saturate(0.9) contrast(1.02);
+@media (max-width: 1020px) {
+    .ns-header-art {
+        inset: 0 0 0 22%;
+        width: 78%;
+    }
 }
 
 .ns-header-slot {
@@ -99,9 +83,9 @@ const heroArtUrl = `${import.meta.env.BASE_URL}art/mahkamah-agung-hero.jpg`
     left: 0;
     top: 2px;
     bottom: 2px;
-    width: 4px;
+    width: 3px;
     border-radius: 2px;
-    background: var(--p3-cyan, var(--accent));
+    background: linear-gradient(180deg, var(--p3-cyan, var(--accent)), var(--accent));
     transform-origin: top center;
     animation: ns-p3-rail-reveal 340ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both;
 }
@@ -147,10 +131,11 @@ html.ns-reduced-motion .ns-eyebrow-kinetic {
 }
 
 .ns-h1-sub {
-    margin: 6px 0 0;
-    font-size: 0.95rem;
+    margin: 5px 0 0;
+    font-size: 0.92rem;
     color: var(--text-2);
     line-height: 1.45;
+    max-width: 66ch;
 }
 
 @media (max-width: 900px) {

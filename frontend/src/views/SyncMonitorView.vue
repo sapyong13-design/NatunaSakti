@@ -4,8 +4,7 @@ import Icon from '../components/Icon.vue'
 import SyncLogDetail from '../components/SyncLogDetail.vue'
 import { getStoredAdminPin, setStoredAdminPin } from '../lib/sicepuApi'
 import { classifyStageDiagnostics, computeStageProgress, isEisCoreTable, isUpstreamSchemaDriftError, summarizeStageMutations } from '../lib/syncDiagnostics'
-
-const heroArtUrl = `${import.meta.env.BASE_URL}art/mahkamah-agung-hero.jpg`
+import CourtFacadeArt from '../components/art/CourtFacadeArt.vue'
 
 const history = shallowRef([])
 const run = shallowRef(null)
@@ -980,7 +979,7 @@ onBeforeUnmount(() => {
                 </p>
             </div>
             <div class="sync-heading-art" aria-hidden="true">
-                <img :src="heroArtUrl" alt="" class="sync-hero-art" loading="lazy" />
+                <CourtFacadeArt class="sync-hero-art" />
                 <svg class="sync-relay-svg" viewBox="0 0 240 96" fill="none">
                     <path d="M18 76 C68 18, 152 18, 224 44" stroke="currentColor" stroke-width="1.2" stroke-dasharray="4 4" opacity="0.55" />
                     <path d="M36 84 C92 38, 162 42, 230 68" stroke="currentColor" stroke-width="1" opacity="0.28" />
@@ -1297,7 +1296,9 @@ onBeforeUnmount(() => {
                     <header>
                         <div>
                             <h2 id="sync-stage-heading" class="sync-sr-only">{{ jobs[stage.key] }}</h2>
-                            <p class="sync-stage-times"><strong>{{ jobs[stage.key] }}</strong> · Mulai: {{ stamp(stage.startedAt) }} · Selesai: {{ stamp(stage.finishedAt) }}</p>
+                            <p class="sync-stage-times">
+                                <strong>{{ jobs[stage.key] }}</strong> · Mulai: {{ stamp(stage.startedAt) }} · Selesai: {{ stamp(stage.finishedAt) }} · <span class="sync-duration-pill">{{ duration(stage.startedAt, stage.finishedAt) }}</span>
+                            </p>
                         </div>
                         <div class="sync-stage-actions">
                             <span
@@ -1319,7 +1320,6 @@ onBeforeUnmount(() => {
                             <button v-if="manual?.enabled" type="button" class="ns-btn ns-btn-ghost sync-stage-run-btn" :disabled="!canStart || !!confirmTarget" @click="confirmStart(stage.key, $event)">
                                 Jalankan {{ jobs[stage.key] }}
                             </button>
-                            <span class="sync-duration-pill">{{ duration(stage.startedAt, stage.finishedAt) }}</span>
                         </div>
                     </header>
 
@@ -1402,7 +1402,7 @@ onBeforeUnmount(() => {
                                 <strong>{{ entry.table }}</strong>
                                 <span v-if="entry.failed && entry.eisCore" class="sync-badge sync-badge-mini" data-tone="warn">PRIORITAS EIS</span>
                                 <span v-if="entry.failed && selectedNewFailureSet.has(entry.table)" class="sync-badge sync-badge-mini" data-tone="danger">BARU</span>
-                                <span v-if="entry.part && entry.part !== 'job'" class="sync-chip">{{ parts[entry.part] }}</span>
+                                <span v-if="entry.part && entry.part !== 'job' && String(entry.table || '').trim().toLowerCase() !== String(parts[entry.part] || '').trim().toLowerCase()" class="sync-chip">{{ parts[entry.part] }}</span>
                             </div>
                             <div v-if="entry.kind === 'error'" class="sync-row-msg">
                                 <SyncLogDetail v-if="entry.fromLog" :message="entry.message" />
@@ -1510,7 +1510,10 @@ onBeforeUnmount(() => {
             <article class="sync-tool-card" aria-label="Status Live MIS Badilum">
                 <div class="sync-mis-live-head">
                     <div>
-                        <strong class="sync-mis-live-title">MIS Badilum (192.168.1.2/mis)</strong>
+                        <strong class="sync-mis-live-title sync-tool-title-row">
+                            <span class="sync-tool-icon" aria-hidden="true"><Icon name="sync" :size="16" /></span>
+                            <span>MIS Badilum (192.168.1.2/mis)</span>
+                        </strong>
                         <p class="sync-stage-times" v-if="misStatus?.status === 'ready'">
                             {{ misStatus.summary?.ok || 0 }}/{{ misStatus.summary?.total || 0 }} sama ·
                             Tertinggal: {{ misStatus.summary?.behind || 0 }} ·
@@ -1525,7 +1528,8 @@ onBeforeUnmount(() => {
                     </div>
                     <div class="sync-actions">
                         <button type="button" class="ns-btn ns-btn-sm ns-btn-ghost" :disabled="misBusy" @click="loadMisLiveStatus()">
-                            {{ misBusy ? 'Mengecek…' : 'Cek MIS Live' }}
+                            <span v-if="misBusy" class="sync-micro-spinner" aria-hidden="true" />
+                            <span>{{ misBusy ? 'Mengecek…' : 'Cek MIS Live' }}</span>
                         </button>
                         <button
                             v-if="manual?.enabled"
@@ -1581,7 +1585,10 @@ onBeforeUnmount(() => {
             <article class="sync-tool-card" aria-label="Tes koneksi tujuan sinkron">
                 <div class="sync-tool-card-head">
                     <div>
-                        <strong class="sync-mis-live-title">Tes Koneksi Tujuan</strong>
+                        <strong class="sync-mis-live-title sync-tool-title-row">
+                            <span class="sync-tool-icon" aria-hidden="true"><Icon name="activity" :size="16" /></span>
+                            <span>Tes Koneksi Tujuan</span>
+                        </strong>
                         <p class="sync-stage-times">
                             <template v-if="pingResult">Terakhir dicek {{ shortTime(pingResult.checkedAt) }}</template>
                             <template v-else>Periksa keterjangkauan server MA, PT-Kepri, Web SIPP, dan MIS Badilum.</template>
@@ -1589,7 +1596,8 @@ onBeforeUnmount(() => {
                     </div>
                     <div class="sync-actions">
                         <button type="button" class="ns-btn ns-btn-sm ns-btn-ghost" :disabled="pingBusy" @click="runPingCheck()">
-                            {{ pingBusy ? 'Mengecek Koneksi…' : 'Tes Koneksi' }}
+                            <span v-if="pingBusy" class="sync-micro-spinner" aria-hidden="true" />
+                            <span>{{ pingBusy ? 'Mengecek Koneksi…' : 'Tes Koneksi' }}</span>
                         </button>
                         <button v-if="pingResult" type="button" class="ns-btn ns-btn-sm ns-btn-ghost" @click="pingResult = null">Bersihkan</button>
                     </div>
@@ -1630,10 +1638,8 @@ onBeforeUnmount(() => {
     to { transform: translate3d(8px, 4px, 0); }
 }
 .sync-heading-copy, .sync-actions { position: relative; z-index: 1; }
-.sync-heading-art { position: absolute; inset: 0 0 0 32%; width: 68%; height: 100%; pointer-events: none; z-index: 0; overflow: hidden; }
-.sync-hero-art { width: 100%; height: 100%; object-fit: cover; object-position: center 34%; opacity: 0.16; -webkit-mask-image: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.55) 38%, rgba(0, 0, 0, 0.85) 100%); mask-image: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.55) 38%, rgba(0, 0, 0, 0.85) 100%); }
-[data-mode="dark"] .sync-hero-art { opacity: 0.22; filter: saturate(0.85) brightness(0.75); }
-[data-mode="light"] .sync-hero-art { opacity: 0.16; filter: saturate(0.9) contrast(1.02); }
+.sync-heading-art { position: absolute; inset: 0 22% 0 26%; width: 52%; height: 100%; pointer-events: none; z-index: 0; overflow: hidden; }
+.sync-hero-art { width: 100%; height: 100%; -webkit-mask-image: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.72) 22%, rgba(0, 0, 0, 0.86) 72%, transparent 100%); mask-image: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.72) 22%, rgba(0, 0, 0, 0.86) 72%, transparent 100%); }
 .sync-relay-svg { position: absolute; right: 180px; top: 0; bottom: 0; width: 260px; height: 100%; color: var(--p3-cyan, var(--accent)); opacity: 0.42; }
 .sync-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 .sync-heading h1 { font-family: var(--font-display); margin: 0; font-size: var(--text-page-title, 1.85rem); font-weight: 700; line-height: 1.15; letter-spacing: var(--tracking-page-title, -0.025em); }
@@ -1646,7 +1652,11 @@ onBeforeUnmount(() => {
 .sync-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .ns-btn-icon { width: 36px; min-width: 36px; padding: 0; }
 .sync-actions .ns-btn-primary { color: #fff; }
-.sync-eis-fast-btn { white-space: nowrap; }
+.sync-eis-fast-btn {
+    white-space: nowrap;
+    background: rgba(15, 29, 53, 0.96);
+    border-color: rgba(148, 197, 255, 0.28);
+}
 .sync-confirm h2 { margin: 0; font-size: 1.125rem; }
 .sync-confirm p { margin: 4px 0 12px; max-width: 62ch; }
 .sync-notice { padding: 14px 16px; border: 1px solid var(--border); border-radius: 12px; margin: 16px 0; background: var(--surface); }
@@ -1658,7 +1668,7 @@ onBeforeUnmount(() => {
 .sync-stage-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .sync-stage-run-btn { font-size: .8rem; padding: 5px 10px; }
 
-.sync-overview-card { display: flex; flex-direction: column; gap: 12px; margin-top: 16px; padding: 14px 18px; border: 1px solid var(--border); border-radius: var(--radius-lg, 12px); background: var(--surface); box-shadow: var(--card-shadow, none); animation: ns-p3-card-in 200ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both; }
+.sync-overview-card { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; padding: 10px 2px 13px; border: 0; border-bottom: 1px solid var(--border-soft, var(--border)); border-radius: 0; background: transparent; box-shadow: none; animation: ns-p3-card-in 200ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both; }
 .sync-last-top { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px 20px; width: 100%; }
 .sync-last-main { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
 .sync-overview-right { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
@@ -1722,8 +1732,34 @@ onBeforeUnmount(() => {
     flex-wrap: wrap;
     gap: 10px 16px;
 }
+.sync-tool-title-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+}
+.sync-tool-icon {
+    display: inline-grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 7px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    flex-shrink: 0;
+}
+.sync-micro-spinner {
+    display: inline-block;
+    width: 12px;
+    height: 12px;
+    border: 1.8px solid color-mix(in srgb, var(--accent) 28%, transparent);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: sync-spin 700ms linear infinite;
+    flex-shrink: 0;
+}
+@keyframes sync-spin { to { transform: rotate(360deg); } }
 .sync-run-select-wrap { display: inline-flex; align-items: center; gap: 8px; }
-.sync-latest-pill { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; font-size: 0.75rem; font-weight: 700; background: var(--p3-cobalt-soft, var(--accent-soft)); color: var(--p3-text-accent, var(--accent)); border: 1px solid color-mix(in srgb, var(--p3-cyan, var(--accent)) 35%, transparent); }
+.sync-latest-pill { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; font-size: 0.74rem; font-weight: 700; background: var(--p3-cobalt-soft, var(--accent-soft)); color: var(--p3-text-accent, var(--accent)); border: 0; }
 .sync-run-select-wrap select { font: inherit; font-size: .85rem; background: var(--control-bg, var(--surface)); color: var(--text); border: 1px solid var(--control-border, var(--border)); box-shadow: var(--control-shadow, none); border-radius: var(--radius-md, 8px); padding: 0 10px; min-height: 0; height: 36px; max-width: 100%; }
 .sync-run-timing { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 0; }
 .sync-run-timing > div { display: grid; gap: 2px; }
@@ -1746,18 +1782,18 @@ onBeforeUnmount(() => {
 .sync-drawer-section { border-top: 1px solid var(--border-soft, var(--border)); padding-top: 12px; display: grid; gap: 10px; }
 .sync-empty-block { padding: 32px 16px; text-align: center; color: var(--text-2); font-size: .9rem; }
 .sync-empty-block p { margin: 0; }
-.sync-failures { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 14px; margin-top: 14px; padding: 8px 12px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--danger) 42%, var(--border)); background: var(--sync-err-bg); }
+.sync-failures { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; margin-top: 12px; padding: 7px 12px; border-radius: 0 8px 8px 0; border: 0; border-inline-start: 3px solid var(--danger); background: color-mix(in srgb, var(--sync-err-bg) 72%, transparent); }
 .sync-failures-label { font-size: .84rem; font-weight: 700; color: var(--sync-err-fg); }
-.sync-failure-btn { min-height: 0; height: 30px; padding: 0 10px; font-size: .8rem; color: var(--sync-err-fg); border-color: color-mix(in srgb, var(--danger) 35%, var(--border)); }
+.sync-failure-btn { min-height: 0; height: 30px; padding: 0 10px; font-size: .8rem; color: var(--sync-err-fg); border-color: color-mix(in srgb, var(--danger) 28%, transparent); }
 .sync-meta-label { font-size: .8125rem; color: var(--text-2); }
 .sync-last-time { font-variant-numeric: tabular-nums; font-size: .95rem; }
 
 .sync-workbench {
     margin: 14px 0 16px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-lg, 12px);
+    border: 1px solid color-mix(in srgb, var(--border) 78%, transparent);
+    border-radius: 14px;
     background: var(--surface);
-    box-shadow: var(--card-shadow, none);
+    box-shadow: none;
     overflow: hidden;
 }
 .sync-conduit-wrap {
@@ -1840,12 +1876,12 @@ onBeforeUnmount(() => {
 .sync-stage-meta { display: flex; flex-wrap: wrap; gap: 6px 10px; font-size: .84rem; color: var(--text-2); font-variant-numeric: tabular-nums; }
 .sync-stage-health { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 10px; margin-top: 2px; padding-top: 6px; border-top: 1px solid var(--border-soft, var(--border)); font-size: 0.75rem; color: var(--text-2); font-variant-numeric: tabular-nums; }
 .sync-stage-health .sync-health-pct { font-size: .75rem; }
-.sync-stage-last-ok { font-family: var(--font-mono); font-size: 0.75rem; color: var(--text-2); overflow-wrap: anywhere; }
+.sync-stage-last-ok { font-family: var(--font-mono); font-size: 0.71rem; letter-spacing: -0.02em; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sync-stage-issue { color: var(--sync-err-fg); font-weight: 600; }
 .sync-stage-change { color: var(--sync-warn-fg); font-weight: 600; }
 
 .sync-badge, .sync-chip, .sync-step-chip { display: inline-flex; align-items: center; border-radius: 6px; font-size: .76rem; font-weight: 700; padding: 2px 9px; line-height: 1.4; }
-.sync-chip { background: var(--surface-2); color: var(--text-2); border: 1px solid var(--border); }
+.sync-chip { background: color-mix(in srgb, var(--surface-2) 88%, var(--border)); color: var(--text-2); border: 0; }
 :is(.sync-badge, .sync-step-chip, .sync-row-badge)[data-tone='success'] { background: var(--sync-ok-bg); color: var(--sync-ok-fg); }
 :is(.sync-badge, .sync-step-chip, .sync-row-badge)[data-tone='warn'] { background: var(--sync-warn-bg); color: var(--sync-warn-fg); }
 :is(.sync-badge, .sync-step-chip, .sync-row-badge)[data-tone='danger'] { background: var(--sync-err-bg); color: var(--sync-err-fg); }
@@ -1857,7 +1893,7 @@ onBeforeUnmount(() => {
 .sync-detail h2 { font-family: var(--font-display); font-size: 1.4rem; margin: 0; }
 .sync-duration-pill { font-size: .85rem; font-variant-numeric: tabular-nums; color: var(--text-2); }
 .sync-steps { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); gap: 8px 14px; margin: 12px 0 0; }
-.sync-steps li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding-block: 6px; border-bottom: 1px solid var(--border); font-size: .875rem; }
+.sync-steps li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding-block: 6px; border-bottom: 1px solid var(--border-soft, var(--border)); font-size: .875rem; }
 
 .sync-console-heading { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 18px; }
 .sync-console-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 8px; }
@@ -1868,8 +1904,8 @@ onBeforeUnmount(() => {
 .sync-search-clear:hover { color: var(--text); background: var(--surface-2); }
 .sync-jump { max-width: 100%; }
 .sync-console-heading h3 { margin: 0; font-size: .95rem; }
-.sync-filter-group { position: relative; display: flex; flex-wrap: nowrap; overflow-x: auto; gap: 2px; padding: 3px; min-height: 36px; align-items: center; background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; }
-.sync-filter-glider { position: absolute; top: 3px; bottom: 3px; left: 0; border-radius: 6px; background: var(--bg-2, var(--surface)); border: 1px solid var(--border); box-shadow: 0 1px 2px rgba(12, 27, 51, 0.08); pointer-events: none; z-index: 0; transition: transform 180ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)), width 180ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)), opacity 140ms ease; }
+.sync-filter-group { position: relative; display: flex; flex-wrap: nowrap; overflow-x: auto; gap: 2px; padding: 3px; min-height: 36px; align-items: center; background: var(--surface-2); border: 0; border-radius: 8px; }
+.sync-filter-glider { position: absolute; top: 3px; bottom: 3px; left: 0; border-radius: 6px; background: var(--bg-2, var(--surface)); border: 0; box-shadow: 0 1px 3px rgba(12, 27, 51, 0.14); pointer-events: none; z-index: 0; transition: transform 180ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)), width 180ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)), opacity 140ms ease; }
 .sync-filter-btn { position: relative; z-index: 1; font: inherit; font-size: .8rem; font-weight: 550; color: var(--text-2); background: transparent; border: 1px solid transparent; border-radius: 6px; padding: 4px 10px; min-height: 0; height: 28px; white-space: nowrap; cursor: pointer; font-variant-numeric: tabular-nums; transition: color 140ms ease; }
 .sync-filter-btn[aria-pressed='true'] { color: var(--text); font-weight: 700; }
 .sync-filter-btn.has-issues:not([aria-pressed='true']) { color: var(--sync-err-fg); }
@@ -1883,7 +1919,7 @@ onBeforeUnmount(() => {
     overscroll-behavior: contain;
     margin-top: 10px;
     background: var(--bg-2);
-    border: 1px solid var(--border);
+    border: 1px solid color-mix(in srgb, var(--border) 72%, transparent);
     border-radius: 12px;
     font-variant-numeric: tabular-nums;
 }
@@ -1926,7 +1962,7 @@ onBeforeUnmount(() => {
 .sync-row {
     position: relative;
     display: grid;
-    grid-template-columns: 7.5rem minmax(12rem, 1.15fr) minmax(18rem, 1.5fr);
+    grid-template-columns: 6.2rem minmax(11rem, 24%) minmax(0, 1fr);
     align-items: center;
     gap: 10px 14px;
     padding: 10px 14px;
@@ -1970,7 +2006,7 @@ onBeforeUnmount(() => {
 }
 .sync-row-name { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
 .sync-row-name strong { font-family: var(--font-sans); font-size: 0.9rem; font-weight: 600; word-break: break-word; }
-.sync-row-msg { color: var(--sync-err-fg); font-weight: 600; }
+.sync-row-msg { color: var(--sync-err-fg); font-weight: 500; }
 .sync-row-metrics { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px 16px; }
 .sync-metric { color: var(--text-2); white-space: nowrap; }
 .sync-metric b { color: var(--text); font-family: var(--font-mono); font-weight: 600; font-variant-numeric: tabular-nums; }
@@ -2045,9 +2081,9 @@ onBeforeUnmount(() => {
 .sync-stage-delta { font-family: var(--font-mono); font-size: .78rem; color: var(--p3-text-accent, var(--accent)); font-weight: 600; }
 .sync-diff-bar { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .sync-diag-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); gap: 8px; margin-top: 12px; }
-.sync-diag-card { text-align: left; font: inherit; cursor: pointer; padding: 9px 12px; border-radius: 9px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); display: grid; gap: 4px; transition: border-color 140ms ease, background 140ms ease; }
-.sync-diag-card[data-tone='warn'] { border-color: color-mix(in srgb, var(--warn) 42%, var(--border)); background: var(--sync-warn-bg); }
-.sync-diag-card[data-tone='danger'] { border-color: color-mix(in srgb, var(--danger) 42%, var(--border)); background: var(--sync-err-bg); }
+.sync-diag-card { text-align: left; font: inherit; cursor: pointer; padding: 8px 12px; border-radius: 0 8px 8px 0; border: 0; border-inline-start: 3px solid var(--border); background: var(--surface-2); color: var(--text); display: grid; gap: 3px; transition: background 140ms ease; }
+.sync-diag-card[data-tone='warn'] { border-inline-start-color: var(--warn); background: var(--sync-warn-bg); }
+.sync-diag-card[data-tone='danger'] { border-inline-start-color: var(--danger); background: var(--sync-err-bg); }
 .sync-diag-card[aria-pressed='true'] { outline: 2px solid var(--p3-cyan, var(--accent)); }
 .sync-diag-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: .84rem; }
 .sync-diag-card small { color: var(--text-2); font-size: .76rem; line-height: 1.38; }
@@ -2060,16 +2096,21 @@ onBeforeUnmount(() => {
     .sync-filter-btn { min-height: 0; height: 38px; }
 }
 @media (max-width: 580px) {
-    .sync-heading-art, .sync-conduit-wrap { display: none; }
+    .sync-heading-art, .sync-conduit-wrap { display: none !important; }
     .sync-stages { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .sync-stages button { padding: 10px 11px; border-bottom: 1px solid var(--border-soft, var(--border)); }
+    .sync-stages button { padding: 11px 12px; gap: 6px; align-content: start; border-bottom: 1px solid var(--border-soft, var(--border)); }
     .sync-stages button:nth-child(odd) { border-inline-start: 0; }
     .sync-stage-health, .sync-stage-delta { display: none; }
+    .sync-stage-actions { width: 100%; justify-content: space-between; gap: 8px; padding-top: 8px; border-top: 1px solid var(--border-soft, var(--border)); }
+    .sync-stage-run-btn { min-height: 36px; padding: 6px 12px; }
     .sync-cancel-bar { display: grid; grid-template-columns: 1fr; width: 100%; gap: 8px; }
     .sync-cancel-bar input, .sync-cancel-bar .ns-btn { width: 100%; min-height: 40px; }
     .sync-reset-fields { grid-template-columns: 1fr; }
     .sync-steps { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
-    .sync-stage-top { flex-wrap: wrap; }
+    .sync-filter-group { width: 100%; padding-right: 18px; scrollbar-width: none; -webkit-mask-image: linear-gradient(to right, #000 88%, transparent 100%); mask-image: linear-gradient(to right, #000 88%, transparent 100%); }
+    .sync-filter-group::-webkit-scrollbar { display: none; }
+    .sync-stage-top { flex-direction: column; align-items: flex-start; gap: 5px; }
+    .sync-badge { font-size: .72rem; padding: 2px 8px; }
     .sync-overview-card { padding: 11px 12px; gap: 8px; }
     .sync-last-top { gap: 8px; }
     .sync-success-wrap { padding-top: 8px; }
@@ -2110,6 +2151,15 @@ onBeforeUnmount(() => {
         padding-top: 0;
     }
     .sync-search { width: 100%; flex: 1 1 100%; }
+    .sync-tool-card-head,
+    .sync-mis-live-head {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 10px;
+    }
+    .sync-tool-card .sync-actions {
+        width: 100%;
+    }
 }
 @media (orientation: landscape) and (max-height: 500px) {
     .sync-heading { padding: 4px 0 8px 12px; }
@@ -2128,6 +2178,7 @@ html.ns-reduced-motion .sync-stages button,
 html.ns-reduced-motion .sync-stages button[data-running='true']::after,
 html.ns-reduced-motion .sync-conduit-flow.is-active,
 html.ns-reduced-motion .sync-conduit-pulse,
+html.ns-reduced-motion .sync-micro-spinner,
 html.ns-reduced-motion .sync-row {
     animation: none !important;
 }
@@ -2143,6 +2194,7 @@ html.ns-reduced-motion .sync-success-collapse {
     .sync-stages button[data-running='true']::after,
     .sync-conduit-flow.is-active,
     .sync-conduit-pulse,
+    .sync-micro-spinner,
     .sync-row {
         animation: none !important;
     }

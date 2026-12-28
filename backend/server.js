@@ -12,6 +12,7 @@ const Database = require('better-sqlite3');
 const path = require('path');
 const fs = require('fs');
 const SIPPSyncService = require('./services/sippSyncService');
+const AnggaranService = require('./services/anggaranService');
 const sippRoutes = require('./routes/sipp');
 const {
     generateLaporanBulanan,
@@ -212,9 +213,11 @@ setupDatabase();
 const sippService = new SIPPSyncService(db);
 app.use('/api/dashboard', require('./routes/judgeLeaderboard')(db));
 const eisOfficial = require('./services/eisOfficial').createOfficialEis(db);
+const anggaranService = new AnggaranService({ db });
 const { currentEisPeriod } = require('./lib/eisPeriod');
 const syncReports = process.env.SIPP_SYNC_REPORTS;
 app.use('/api/eis', require('./routes/eis')(db, eisOfficial, { syncReportsDir: syncReports }));
+app.use('/api/anggaran', require('./routes/anggaran')(anggaranService));
 const manualSync = process.platform === 'win32' && syncReports && process.env.SIPP_SYNC_WINDOWS_JOBS && process.env.SIPP_SYNC_WINDOWS_MIS
     ? require('../deploy/sync-nightly/windows.cjs')({ directory: syncReports, jobsDir: process.env.SIPP_SYNC_WINDOWS_JOBS, misDir: process.env.SIPP_SYNC_WINDOWS_MIS })
     : (process.platform !== 'win32' && syncReports && process.env.SIPP_SYNC_TRIGGER_SOCKET
@@ -1377,7 +1380,7 @@ app.get('/api/laporan/mingguan/:jenis', (req, res) => {
 
 if (frontendDir) {
     app.use(express.static(frontendDir));
-    app.get(/^\/(?:data|monitor-sinkron|monitoring-eis|si-cepu|bulanan(?:\/[^/]+)?|mingguan(?:\/[^/]+)?|kasir(?:\/[^/]+)?)\/?$/, (req, res) => {
+    app.get(/^\/(?:data|realisasi-anggaran|monitor-sinkron|monitoring-eis|si-cepu|bulanan(?:\/[^/]+)?|mingguan(?:\/[^/]+)?|kasir(?:\/[^/]+)?)\/?$/, (req, res) => {
         res.sendFile(path.join(frontendDir, 'index.html'));
     });
 }
@@ -1405,6 +1408,7 @@ function refreshMonthlyEis({ force = false } = {}) {
 
 let sicepuSyncRunning = false;
 let dashboardSyncRunning = false;
+let anggaranSyncRunning = false;
 let lastEisAutoRefreshMs = 0;
 
 async function runAdaptiveAutoSync() {
@@ -1418,6 +1422,14 @@ async function runAdaptiveAutoSync() {
 
     const shouldRunSiCepu = sicepuEnabled && isEffWorkday && (isPeakWindow ? minute % 5 === 0 : (isWorkWindow && minute % 10 === 0));
     const shouldRunDashboard = (backgroundEnabled || eisBackgroundEnabled) && (isWorkWindow ? minute % 10 === 0 : minute % 30 === 0);
+    const shouldRunAnggaran = backgroundEnabled && (isWorkWindow ? minute % 10 === 0 : minute % 30 === 0);
+
+    if (shouldRunAnggaran && !anggaranSyncRunning) {
+        anggaranSyncRunning = true;
+        void anggaranService.syncFromDrive({ force: false })
+            .catch(error => console.error('[ANGGARAN-CRON] Gagal sinkron Drive:', error.message))
+            .finally(() => { anggaranSyncRunning = false; });
+    }
 
     // #13 Separate mutexes so Si Cepu check never waits behind a slow full Dashboard sync
     if (shouldRunSiCepu && !sicepuSyncRunning) {
@@ -1501,6 +1513,11 @@ const httpServer = app.listen(PORT, '127.0.0.1', () => {
     console.log(`Server running on http://127.0.0.1:${PORT}`);
     console.log(`Database: ${dbPath}`);
     if (eisBackgroundEnabled) refreshMonthlyEis();
+    if (!anggaranService.hasAnyData() || backgroundEnabled) {
+        anggaranService.syncFromDrive({ allYears: !anggaranService.hasAnyData() })
+            .then(res => console.log(`[ANGGARAN] Sinkron awal selesai: ${res.filesDownloaded} file diproses, ${res.filesSkipped} dilewati`))
+            .catch(err => console.warn('[ANGGARAN] Sinkron awal gagal:', err.message));
+    }
     if (sicepuEnabled) {
         warmUpCardRenderer()
             .then(info => console.log(`[SiCepu-PNG] WASM & ${info.fontsLoaded} font TTF siap di memori`))

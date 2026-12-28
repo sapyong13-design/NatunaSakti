@@ -24,7 +24,11 @@ function isActive(to) {
     return currentPath.value === to || currentPath.value.startsWith(`${to}/`)
 }
 
-const activeIndex = computed(() => NAV_ITEMS.findIndex(item => isActive(item.to)))
+const activeIndex = computed(() => {
+    const idx = NAV_ITEMS.findIndex(item => isActive(item.to))
+    return idx >= 0 ? idx : 4 // highlight Menu tab when on secondary routes (e.g. /realisasi-anggaran)
+})
+const isMenuRouteActive = computed(() => NAV_ITEMS.findIndex(item => isActive(item.to)) === -1)
 </script>
 
 <template>
@@ -60,6 +64,7 @@ const activeIndex = computed(() => NAV_ITEMS.findIndex(item => isActive(item.to)
         <button
             type="button"
             class="ns-mobile-bnav-item ns-mobile-bnav-btn"
+            :class="{ 'is-active': isMenuRouteActive }"
             aria-label="Buka menu lengkap"
             @click="emit('open-menu')"
         >
@@ -85,7 +90,7 @@ const activeIndex = computed(() => NAV_ITEMS.findIndex(item => isActive(item.to)
         gap: 2px;
         padding: 6px calc(8px + env(safe-area-inset-right, 0px)) calc(6px + env(safe-area-inset-bottom, 0px)) calc(8px + env(safe-area-inset-left, 0px));
         background: rgba(12, 27, 51, 0.96);
-        border-top: 1px solid rgba(255, 255, 255, 0.14);
+        border-top: 1px solid rgba(148, 197, 255, 0.22);
         box-shadow: 0 -8px 24px rgba(5, 11, 24, 0.34);
         backdrop-filter: blur(14px);
         -webkit-backdrop-filter: blur(14px);

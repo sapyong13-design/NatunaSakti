@@ -44,6 +44,11 @@ const routes = [
         component: () => import('../views/MonitoringEisView.vue')
     },
     {
+        path: '/realisasi-anggaran',
+        name: 'RealisasiAnggaran',
+        component: () => import('../views/RealisasiAnggaranView.vue')
+    },
+    {
         path: '/si-cepu',
         name: 'SiCepu',
         component: () => import('../views/SiCepuView.vue')
