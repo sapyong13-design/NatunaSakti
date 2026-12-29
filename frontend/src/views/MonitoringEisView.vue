@@ -1053,7 +1053,7 @@ onBeforeUnmount(() => {
     <section class="eis-page" aria-labelledby="eis-heading">
         <header class="eis-hero" :class="{ 'ns-radar-scan-active': busy || reconcileBusy }">
             <div class="eis-hero-top">
-                <CourtFacadeArt class="eis-hero-art" />
+                <CourtFacadeArt class="eis-hero-art" :active="busy || reconcileBusy" />
                 <div class="eis-hero-copy">
                     <h1 id="eis-heading" class="ns-title-kinetic">Monitoring EIS</h1>
                     <p class="eis-hero-sub">Pengadilan Negeri Natuna <span aria-hidden="true">·</span> PT Kepulauan Riau</p>
@@ -1067,7 +1067,7 @@ onBeforeUnmount(() => {
                                 r="28"
                                 fill="none"
                                 class="eis-gauge-track"
-                                stroke-width="5"
+                                stroke-width="5.5"
                                 stroke-linecap="butt"
                                 :stroke-dasharray="scoreArcDasharray"
                             />
@@ -1077,13 +1077,14 @@ onBeforeUnmount(() => {
                                 r="28"
                                 fill="none"
                                 class="eis-gauge-fill"
-                                stroke-width="5"
+                                stroke-width="5.5"
                                 stroke-linecap="butt"
                                 :stroke-dasharray="scoreArcDasharray"
                                 :stroke-dashoffset="scoreArcFillDashoffset"
                             />
-                            <circle cx="36" cy="36" r="22" fill="none" class="eis-gauge-tick-ring" stroke-width="1.2" stroke-dasharray="2 5.5" />
+                            <circle cx="36" cy="36" r="21.5" fill="none" class="eis-gauge-tick-ring" stroke-width="1.2" stroke-dasharray="2 5.5" />
                         </svg>
+                        <span class="eis-gauge-core">EIS</span>
                         <span :key="`shock-${totalScoreText}`" class="eis-gauge-shock" />
                     </div>
                     <div class="eis-score-meta">
@@ -1931,13 +1932,13 @@ onBeforeUnmount(() => {
 .eis-version-banner code { font-family: var(--font-mono); font-weight: 700; color: var(--warn); }
 
 /* Tactical Telemetry Strip & collapsible cards — flush hairline bar */
-.eis-insight-strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; border: 0; border-block: 1px solid var(--border-soft, var(--border)); border-radius: 0; padding: 4px 0; background: transparent; box-shadow: none; overflow: hidden; }
-.eis-insight-btn { position: relative; display: flex; align-items: center; justify-content: space-between; gap: .4rem; min-height: 36px; padding: 7px 10px; border: 0; border-radius: 8px; background: transparent; color: var(--text-2); font: inherit; font-size: .81rem; font-weight: 600; text-align: start; white-space: nowrap; transition: background-color 150ms ease, color 150ms ease; }
-.eis-insight-btn + .eis-insight-btn { border-inline-start: 0; }
+.eis-insight-strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; border: 0; border-block: 1px solid var(--border-soft, var(--border)); border-radius: 0; padding: 4px 0; background: transparent; box-shadow: none; overflow: hidden; }
+.eis-insight-btn { position: relative; display: flex; align-items: center; justify-content: space-between; gap: .45rem; min-height: 36px; padding: 7px 14px; border: 0; border-radius: 0; background: transparent; color: var(--text-2); font: inherit; font-size: .81rem; font-weight: 600; text-align: start; white-space: nowrap; transition: background-color 150ms cubic-bezier(0.16, 1, 0.3, 1), color 150ms cubic-bezier(0.16, 1, 0.3, 1); }
+.eis-insight-btn + .eis-insight-btn { border-inline-start: 1px solid var(--border-soft, var(--border)); }
 .eis-insight-btn:hover { background: var(--p3-cobalt-soft, var(--surface-2)); color: var(--text); }
 .eis-insight-btn:active { background: var(--accent-soft); }
 .eis-insight-btn strong { color: var(--text); font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-weight: 700; font-size: .78rem; margin-inline-start: auto; }
-.eis-insight-btn::after { content: '▾'; font-size: 0.75rem; opacity: .65; margin-inline-start: .2rem; }
+.eis-insight-btn::after { content: '▾'; font-size: 0.75rem; opacity: .65; margin-inline-start: .2rem; flex: none; }
 .eis-insight-btn.is-active::after { content: '▴'; opacity: 1; }
 .eis-insight-btn.is-active { background: color-mix(in srgb, var(--p3-cobalt-soft, var(--accent-soft)) 65%, transparent); color: var(--p3-text-accent, var(--accent)); box-shadow: inset 0 -2px 0 var(--p3-cyan, var(--accent)); }
 .eis-insight-btn.is-active strong { color: var(--p3-text-accent, var(--accent)); }
@@ -2028,11 +2029,7 @@ onBeforeUnmount(() => {
 /* Hero & Score Summary */
 .eis-hero { display: grid; border: 1px solid var(--border); border-radius: var(--radius-lg, 12px); background: var(--bg2); box-shadow: var(--card-shadow, none); overflow: hidden; }
 .eis-hero-top { position: relative; overflow: hidden; display: flex; justify-content: space-between; align-items: center; gap: 1rem 1.5rem; flex-wrap: wrap; padding: 1.2rem 1.45rem; }
-.eis-hero-art { position: absolute; inset: 0 27% 0 18%; width: 55%; height: 100%; pointer-events: none; z-index: 0; -webkit-mask-image: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.72) 22%, rgba(0, 0, 0, 0.85) 70%, transparent 100%); mask-image: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.72) 22%, rgba(0, 0, 0, 0.85) 70%, transparent 100%); }
-@keyframes eis-caustic-drift {
-    from { transform: translate3d(-6px, 0, 0); }
-    to { transform: translate3d(8px, 4px, 0); }
-}
+.eis-hero-art { position: absolute; inset: 0 27% 0 18%; width: 55%; height: 100%; pointer-events: none; z-index: 0; }
 .eis-hero-copy { position: relative; z-index: 1; display: grid; gap: .25rem; min-width: 0; padding-left: 14px; }
 .eis-hero-copy::before { content: ''; position: absolute; left: 0; top: 2px; bottom: 2px; width: 4px; border-radius: 2px; background: var(--p3-cyan, var(--accent)); transform-origin: top center; animation: ns-p3-card-in 260ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both; }
 .eis-hero-copy h1 { font-family: var(--font-display); font-size: var(--text-page-title, 1.85rem); font-weight: 700; letter-spacing: var(--tracking-page-title, -0.025em); line-height: 1.15; }
@@ -2040,9 +2037,10 @@ onBeforeUnmount(() => {
 .eis-score { position: relative; z-index: 1; overflow: hidden; display: flex; align-items: center; gap: .85rem; flex: none; padding-inline-start: 1.25rem; border-inline-start: 1px solid var(--border); min-width: 240px; }
 .eis-score-gauge { position: relative; flex: none; width: 68px; height: 68px; display: grid; place-items: center; }
 .eis-gauge-svg { display: block; transform: rotate(130deg); }
-.eis-gauge-track { stroke: color-mix(in srgb, var(--border) 90%, transparent); }
+.eis-gauge-track { stroke: color-mix(in srgb, var(--border) 98%, var(--text-2) 12%); }
 .eis-gauge-fill { stroke: var(--p3-cyan, var(--accent)); transition: stroke-dashoffset 480ms cubic-bezier(0.16, 1, 0.3, 1); filter: drop-shadow(0 0 6px color-mix(in srgb, var(--p3-cyan, var(--accent)) 40%, transparent)); }
-.eis-gauge-tick-ring { stroke: color-mix(in srgb, var(--text-2) 45%, transparent); }
+.eis-gauge-tick-ring { stroke: color-mix(in srgb, var(--text-2) 48%, transparent); }
+.eis-gauge-core { position: absolute; font-family: var(--font-mono); font-size: 0.65rem; font-weight: 800; letter-spacing: 0.08em; color: var(--text-2); pointer-events: none; user-select: none; }
 .eis-gauge-shock { position: absolute; inset: 4px; border-radius: 999px; border: 1.5px solid var(--p3-cyan, var(--accent)); opacity: 0; pointer-events: none; animation: ns-gauge-shockwave 620ms 120ms cubic-bezier(0.16, 1, 0.3, 1) both; }
 @keyframes ns-gauge-shockwave {
     0% { opacity: 0.72; transform: scale(0.75); }
@@ -2294,10 +2292,12 @@ onBeforeUnmount(() => {
     .eis-btn-label-full { display: none; }
     .eis-btn-label-short { display: inline; white-space: nowrap; }
     .eis-mobile-alert-toggle { display: flex; }
-    .eis-alert-stack { display: none; }
-    .eis-alert-stack.is-mobile-open { display: grid; gap: .55rem; }
-    .eis-insight-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; padding: 8px 0; }
-    .eis-insight-btn { white-space: nowrap; min-height: 40px; padding: 10px 12px; font-size: .76rem; background: var(--bg2); border: 1px solid var(--border-soft, var(--border)); }
+    .eis-page .eis-alert-stack { display: none; }
+    .eis-page .eis-alert-stack.is-mobile-open { display: grid; gap: .55rem; }
+    .eis-insight-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; padding: 8px 0; border-block: 0; }
+    .eis-insight-btn { flex-direction: column; align-items: flex-start; justify-content: center; gap: 3px; white-space: normal; min-width: 0; min-height: 54px; padding: 10px 26px 10px 12px; font-size: .76rem; line-height: 1.25; border-radius: 10px; background: var(--bg2); border: 1px solid var(--border-soft, var(--border)); }
+    .eis-insight-btn strong { margin-inline-start: 0; font-size: .78rem; overflow-wrap: anywhere; }
+    .eis-insight-btn::after { position: absolute; top: 10px; right: 10px; margin-inline-start: 0; }
     .eis-insight-btn:nth-child(odd),
     .eis-insight-btn:nth-child(even) { border-inline-start: 1px solid var(--border-soft, var(--border)) !important; }
     .eis-insight-btn:nth-child(n+3) { border-top: 1px solid var(--border-soft, var(--border)); }
@@ -2408,7 +2408,7 @@ html.ns-reduced-motion .eis-gauge-fill {
 }
 .eis-diff-more-btn { border: 1px solid var(--border); border-radius: 6px; background: var(--bg2); color: var(--accent); padding: .15rem .5rem; min-height: 0; font: inherit; font-size: 0.75rem; font-weight: 700; cursor: pointer; }
 .eis-alert-stack { display: grid; gap: .65rem; }
-.eis-mobile-alert-toggle { align-items: center; justify-content: space-between; width: 100%; min-height: 40px; padding: .45rem .8rem; border: 1px solid color-mix(in srgb, var(--warn) 42%, var(--border)); border-radius: 10px; background: var(--warn-soft); color: var(--text); font: inherit; font-size: .82rem; font-weight: 600; cursor: pointer; }
+.eis-mobile-alert-toggle { align-items: center; justify-content: space-between; width: 100%; min-height: 40px; padding: .48rem .85rem; border: 1px solid color-mix(in srgb, var(--warn) 38%, var(--border)); border-radius: 10px; background: color-mix(in srgb, var(--warn-soft) 72%, var(--bg2)); color: var(--text); font: inherit; font-size: .82rem; font-weight: 600; cursor: pointer; transition: border-color 140ms cubic-bezier(0.16, 1, 0.3, 1), background-color 140ms cubic-bezier(0.16, 1, 0.3, 1); }
 .eis-mobile-alert-cta { color: var(--warn); font-weight: 700; font-size: .78rem; }
 .eis-drawer-tech { border: 0; border-block: 1px solid var(--border-soft, var(--border)); border-radius: 0; background: transparent; padding: .55rem 0; }
 .eis-drawer-tech summary { cursor: pointer; font-size: .84rem; font-weight: 700; color: var(--text-2); list-style-position: inside; }

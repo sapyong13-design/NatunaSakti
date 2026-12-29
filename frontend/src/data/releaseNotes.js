@@ -1,4 +1,4 @@
-export const CURRENT_VERSION = 'v0.3.0'
+export const CURRENT_VERSION = 'v0.3.1'
 
 export const APP_CREDITS = {
     author: 'Faris',
@@ -45,10 +45,24 @@ export const APP_QUICK_NOTES = {
 
 export const RELEASE_HISTORY = [
     {
-        version: 'v0.3.0',
-        date: '28 Desember 2026',
+        version: 'v0.3.1',
+        date: '29 Desember 2026',
         badge: 'Terbaru',
         badgeTone: 'accent',
+        summary: 'Tab Kemarin (H-1) Si Cepu lengkap dengan status BHT & Inzage, sinkronisasi & optimasi menyeluruh Bot WhatsApp beserta logo Natuna Sakti pada kartu PNG, foto resmi & gelar akademik lengkap Hakim dan Panitera Pengganti, peningkatan animasi SVG background, serta polish UI/UX Desktop & Mobile.',
+        changes: [
+            { tag: 'BARU', tone: 'cobalt', text: 'Si Cepu · Tab Kemarin (H-1) & Status BHT/Inzage Terpadu: status BHT dan Inzage kini tampil jelas pada tab Kemarin, Hari Ini, dan tanggal pilihan (BHT Lengkap, BHT Diinput · Batas Arsip, Arsip Lewat, dan Belum Diinput), tersinkron penuh dengan perintah !cepu kemarin, kartu bukti PNG hijau, serta pratinjau WA otomatis.' },
+            { tag: 'BOT', tone: 'success', text: 'Sinkronisasi & Optimasi Bot WhatsApp: penambahan logo Natuna Sakti pada kartu PNG, perbaikan crash softReconnect, timeout kirim (15s/25s) & batas antrean aman, dedupe nama PP dan lookup kontak lintas peran, cache konfigurasi/evaluasi SIPP & LRU kartu PNG, rate limit 6 perintah/menit, filter DM khusus nomor terdaftar, backup otomatis creds.json, serta metrik kesehatan bot live.' },
+            { tag: 'BARU', tone: 'cobalt', text: 'Foto Resmi & Gelar Lengkap Hakim / Panitera Pengganti: seluruh 12 Hakim dan 4 Panitera Pengganti PN Natuna kini tampil dengan foto resmi serta gelar akademik lengkap di Leaderboard Dashboard dan avatar petugas di seluruh tab Si Cepu.' },
+            { tag: 'UI', tone: 'cyan', text: 'Upgrade Animasi SVG Background (20 Peningkatan): ombak ambient dual-layer dengan garis kontur maritim Natuna dan tint warna adaptif per halaman, efek blueprint draw-in & status aktif/semantik pada siluet gedung pengadilan, kompas sidebar multi-lapisan, jalur aliran relay sinkronisasi live, serta auto-pause saat tab tersembunyi, transisi tema (0-lag), dan mode mobile.' },
+            { tag: 'POLISH', tone: 'success', text: 'Penyempurnaan UI/UX & Declutter Menyeluruh: perapian 8 sesi pada seluruh fitur aktif (Dashboard, Realisasi Anggaran, Monitoring EIS, Si Cepu, dan Monitoring Sinkron) dengan penghapusan keyframe mati & double-masking CSS.' }
+        ]
+    },
+    {
+        version: 'v0.3.0',
+        date: '28 Desember 2026',
+        badge: 'Rilis',
+        badgeTone: 'muted',
         summary: 'Hadirnya tab Realisasi Anggaran DIPA 01 & 03, penyederhanaan antarmuka & filter harian Bot WA Si Cepu, pemolesan kartu bukti PNG dengan sorotan merah deadline BHT hari ini, serta optimasi performa dan penyempurnaan UI/UX global Desktop & Mobile.',
         changes: [
             { tag: 'BARU', tone: 'cobalt', text: 'Tab Realisasi Anggaran DIPA 01 & 03: sinkron otomatis tiap 10 menit dari Google Drive dengan parser PDF murni Node (tanpa dependensi baru), deteksi otomatis tahun/bulan, ringkasan eksekutif untuk pimpinan, perbandingan DIPA 01 vs DIPA 03, serta laci rincian kegiatan tanpa tombol ekspor ulang.' },

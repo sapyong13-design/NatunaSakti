@@ -187,6 +187,11 @@ const active = computed(() => containsRoute(props.item, props.activePath))
 .ns-nav-icon-dot.is-warn {
     background: #F59E0B;
 }
+.ns-nav-live-dot.is-success,
+.ns-nav-icon-dot.is-success {
+    background: #10B981;
+    box-shadow: 0 0 6px rgba(16, 185, 129, 0.7);
+}
 .ns-nav-icon-dot {
     position: absolute;
     top: -3px;

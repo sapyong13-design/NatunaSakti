@@ -1797,6 +1797,7 @@ html.ns-reduced-motion .ns-case-slide-down-leave-active {
     grid-template-columns: 1fr 1fr;
     gap: 4px;
     padding: 4px;
+    margin: 6px 0 16px;
     border-radius: 10px;
     background: var(--surface-2);
     border: 1px solid var(--border);
@@ -1947,12 +1948,13 @@ html.ns-reduced-motion .ns-case-slide-down-leave-active {
 }
 
 .ns-detail-section-title {
-    font-size: 0.8125rem;
+    font-size: 0.78rem;
     font-weight: 700;
-    color: var(--text);
+    color: var(--text-2);
     text-transform: uppercase;
     letter-spacing: 0.06em;
-    margin-bottom: 8px;
+    margin-top: 4px;
+    margin-bottom: 10px;
 }
 
 [data-mode="dark"] .ns-detail-section-title {

@@ -151,6 +151,13 @@ function getTimeAgo(isoDate) {
     color: var(--p3-text-accent, var(--accent));
 }
 
+@media (max-width: 768px) {
+    .ns-bell-btn {
+        width: 38px;
+        height: 38px;
+    }
+}
+
 .ns-badge {
     position: absolute;
     top: -4px;

@@ -1,6 +1,8 @@
 <script setup>
 import { computed, ref } from 'vue'
 import AnimatedNumber from './AnimatedNumber.vue'
+import SiCepuStaffAvatar from './SiCepuStaffAvatar.vue'
+import { resolveOfficialFullName } from '../../lib/judgePhotos'
 import { formatIsoDay, formatPersonName, roleLabel, splitPersonNameAndTitles } from '../../lib/sicepuFormat'
 
 const props = defineProps({
@@ -174,8 +176,11 @@ const activeTrendBar = computed(() =>
                             :style="{ '--row-idx': Math.min(rowIdx, 7) }"
                         >
                             <td data-label="Petugas">
-                                <span class="sc-staff-full">
-                                    <strong class="sc-staff-main">{{ splitPersonNameAndTitles(st.name).main }}</strong><span v-if="splitPersonNameAndTitles(st.name).titles" class="sc-staff-titles">, {{ splitPersonNameAndTitles(st.name).titles }}</span>
+                                <span class="sc-staff-with-avatar">
+                                    <SiCepuStaffAvatar :name="st.name" :role="st.role" size="md" />
+                                    <span class="sc-staff-full">
+                                        <strong class="sc-staff-main">{{ splitPersonNameAndTitles(resolveOfficialFullName(st.name, st.role)).main }}</strong><span v-if="splitPersonNameAndTitles(resolveOfficialFullName(st.name, st.role)).titles" class="sc-staff-titles">, {{ splitPersonNameAndTitles(resolveOfficialFullName(st.name, st.role)).titles }}</span>
+                                    </span>
                                 </span>
                             </td>
                             <td data-label="Peran"><span class="sc-role-pill">{{ roleLabel(st.role) }}</span></td>

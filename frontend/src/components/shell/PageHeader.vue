@@ -4,13 +4,15 @@ import CourtFacadeArt from '../art/CourtFacadeArt.vue'
 defineProps({
     eyebrow: { type: String, default: '' },
     title: { type: String, required: true },
-    sub: { type: String, default: '' }
+    sub: { type: String, default: '' },
+    artActive: { type: Boolean, default: false },
+    artTone: { type: String, default: 'default' }
 })
 </script>
 
 <template>
     <div class="ns-c-page-header">
-        <CourtFacadeArt class="ns-header-art" />
+        <CourtFacadeArt class="ns-header-art" :active="artActive" :tone="artTone" />
         <div class="ns-header-content">
             <div v-if="eyebrow" class="ns-c-eyebrow ns-eyebrow-kinetic">{{ eyebrow }}</div>
             <h1 class="ns-h1 ns-h1-c ns-title-kinetic">{{ title }}</h1>
@@ -41,8 +43,6 @@ defineProps({
     width: 60%;
     pointer-events: none;
     z-index: 0;
-    -webkit-mask-image: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.88) 22%, rgba(0, 0, 0, 0.94) 74%, transparent 100%);
-    mask-image: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.88) 22%, rgba(0, 0, 0, 0.94) 74%, transparent 100%);
 }
 
 @media (max-width: 1020px) {
@@ -63,11 +63,6 @@ defineProps({
 
 .ns-eyebrow-kinetic {
     animation: ns-eyebrow-lock 170ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both;
-}
-
-@keyframes ns-hero-art-slide {
-    from { opacity: 0; transform: translateX(18px); }
-    to { opacity: 0.22; transform: translateX(0); }
 }
 
 .ns-header-content {

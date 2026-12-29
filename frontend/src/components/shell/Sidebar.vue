@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useTheme } from '../../composables/useTheme'
 import { useUiPrefs } from '../../composables/useUiPrefs'
@@ -21,6 +21,7 @@ const emit = defineEmits(['update:collapsed', 'toggleGroup', 'close-mobile'])
 const route = useRoute()
 const theme = useTheme()
 const uiPrefs = useUiPrefs()
+const uid = useId()
 
 const brandLogoSrc = computed(() => {
     const variant = 'dark'
@@ -77,7 +78,8 @@ const navSliderStyle = computed(() => ({
 }))
 
 const sidebarParallaxStyle = computed(() => ({
-    '--nav-parallax': `${-Math.round((navSlider.value.top || 0) * 0.03)}px`
+    '--nav-parallax': `${-Math.round((navSlider.value.top || 0) * 0.03)}px`,
+    '--nav-compass-deg': `${(((navSlider.value.top || 0) * 0.08) % 24 - 12).toFixed(1)}deg`
 }))
 
 watch(
@@ -131,17 +133,40 @@ function toggleGroup(id) {
         <div class="ns-sidebar-watermark" :style="sidebarParallaxStyle" aria-hidden="true">
             <svg viewBox="0 0 240 240" width="220" height="220">
                 <defs>
-                    <pattern id="nsSidebarDots" width="12" height="12" patternUnits="userSpaceOnUse" patternTransform="rotate(28)">
+                    <pattern :id="`ns-sidebar-dots-${uid}`" width="12" height="12" patternUnits="userSpaceOnUse" patternTransform="rotate(28)">
                         <circle cx="3" cy="3" r="1.35" fill="#38BDF8" />
                     </pattern>
                 </defs>
-                <polygon points="0,240 164,240 0,84" fill="url(#nsSidebarDots)" opacity="0.28" />
-                <g class="ns-watermark-rings" transform="translate(82 158)">
-                    <circle cx="0" cy="0" r="66" fill="none" stroke="#38BDF8" stroke-width="1" stroke-dasharray="18 10 5 10" />
-                    <circle cx="0" cy="0" r="46" fill="none" stroke="#60A5FA" stroke-width="1" />
-                    <polygon points="0,-54 6,-6 54,0 6,6 0,54 -6,6 -54,0 -6,-6" fill="#38BDF8" opacity="0.34" />
+                <polygon points="0,240 164,240 0,84" :fill="`url(#ns-sidebar-dots-${uid})`" opacity="0.28" />
+                <g transform="translate(82 158)">
+                    <circle
+                        class="ns-wm-ring-outer ns-svg-ambient ns-svg-ambient-loop"
+                        cx="0"
+                        cy="0"
+                        r="66"
+                        fill="none"
+                        stroke="#38BDF8"
+                        stroke-width="1"
+                        stroke-dasharray="18 10 5 10"
+                    />
+                    <circle
+                        class="ns-wm-ring-inner ns-svg-ambient ns-svg-ambient-loop"
+                        cx="0"
+                        cy="0"
+                        r="46"
+                        fill="none"
+                        stroke="#60A5FA"
+                        stroke-width="1"
+                        stroke-dasharray="28 6 4 6"
+                    />
                     <line x1="-74" y1="0" x2="74" y2="0" stroke="#93C5FD" stroke-width="0.9" opacity="0.55" />
                     <line x1="0" y1="-74" x2="0" y2="74" stroke="#93C5FD" stroke-width="0.9" opacity="0.55" />
+                    <polygon
+                        class="ns-wm-star"
+                        points="0,-54 6,-6 54,0 6,6 0,54 -6,6 -54,0 -6,-6"
+                        fill="#38BDF8"
+                        opacity="0.34"
+                    />
                 </g>
             </svg>
         </div>
@@ -361,22 +386,55 @@ function toggleGroup(id) {
     pointer-events: none;
 }
 
-.ns-watermark-rings {
-    transform-origin: 0 0;
-    animation: ns-watermark-spin 70s linear infinite;
+.ns-wm-ring-outer {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: ns-wm-spin-cw 95s linear infinite;
 }
 
-@keyframes ns-watermark-spin {
-    from { transform: translate(82px, 158px) rotate(0deg); }
-    to { transform: translate(82px, 158px) rotate(360deg); }
+.ns-wm-ring-inner {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: ns-wm-spin-ccw 60s linear infinite;
+}
+
+.ns-wm-star {
+    transform-box: fill-box;
+    transform-origin: center;
+    transform: rotate(var(--nav-compass-deg, 0deg));
+    transition: transform 420ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes ns-wm-spin-cw {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+}
+
+@keyframes ns-wm-spin-ccw {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(-360deg); }
+}
+
+@media (max-width: 768px) {
+    .ns-wm-ring-outer,
+    .ns-wm-ring-inner {
+        animation: none;
+    }
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .ns-watermark-rings { animation: none; }
+    .ns-wm-ring-outer,
+    .ns-wm-ring-inner { animation: none; }
+    .ns-wm-star { transition: none; }
 }
 
-html.ns-reduced-motion .ns-watermark-rings {
+html.ns-reduced-motion .ns-wm-ring-outer,
+html.ns-reduced-motion .ns-wm-ring-inner {
     animation: none;
+}
+
+html.ns-reduced-motion .ns-wm-star {
+    transition: none;
 }
 
 .ns-nav-section-title {
@@ -559,15 +617,16 @@ html.ns-reduced-motion .ns-watermark-rings {
         top: 0;
         left: 0;
         bottom: 0;
-        z-index: var(--z-sidebar, 900);
+        z-index: 950;
         width: 272px !important;
         padding-bottom: calc(14px + env(safe-area-inset-bottom, 0px));
         transform: translateX(-100%);
-        transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+        transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.25s ease;
     }
 
     .ns-sidebar.is-mobile-open {
         transform: translateX(0);
+        box-shadow: 16px 0 42px rgba(4, 10, 22, 0.56);
     }
 
     .ns-sidebar.is-collapsed {
@@ -651,6 +710,22 @@ html.ns-reduced-motion .ns-watermark-rings {
     }
 
     .ns-sidebar-footer {
+        display: none;
+    }
+}
+</style>
+
+<style>
+.ns-sidebar-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 940;
+    background: rgba(6, 12, 24, 0.58);
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
+}
+@media (min-width: 769px) {
+    .ns-sidebar-backdrop {
         display: none;
     }
 }

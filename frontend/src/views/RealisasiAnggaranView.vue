@@ -820,6 +820,8 @@ onBeforeUnmount(() => {
             eyebrow="TRANSPARANSI ANGGARAN · PN NATUNA"
             title="Realisasi Anggaran"
             :sub="headerSub"
+            :art-active="syncing || syncingAll"
+            art-tone="emerald"
         >
             <div class="ag-top-controls">
                 <div v-if="overview?.availableYears?.length" class="ag-select-wrap">

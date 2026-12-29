@@ -902,6 +902,12 @@ function onCmdAction(event) {
         void runPingCheck()
     }
 }
+const relayFlowState = computed(() => {
+    if (Boolean(manual.value?.activeId && monitorFresh.value) || busy.value || pingBusy.value) return 'active'
+    if (connection.value === 'live' && monitorFresh.value) return 'live'
+    return 'idle'
+})
+
 watch(syncViewTab, tab => {
     if (tab === 'status') {
         void syncFilterSlider()
@@ -979,13 +985,22 @@ onBeforeUnmount(() => {
                 </p>
             </div>
             <div class="sync-heading-art" aria-hidden="true">
-                <CourtFacadeArt class="sync-hero-art" />
-                <svg class="sync-relay-svg" viewBox="0 0 240 96" fill="none">
-                    <path d="M18 76 C68 18, 152 18, 224 44" stroke="currentColor" stroke-width="1.2" stroke-dasharray="4 4" opacity="0.55" />
+                <CourtFacadeArt class="sync-hero-art" :active="Boolean(manual?.activeId && monitorFresh) || busy || pingBusy" />
+                <svg class="sync-relay-svg" :data-flow="relayFlowState" viewBox="0 0 240 96" fill="none">
+                    <path
+                        class="sync-relay-arc ns-svg-ambient ns-svg-ambient-loop"
+                        d="M18 76 C68 18, 152 18, 224 44"
+                        stroke="currentColor"
+                        stroke-width="1.2"
+                        stroke-dasharray="5 5"
+                        opacity="0.6"
+                    />
                     <path d="M36 84 C92 38, 162 42, 230 68" stroke="currentColor" stroke-width="1" opacity="0.28" />
-                    <circle cx="88" cy="39" r="3.5" fill="currentColor" opacity="0.7" />
-                    <circle cx="158" cy="33" r="4" fill="currentColor" opacity="0.88" />
-                    <polygon points="196,42 204,50 196,58 188,50" stroke="currentColor" stroke-width="1.3" opacity="0.75" />
+                    <circle class="sync-relay-halo ns-svg-ambient ns-svg-ambient-loop" cx="88" cy="39" r="7" stroke="currentColor" stroke-width="1" opacity="0.4" />
+                    <circle class="sync-relay-node ns-svg-ambient ns-svg-ambient-loop" cx="88" cy="39" r="3.5" fill="currentColor" opacity="0.72" />
+                    <circle class="sync-relay-halo is-delay ns-svg-ambient ns-svg-ambient-loop" cx="158" cy="33" r="8" stroke="currentColor" stroke-width="1" opacity="0.44" />
+                    <circle class="sync-relay-node is-delay ns-svg-ambient ns-svg-ambient-loop" cx="158" cy="33" r="4" fill="currentColor" opacity="0.9" />
+                    <polygon class="sync-relay-node ns-svg-ambient ns-svg-ambient-loop" points="196,42 204,50 196,58 188,50" stroke="currentColor" stroke-width="1.3" opacity="0.78" />
                 </svg>
             </div>
             <div class="sync-actions">
@@ -1214,7 +1229,7 @@ onBeforeUnmount(() => {
             <section v-if="failures.length" class="sync-failures" aria-labelledby="sync-failures-heading">
                 <span id="sync-failures-heading" class="sync-failures-label">Perlu diperiksa:</span>
                 <div class="sync-actions">
-                    <button v-for="item in failures" :key="item.key" type="button" class="ns-btn ns-btn-ghost sync-failure-btn" @click="showFailures(item.key)">
+                    <button v-for="item in failures" :key="item.key" type="button" class="ns-btn ns-btn-ghost sync-failure-btn sync-failure-link" @click="showFailures(item.key)">
                         {{ jobs[item.key] }} · {{ stageViews[item.key].failedTables ? `${stageViews[item.key].failedTables} tabel` : 'Error tahap' }}
                     </button>
                     <button
@@ -1639,8 +1654,30 @@ onBeforeUnmount(() => {
 }
 .sync-heading-copy, .sync-actions { position: relative; z-index: 1; }
 .sync-heading-art { position: absolute; inset: 0 22% 0 26%; width: 52%; height: 100%; pointer-events: none; z-index: 0; overflow: hidden; }
-.sync-hero-art { width: 100%; height: 100%; -webkit-mask-image: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.72) 22%, rgba(0, 0, 0, 0.86) 72%, transparent 100%); mask-image: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.72) 22%, rgba(0, 0, 0, 0.86) 72%, transparent 100%); }
-.sync-relay-svg { position: absolute; right: 180px; top: 0; bottom: 0; width: 260px; height: 100%; color: var(--p3-cyan, var(--accent)); opacity: 0.42; }
+.sync-hero-art { width: 100%; height: 100%; }
+.sync-relay-svg { position: absolute; right: 180px; top: 0; bottom: 0; width: 260px; height: 100%; color: var(--p3-cyan, var(--accent)); opacity: 0.48; }
+.sync-relay-svg[data-flow='active'] .sync-relay-arc { animation: sync-relay-dash 1.8s linear infinite; }
+.sync-relay-svg[data-flow='live'] .sync-relay-arc { animation: sync-relay-dash 6.5s linear infinite; }
+.sync-relay-svg[data-flow='idle'] .sync-relay-arc { animation: none; }
+.sync-relay-node,
+.sync-relay-halo { transform-box: fill-box; transform-origin: center; }
+.sync-relay-svg[data-flow='active'] .sync-relay-halo { animation: sync-relay-halo-pulse 1.8s cubic-bezier(0.16, 1, 0.3, 1) infinite; }
+.sync-relay-svg[data-flow='live'] .sync-relay-halo { animation: sync-relay-halo-pulse 4.4s cubic-bezier(0.16, 1, 0.3, 1) infinite; }
+.sync-relay-svg[data-flow='active'] .sync-relay-node { animation: sync-relay-node-pulse 1.8s ease-in-out infinite alternate; }
+.sync-relay-halo.is-delay,
+.sync-relay-node.is-delay { animation-delay: 0.45s !important; }
+@keyframes sync-relay-dash {
+    from { stroke-dashoffset: 40; }
+    to { stroke-dashoffset: 0; }
+}
+@keyframes sync-relay-halo-pulse {
+    0% { transform: scale(0.7); opacity: 0.65; }
+    100% { transform: scale(1.75); opacity: 0; }
+}
+@keyframes sync-relay-node-pulse {
+    from { opacity: 0.6; transform: scale(0.92); }
+    to { opacity: 1; transform: scale(1.1); }
+}
 .sync-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 .sync-heading h1 { font-family: var(--font-display); margin: 0; font-size: var(--text-page-title, 1.85rem); font-weight: 700; line-height: 1.15; letter-spacing: var(--tracking-page-title, -0.025em); }
 .sync-heading p, .sync-stage-times, .sync-detail .sync-hint { margin: 5px 0 0; color: var(--text-2); font-size: .875rem; }
@@ -1782,9 +1819,12 @@ onBeforeUnmount(() => {
 .sync-drawer-section { border-top: 1px solid var(--border-soft, var(--border)); padding-top: 12px; display: grid; gap: 10px; }
 .sync-empty-block { padding: 32px 16px; text-align: center; color: var(--text-2); font-size: .9rem; }
 .sync-empty-block p { margin: 0; }
-.sync-failures { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; margin-top: 12px; padding: 7px 12px; border-radius: 0 8px 8px 0; border: 0; border-inline-start: 3px solid var(--danger); background: color-mix(in srgb, var(--sync-err-bg) 72%, transparent); }
+.sync-failures { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; margin-top: 12px; padding: 8px 12px; border-radius: 0 8px 8px 0; border: 0; border-inline-start: 3px solid var(--danger); background: color-mix(in srgb, var(--sync-err-bg) 72%, transparent); }
 .sync-failures-label { font-size: .84rem; font-weight: 700; color: var(--sync-err-fg); }
-.sync-failure-btn { min-height: 0; height: 30px; padding: 0 10px; font-size: .8rem; color: var(--sync-err-fg); border-color: color-mix(in srgb, var(--danger) 28%, transparent); }
+.sync-failure-btn { min-height: 0; height: 30px; padding: 0 10px; font-size: .8rem; font-weight: 650; color: var(--sync-err-fg); border-color: color-mix(in srgb, var(--danger) 30%, transparent); background: transparent; transition: background-color 140ms cubic-bezier(0.16, 1, 0.3, 1), border-color 140ms cubic-bezier(0.16, 1, 0.3, 1); }
+.sync-failure-btn:hover { background: color-mix(in srgb, var(--danger) 10%, transparent); }
+.sync-failure-link { border-color: transparent; background: color-mix(in srgb, var(--danger) 10%, transparent); text-decoration: underline; text-underline-offset: 2px; }
+.sync-failure-link:hover { background: color-mix(in srgb, var(--danger) 16%, transparent); }
 .sync-meta-label { font-size: .8125rem; color: var(--text-2); }
 .sync-last-time { font-variant-numeric: tabular-nums; font-size: .95rem; }
 
@@ -1799,16 +1839,16 @@ onBeforeUnmount(() => {
 .sync-conduit-wrap {
     position: relative;
     height: 18px;
-    padding: 4px 0 0;
+    padding: 3px 0 0;
     background: var(--surface-2);
-    border-bottom: 1px solid var(--border-soft, var(--border));
+    border-bottom: 0;
 }
 .sync-conduit-svg { width: 100%; height: 14px; display: block; }
 .sync-conduit-track { stroke: color-mix(in srgb, var(--border) 95%, transparent); stroke-width: 1.5; }
-.sync-conduit-flow { stroke: var(--p3-cyan, var(--accent)); stroke-width: 2; stroke-dasharray: 10 8; opacity: 0.45; }
+.sync-conduit-flow { stroke: var(--p3-cyan, var(--accent)); stroke-width: 2; stroke-dasharray: 8 6; opacity: 0.48; }
 .sync-conduit-flow.is-active { opacity: 0.92; animation: sync-conduit-dash 1.2s linear infinite; }
 @keyframes sync-conduit-dash {
-    from { stroke-dashoffset: 36; }
+    from { stroke-dashoffset: 28; }
     to { stroke-dashoffset: 0; }
 }
 .sync-conduit-node { fill: var(--surface); stroke: var(--border); stroke-width: 2; transition: fill 180ms ease, stroke 180ms ease; }
@@ -1836,7 +1876,7 @@ onBeforeUnmount(() => {
 }
 
 .sync-stages { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); background: var(--surface-2); border-bottom: 1px solid var(--border); }
-.sync-stages button { position: relative; overflow: hidden; text-align: left; font: inherit; color: var(--text); background: transparent; border: 0; padding: 12px 15px; cursor: pointer; display: grid; gap: 5px; animation: ns-p3-card-in 210ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both; transition: background 160ms var(--p3-ease, ease), box-shadow 160ms var(--p3-ease, ease); }
+.sync-stages button { position: relative; overflow: hidden; text-align: left; font: inherit; color: var(--text); background: transparent; border: 0; padding: 11px 15px 12px; cursor: pointer; display: grid; gap: 5px; animation: ns-p3-card-in 210ms cubic-bezier(0.16, 1, 0.3, 1) both; transition: background 160ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 160ms cubic-bezier(0.16, 1, 0.3, 1); }
 .sync-stages button + button { border-inline-start: 1px solid var(--border-soft, var(--border)); }
 .sync-stages button:nth-child(2) { animation-delay: 25ms; }
 .sync-stages button:nth-child(3) { animation-delay: 50ms; }
@@ -2099,7 +2139,11 @@ onBeforeUnmount(() => {
     .sync-heading-art, .sync-conduit-wrap { display: none !important; }
     .sync-stages { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .sync-stages button { padding: 11px 12px; gap: 6px; align-content: start; border-bottom: 1px solid var(--border-soft, var(--border)); }
+    .sync-stages button:nth-child(n+3) { border-bottom: 0; }
     .sync-stages button:nth-child(odd) { border-inline-start: 0; }
+    .sync-run-select-wrap { width: 100%; justify-content: space-between; }
+    .sync-run-select-wrap select { flex: 1 1 auto; min-width: 0; }
+    .sync-last-main { width: 100%; }
     .sync-stage-health, .sync-stage-delta { display: none; }
     .sync-stage-actions { width: 100%; justify-content: space-between; gap: 8px; padding-top: 8px; border-top: 1px solid var(--border-soft, var(--border)); }
     .sync-stage-run-btn { min-height: 36px; padding: 6px 12px; }
@@ -2179,7 +2223,10 @@ html.ns-reduced-motion .sync-stages button[data-running='true']::after,
 html.ns-reduced-motion .sync-conduit-flow.is-active,
 html.ns-reduced-motion .sync-conduit-pulse,
 html.ns-reduced-motion .sync-micro-spinner,
-html.ns-reduced-motion .sync-row {
+html.ns-reduced-motion .sync-row,
+html.ns-reduced-motion .sync-relay-arc,
+html.ns-reduced-motion .sync-relay-halo,
+html.ns-reduced-motion .sync-relay-node {
     animation: none !important;
 }
 html.ns-reduced-motion .sync-filter-glider,
@@ -2195,7 +2242,10 @@ html.ns-reduced-motion .sync-success-collapse {
     .sync-conduit-flow.is-active,
     .sync-conduit-pulse,
     .sync-micro-spinner,
-    .sync-row {
+    .sync-row,
+    .sync-relay-arc,
+    .sync-relay-halo,
+    .sync-relay-node {
         animation: none !important;
     }
 }

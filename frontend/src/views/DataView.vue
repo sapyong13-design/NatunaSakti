@@ -527,6 +527,7 @@ onUnmounted(() => {
         <PageHeader
             title="Dashboard Perkara"
             sub="Register Perkara SIPP"
+            :art-active="loading"
         >
             <StatsStrip :stats="stats" />
         </PageHeader>
@@ -1357,8 +1358,8 @@ html.ns-reduced-motion .ns-c-avg-fill {
 }
 @media (max-width: 760px) {
     .ns-attention-item + .ns-attention-item {
-        border-inline-start: 0;
-        border-top: 1px solid var(--border-soft, var(--border));
+        border-inline-start: 1px solid var(--border-soft, var(--border));
+        border-top: 0;
     }
 }
 .ns-attention-cue {
@@ -1367,10 +1368,12 @@ html.ns-reduced-motion .ns-c-avg-fill {
     font-size: 0.9rem;
     font-weight: 700;
     line-height: 1;
+    transition: transform 150ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)), color 150ms ease;
 }
 .ns-attention-item.is-clickable:hover .ns-attention-cue,
 .ns-attention-item.is-active .ns-attention-cue {
     color: var(--accent);
+    transform: translateX(2px);
 }
 .ns-attention-item.is-info .ns-attention-dot {
     background: var(--info, #60a5fa);
@@ -2148,13 +2151,11 @@ html.ns-reduced-motion .ns-c-avg-fill {
         display: flex !important;
         flex-wrap: nowrap;
         overflow-x: auto;
-        gap: 4px;
-        padding-right: 22px;
-        padding-bottom: 2px;
+        scroll-snap-type: x proximity;
+        gap: 0;
+        padding: 0;
         scrollbar-width: none;
         -webkit-overflow-scrolling: touch;
-        -webkit-mask-image: linear-gradient(to right, #000 88%, transparent 100%);
-        mask-image: linear-gradient(to right, #000 88%, transparent 100%);
     }
 
     .ns-attention-strip::-webkit-scrollbar {
@@ -2164,6 +2165,8 @@ html.ns-reduced-motion .ns-c-avg-fill {
     .ns-attention-item {
         flex: 0 0 auto;
         white-space: nowrap;
+        padding: 10px 14px;
+        scroll-snap-align: start;
     }
 
     .ns-pagination {
@@ -2231,13 +2234,15 @@ html.ns-reduced-motion .ns-c-avg-fill {
         display: flex !important;
         flex-wrap: nowrap;
         overflow-x: auto;
-        gap: 8px;
+        scroll-snap-type: x proximity;
+        gap: 0;
         scrollbar-width: none;
     }
 
     .ns-attention-item {
         flex: 0 0 auto;
         white-space: nowrap;
+        scroll-snap-align: start;
     }
 
     .ns-toolbar {

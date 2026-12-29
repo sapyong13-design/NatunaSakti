@@ -101,11 +101,17 @@ const DEFAULT_CONFIG = {
     wa_group_by: 'staff',
     wa_format: 'image',
     alarm_deadline_scope: 'due_today_only',
+    catchup_window_minutes: 30,
     dashboard_url: '',
     notify_all_clear: true,
+    include_prev_summary_in_morning: false,
     bot_commands_enabled: true,
     dm_escalation_enabled: false,
     smart_quote_bump_morning: false,
+    auto_replace_old_alert: false,
+    single_image_summary: false,
+    quiet_verify_reaction: false,
+    dm_registered_only: true,
     paused_until_date: '',
     pause_reason: '',
     wa_offline_webhook_url: '',
@@ -330,9 +336,19 @@ function normalizeName(name) {
 }
 
 function stripAcademicTitles(name) {
-    return normalizeName(name)
-        .replace(/,\s*(s\.?h\.?|m\.?h\.?|s\.?kom\.?|s\.?e\.?|s\.?sos\.?|m\.?kn\.?|c\.?m\.?c\.?|sh|mh)+/gi, '')
-        .replace(/\b(h\.|hj\.|dr\.|drs\.|dra\.|ir\.)\s*/gi, '')
+    let cleaned = normalizeName(name);
+    if (!cleaned) return '';
+    // Strip chained comma-separated Indonesian academic/diploma suffixes (e.g. ", A.Md., A.B., S.H., M.H.").
+    let prev = '';
+    while (cleaned !== prev) {
+        prev = cleaned;
+        cleaned = cleaned.replace(
+            /,?\s*\b(?:s\.?h\.?i?|m\.?h\.?i?|s\.?kom\.?|m\.?kom\.?|s\.?e\.?|m\.?m\.?|s\.?sos\.?|m\.?si\.?|m\.?kn\.?|c\.?m\.?c\.?|a\.?md\.?(?:\s*[a-z]{1,4}\.?)?|a\.?b\.?|s\.?i\.?p\.?|s\.?psi\.?|s\.?ap\.?|s\.?ag\.?|m\.?ag\.?|s\.?pd\.?|m\.?pd\.?|s\.?t\.?|m\.?t\.?|s\.?h\.?|m\.?h\.?)\b\.?\s*$/gi,
+            ''
+        );
+    }
+    return cleaned
+        .replace(/\b(h\.|hj\.|dr\.|drs\.|dra\.|ir\.|prof\.)\s*/gi, '')
         .replace(/[.,]/g, ' ')
         .replace(/\s+/g, ' ')
         .trim();
@@ -1235,6 +1251,7 @@ function buildContactLookup(contacts = []) {
     const byRoleAndName = new Map();
     const byRoleAndStripped = new Map();
     const byNip = new Map();
+    const byStripped = new Map();
 
     for (const contact of contacts || []) {
         if (contact.active === 0 || contact.active === false) continue;
@@ -1250,7 +1267,10 @@ function buildContactLookup(contacts = []) {
         const norm = normalizeName(contact.sipp_name);
         if (norm) byRoleAndName.set(`${role}:${norm}`, record);
         const stripped = stripAcademicTitles(contact.sipp_name);
-        if (stripped) byRoleAndStripped.set(`${role}:${stripped}`, record);
+        if (stripped) {
+            byRoleAndStripped.set(`${role}:${stripped}`, record);
+            if (!byStripped.has(stripped)) byStripped.set(stripped, record);
+        }
     }
 
     return (role, personName, personNip) => {
@@ -1261,6 +1281,7 @@ function buildContactLookup(contacts = []) {
         if (norm && byRoleAndName.has(`${role}:${norm}`)) return byRoleAndName.get(`${role}:${norm}`);
         const stripped = stripAcademicTitles(personName);
         if (stripped && byRoleAndStripped.has(`${role}:${stripped}`)) return byRoleAndStripped.get(`${role}:${stripped}`);
+        if (stripped && byStripped.has(stripped)) return byStripped.get(stripped);
         return null;
     };
 }

@@ -4,9 +4,11 @@ import Icon from '../Icon.vue'
 import TacticalEmptyArt from '../art/TacticalEmptyArt.vue'
 import VictoryClearBanner from '../art/VictoryClearBanner.vue'
 import AnimatedNumber from './AnimatedNumber.vue'
+import SiCepuStaffAvatar from './SiCepuStaffAvatar.vue'
 import { useCopyText } from '../../composables/useCopyText'
 import { useToast } from '../../composables/useToast'
 import { previewSiCepuCaseImage } from '../../lib/sicepuApi'
+import { resolveOfficialFullName } from '../../lib/judgePhotos'
 import {
     buildSingleCaseWaSummary,
     docTagClass,
@@ -57,46 +59,122 @@ async function downloadCasePng(row) {
 }
 
 const prevWorkdayFindings = computed(() => Number(props.overview?.datesSummary?.prevWorkday?.caseWithFindings ?? 0))
+const prevWorkdayInfo = computed(() => {
+    const p = props.overview?.datesSummary?.prevWorkday || null
+    const date = props.overview?.prevWorkday || p?.targetDate || ''
+    const caseWithFindings = Number(p?.caseWithFindings ?? 0)
+    const bhtPendingCount = Number(p?.bhtPendingCount ?? 0)
+    const bhtCompletedCount = Number(p?.bhtCompletedCount ?? 0)
+    const bhtTotalCount = Number(p?.bhtTotalCount ?? 0)
+    const deadlinePendingCount = Number(p?.deadlinePendingCount ?? 0)
+    const deadlineCompletedCount = Number(p?.deadlineCompletedCount ?? 0)
+    return {
+        date,
+        formattedDate: p?.formattedDate || (date ? formatIsoDay(date) : ''),
+        hasSnapshot: Boolean(p?.hasSnapshot),
+        hearingCount: Number(p?.hearingCount ?? 0),
+        cleanCount: Number(p?.cleanCount ?? 0),
+        caseWithFindings,
+        findingCount: Number(p?.findingCount ?? 0),
+        bhtPendingCount,
+        bhtCompletedCount,
+        bhtTotalCount,
+        deadlinePendingCount,
+        deadlineCompletedCount,
+        totalPendingCount: caseWithFindings + deadlinePendingCount
+    }
+})
 const auditCasesCount = computed(() => Number(props.auditSummary?.totalCases ?? 0))
 const isShowingPrevWorkday = computed(() => Boolean(props.overview?.prevWorkday && props.selectedDate === props.overview.prevWorkday))
 const isViewingToday = computed(() => Boolean(props.overview?.today && props.selectedDate === props.overview.today))
-const dailyDeadlines = computed(() => (isViewingToday.value ? props.overview?.dailyDeadlines || null : null))
+const dailyDeadlines = computed(() => props.overview?.selectedDateDeadlines || (isViewingToday.value ? props.overview?.dailyDeadlines || null : null))
 
 function formatStaffNames(staffObj) {
     if (!staffObj) return ''
     const names = [
-        ...(staffObj.panitera || []).map(p => formatPersonName(p.panitera_nama || p.name)),
-        ...(staffObj.jurusita || []).map(j => formatPersonName(j.jurusita_nama || j.name))
+        ...(staffObj.panitera || []).map(p => formatPersonName(resolveOfficialFullName(p.panitera_nama || p.name, 'panitera'))),
+        ...(staffObj.jurusita || []).map(j => formatPersonName(resolveOfficialFullName(j.jurusita_nama || j.name, 'jurusita')))
     ].filter(Boolean)
     return Array.from(new Set(names)).join(' · ')
+}
+
+function extractStaffMembers(staffObj) {
+    if (!staffObj) return []
+    const out = []
+    const seen = new Set()
+    for (const p of staffObj.panitera || []) {
+        const raw = p.panitera_nama || p.name
+        if (!raw) continue
+        const key = resolveOfficialFullName(raw, 'panitera').toLowerCase()
+        if (seen.has(key)) continue
+        seen.add(key)
+        out.push({ name: raw, role: 'panitera' })
+    }
+    for (const j of staffObj.jurusita || []) {
+        const raw = j.jurusita_nama || j.name
+        if (!raw) continue
+        const key = resolveOfficialFullName(raw, 'jurusita').toLowerCase()
+        if (seen.has(key)) continue
+        seen.add(key)
+        out.push({ name: raw, role: 'jurusita' })
+    }
+    return out.slice(0, 3)
 }
 
 const dailyDeadlineItems = computed(() => {
     const dl = dailyDeadlines.value
     if (!dl) return []
     const items = []
+    const refDateStr = props.selectedDate || props.overview?.today || ''
     for (const r of dl.detentionReminders || []) {
         items.push({
             key: `det-${r.perkara_id ?? r.nomor_perkara}`,
             kind: 'detention',
             badge: 'Tahanan',
             tone: 'danger',
+            isUrgent: true,
+            isCompleted: false,
             nomor_perkara: r.nomor_perkara,
             detail: r.dueLabel || 'Penahanan kritis / belum diisi',
-            staffText: formatStaffNames(r.staff)
+            staffText: formatStaffNames(r.staff),
+            staffMembers: extractStaffMembers(r.staff)
         })
     }
     for (const r of dl.bhtReminders || []) {
         const isPost = r.stage === 'post_bht_upload'
         const isOver = r.stage === 'bht_overdue'
+        const isDueOnDate = Boolean(refDateStr && (r.arsipDueDate === refDateStr || r.bhtDueDate === refDateStr))
+            || Number(r.daysUntilBht) === 0
+            || /hari ini/i.test(String(r.dueLabel || r.tasks?.[0] || ''))
+        const isArsipOverdue = isPost && Number(r.daysSinceBht) > 3
+        const isUrgent = isOver || isDueOnDate || isArsipOverdue
+        let badge = 'BHT'
+        if (isPost) {
+            badge = isArsipOverdue
+                ? 'BHT Diinput · Arsip Lewat'
+                : isDueOnDate
+                    ? 'BHT Diinput · Batas Arsip'
+                    : 'BHT Diinput · Sisa Tugas'
+        } else if (isOver) {
+            badge = isViewingToday.value ? 'TERLAMBAT' : 'Belum Diinput · Terlambat'
+        } else if (isDueOnDate) {
+            badge = isViewingToday.value ? 'DEADLINE HARI INI' : 'Belum Diinput'
+        }
+        const taskText = r.tasks?.[0] || r.ruleLabel || 'Tindak lanjut BHT'
+        const detail = isPost && r.tanggal_bht
+            ? `BHT ${formatIsoDay(r.tanggal_bht)} ✓ · ${taskText}`
+            : taskText
         items.push({
             key: `bht-${r.perkara_id ?? r.nomor_perkara}`,
             kind: 'bht',
-            badge: isPost ? 'Pasca-BHT' : 'BHT',
-            tone: isOver ? 'danger' : 'warn',
+            badge,
+            tone: isUrgent ? 'danger' : 'warn',
+            isUrgent,
+            isCompleted: false,
             nomor_perkara: r.nomor_perkara,
-            detail: r.tasks?.[0] || r.ruleLabel || 'Tindak lanjut BHT hari ini',
-            staffText: formatStaffNames(r.staff)
+            detail,
+            staffText: formatStaffNames(r.staff),
+            staffMembers: extractStaffMembers(r.staff)
         })
     }
     for (const r of dl.inzageReminders || []) {
@@ -106,9 +184,12 @@ const dailyDeadlineItems = computed(() => {
             kind: 'inzage',
             badge: `Inzage ${r.appealLevel || ''}`.trim(),
             tone: isOver ? 'danger' : 'accent',
+            isUrgent: isOver,
+            isCompleted: false,
             nomor_perkara: r.nomor_perkara,
             detail: r.dueCountdownLabel || `Hari ke-${r.workdaysElapsed || 0}/7hk`,
-            staffText: formatStaffNames(r.staff)
+            staffText: formatStaffNames(r.staff),
+            staffMembers: extractStaffMembers(r.staff)
         })
     }
     for (const r of dl.minutasiReminders || []) {
@@ -117,9 +198,12 @@ const dailyDeadlineItems = computed(() => {
             kind: 'minutasi',
             badge: 'Minutasi',
             tone: 'warn',
+            isUrgent: false,
+            isCompleted: false,
             nomor_perkara: r.nomor_perkara,
             detail: r.dueLabel || 'Tenggat minutasi',
-            staffText: formatStaffNames(r.staff)
+            staffText: formatStaffNames(r.staff),
+            staffMembers: extractStaffMembers(r.staff)
         })
     }
     for (const r of dl.appealReminders || []) {
@@ -128,12 +212,58 @@ const dailyDeadlineItems = computed(() => {
             kind: 'appeal',
             badge: r.typeLabel || 'Upaya Hukum',
             tone: 'danger',
+            isUrgent: true,
+            isCompleted: false,
             nomor_perkara: r.nomor_perkara,
             detail: r.dueLabel || 'Tenggat upaya hukum',
-            staffText: formatStaffNames(r.staff)
+            staffText: formatStaffNames(r.staff),
+            staffMembers: extractStaffMembers(r.staff)
+        })
+    }
+    for (const r of dl.bhtCompleted || []) {
+        const parts = []
+        if (r.tanggal_bht) parts.push(`BHT ${formatIsoDay(r.tanggal_bht)}`)
+        if (r.tanggal_masuk_arsip) parts.push(`Arsip ${formatIsoDay(r.tanggal_masuk_arsip)}`)
+        else if (r.hasArsip) parts.push('Sudah Arsip')
+        else if (!r.tanggal_minutasi) parts.push('Belum minutasi')
+        if (r.ruleLabel) parts.push(r.ruleLabel)
+        items.push({
+            key: `bht-done-${r.perkara_id ?? r.nomor_perkara}`,
+            kind: 'bht_done',
+            badge: r.fullyComplete === false ? 'BHT Diinput ✓' : 'BHT Lengkap ✓',
+            tone: 'success',
+            isUrgent: false,
+            isCompleted: true,
+            nomor_perkara: r.nomor_perkara,
+            detail: parts.join(' · ') || 'Tanggal BHT sudah diinput di SIPP',
+            staffText: formatStaffNames(r.staff),
+            staffMembers: extractStaffMembers(r.staff)
+        })
+    }
+    for (const r of dl.inzageCompleted || []) {
+        const level = String(r.appealLevel || '').trim()
+        items.push({
+            key: `inz-done-${r.perkara_id ?? r.nomor_perkara}-${level}`,
+            kind: 'inzage_done',
+            badge: level ? `Inzage ${level} ✓` : 'Inzage ✓',
+            tone: 'success',
+            isUrgent: false,
+            isCompleted: true,
+            nomor_perkara: r.nomor_perkara,
+            detail: r.statusText || (r.notifyDate ? `Pemberitahuan ${formatIsoDay(r.notifyDate)}` : 'Sudah Inzage'),
+            staffText: formatStaffNames(r.staff),
+            staffMembers: extractStaffMembers(r.staff)
         })
     }
     return items
+})
+
+const dailyDeadlinePendingCount = computed(() => dailyDeadlineItems.value.filter(i => !i.isCompleted).length)
+const dailyDeadlineCompletedCount = computed(() => dailyDeadlineItems.value.filter(i => i.isCompleted).length)
+const deadlineSectionTitle = computed(() => {
+    if (isViewingToday.value) return 'BHT & Inzage Hari Ini'
+    if (isShowingPrevWorkday.value) return `BHT & Inzage Kemarin (${prevWorkdayInfo.value.formattedDate})`
+    return `BHT & Inzage · ${formatIsoDay(props.selectedDate)}`
 })
 
 const statusFilter = ref('all')
@@ -169,12 +299,19 @@ const staffOptions = computed(() => {
 
 const missingWaNames = computed(() => {
     const names = new Set()
-    for (const row of filteredHearings.value) {
-        for (const p of row.staffSummary?.panitera || []) {
+    const collectStaff = staffSummary => {
+        for (const p of staffSummary?.panitera || []) {
             if (p.tagReady === false && p.name) names.add(p.name)
         }
-        for (const j of row.staffSummary?.jurusita || []) {
+        for (const j of staffSummary?.jurusita || []) {
             if (j.tagReady === false && j.name) names.add(j.name)
+        }
+    }
+    for (const row of filteredHearings.value) collectStaff(row.staffSummary)
+    const dl = dailyDeadlines.value
+    if (dl) {
+        for (const list of [dl.bhtReminders, dl.inzageReminders, dl.detentionReminders, dl.minutasiReminders, dl.appealReminders]) {
+            for (const item of list || []) collectStaff(item.staffSummary)
         }
     }
     return Array.from(names)
@@ -287,11 +424,22 @@ const tableAnimKey = computed(() => `${props.selectedDate}-${statusFilter.value}
                     type="button"
                     class="sc-pill"
                     :class="{ 'is-active': selectedDate === overview.prevWorkday }"
-                    :title="`H-1 Kerja: ${overview.datesSummary?.prevWorkday?.caseWithFindings ?? 0} perkara ada temuan`"
+                    :title="`Kemarin (${prevWorkdayInfo.formattedDate}): ${prevWorkdayInfo.caseWithFindings} sidang belum lengkap · ${prevWorkdayInfo.deadlinePendingCount} BHT/Inzage belum beres`"
                     @click="emit('switch-date', overview.prevWorkday)"
                 >
-                    H-1 Kerja
-                    <span v-if="selectedDate !== overview.prevWorkday" class="sc-pill-count">{{ overview.datesSummary?.prevWorkday?.caseWithFindings ?? 0 }}</span>
+                    Kemarin (H-1)
+                    <span
+                        v-if="selectedDate !== overview.prevWorkday && prevWorkdayInfo.totalPendingCount > 0"
+                        class="sc-pill-count is-danger"
+                    >
+                        {{ prevWorkdayInfo.totalPendingCount }}
+                    </span>
+                    <span
+                        v-else-if="selectedDate !== overview.prevWorkday && ((prevWorkdayInfo.hasSnapshot && prevWorkdayInfo.hearingCount > 0) || prevWorkdayInfo.deadlineCompletedCount > 0)"
+                        class="sc-pill-count is-ok"
+                    >
+                        ✓
+                    </span>
                 </button>
                 <input
                     :value="selectedDate"
@@ -411,7 +559,64 @@ const tableAnimKey = computed(() => `${props.selectedDate}-${statusFilter.value}
             </span>
         </div>
 
-        <div v-if="missingWaNames.length > 0 && filteredHearings.length > 0" class="sc-wa-hint-bar">
+        <div
+            v-if="isViewingToday && overview?.prevWorkday"
+            class="sc-yesterday-bar"
+            :class="prevWorkdayInfo.totalPendingCount > 0 ? 'is-danger' : (((prevWorkdayInfo.hasSnapshot && prevWorkdayInfo.hearingCount > 0) || prevWorkdayInfo.deadlineCompletedCount > 0) ? 'is-ok' : 'is-muted')"
+            role="status"
+        >
+            <div class="sc-yesterday-copy">
+                <span class="sc-yesterday-label">Kemarin ({{ prevWorkdayInfo.formattedDate }})</span>
+                <template v-if="prevWorkdayInfo.caseWithFindings > 0">
+                    <strong>{{ prevWorkdayInfo.caseWithFindings }}/{{ prevWorkdayInfo.hearingCount }} sidang belum lengkap</strong>
+                    <span class="sc-yesterday-sub">({{ prevWorkdayInfo.findingCount }} temuan)</span>
+                </template>
+                <template v-else-if="prevWorkdayInfo.hasSnapshot && prevWorkdayInfo.hearingCount > 0">
+                    <strong>Lengkap ✓</strong>
+                    <span class="sc-yesterday-sub">({{ prevWorkdayInfo.cleanCount }}/{{ prevWorkdayInfo.hearingCount }} sidang tertib)</span>
+                </template>
+                <template v-else>
+                    <span>{{ prevWorkdayInfo.hasSnapshot ? 'Tidak ada jadwal sidang' : 'Belum ada data snapshot' }}</span>
+                </template>
+                <template v-if="prevWorkdayInfo.deadlinePendingCount > 0">
+                    <span class="sc-yesterday-sub">·</span>
+                    <strong>{{ prevWorkdayInfo.deadlinePendingCount }} BHT/Inzage belum beres</strong>
+                </template>
+                <template v-if="prevWorkdayInfo.deadlineCompletedCount > 0">
+                    <span class="sc-yesterday-sub">· {{ prevWorkdayInfo.deadlineCompletedCount }} BHT/Inzage tuntas ✓</span>
+                </template>
+            </div>
+            <button
+                type="button"
+                class="sc-btn sc-btn-sm"
+                :class="prevWorkdayInfo.totalPendingCount > 0 ? 'sc-btn-primary' : 'sc-btn-ghost'"
+                @click="emit('switch-date', overview.prevWorkday)"
+            >
+                {{ prevWorkdayInfo.totalPendingCount > 0 ? 'Lihat Temuan Kemarin →' : 'Lihat' }}
+            </button>
+        </div>
+
+        <div v-else-if="isShowingPrevWorkday && overview?.today" class="sc-yesterday-bar is-viewing-prev" role="status">
+            <div class="sc-yesterday-copy">
+                <span class="sc-yesterday-label">Sidang Kemarin</span>
+                <strong>{{ prevWorkdayInfo.formattedDate }}</strong>
+                <span class="sc-yesterday-sub">
+                    · {{ prevWorkdayInfo.caseWithFindings > 0 ? `${prevWorkdayInfo.caseWithFindings} sidang belum lengkap` : 'Semua sidang lengkap ✓' }}
+                </span>
+                <template v-if="prevWorkdayInfo.deadlinePendingCount > 0">
+                    <span class="sc-yesterday-sub">·</span>
+                    <strong>{{ prevWorkdayInfo.deadlinePendingCount }} BHT/Inzage belum beres</strong>
+                </template>
+                <template v-if="prevWorkdayInfo.deadlineCompletedCount > 0">
+                    <span class="sc-yesterday-sub">· {{ prevWorkdayInfo.deadlineCompletedCount }} BHT/Inzage tuntas ✓</span>
+                </template>
+            </div>
+            <button type="button" class="sc-btn sc-btn-sm sc-btn-ghost" @click="emit('switch-date', overview.today)">
+                ← Kembali ke Hari Ini
+            </button>
+        </div>
+
+        <div v-if="missingWaNames.length > 0 && (filteredHearings.length > 0 || dailyDeadlineItems.length > 0)" class="sc-wa-hint-bar">
             <span>{{ missingWaNames.length }} petugas di daftar ini belum terhubung nomor WA</span>
             <button type="button" class="sc-btn sc-btn-sm sc-btn-ghost" @click="emit('edit-contact', missingWaNames[0])">
                 Lengkapi Kontak →
@@ -419,7 +624,7 @@ const tableAnimKey = computed(() => `${props.selectedDate}-${statusFilter.value}
         </div>
 
         <VictoryClearBanner
-            v-if="snapshot?.hasSnapshot && summary.activeHearingCount > 0 && summary.findingCount === 0 && dailyDeadlineItems.length === 0"
+            v-if="snapshot?.hasSnapshot && summary.activeHearingCount > 0 && summary.findingCount === 0 && dailyDeadlinePendingCount === 0"
             compact
             :title="`NIHIL TEMUAN · ${summary.activeHearingCount} SIDANG TERTIB`"
             :subtitle="`Seluruh sidang selesai pada ${formatIsoDay(selectedDate)} telah lengkap di SIPP.`"
@@ -750,14 +955,15 @@ const tableAnimKey = computed(() => `${props.selectedDate}-${statusFilter.value}
                             <div class="sc-staff-col">
                                 <div v-for="p in row.staffSummary?.panitera || []" :key="`pp-${p.name}`" class="sc-staff-row">
                                     <span class="sc-role-pill is-pp" title="Panitera Pengganti">PP</span>
+                                    <SiCepuStaffAvatar :name="p.name" role="panitera" size="xs" />
                                     <button
                                         type="button"
                                         class="sc-staff-name sc-staff-name-btn"
                                         :class="{ 'is-filtered': staffFilter === formatPersonName(p.name) }"
-                                        :title="`Filter perkara ${formatPersonName(p.name)}`"
+                                        :title="`Filter perkara ${resolveOfficialFullName(p.name, 'panitera')}`"
                                         @click.stop="toggleStaffFilter(p.name)"
                                     >
-                                        <span class="sc-staff-main">{{ splitPersonNameAndTitles(p.name).main }}</span><span v-if="splitPersonNameAndTitles(p.name).titles" class="sc-staff-titles">, {{ splitPersonNameAndTitles(p.name).titles }}</span>
+                                        <span class="sc-staff-main">{{ splitPersonNameAndTitles(resolveOfficialFullName(p.name, 'panitera')).main }}</span><span v-if="splitPersonNameAndTitles(resolveOfficialFullName(p.name, 'panitera')).titles" class="sc-staff-titles">, {{ splitPersonNameAndTitles(resolveOfficialFullName(p.name, 'panitera')).titles }}</span>
                                     </button>
                                     <button
                                         v-if="p.tagReady === false"
@@ -771,14 +977,15 @@ const tableAnimKey = computed(() => `${props.selectedDate}-${statusFilter.value}
                                 </div>
                                 <div v-for="j in row.staffSummary?.jurusita || []" :key="`js-${j.name}`" class="sc-staff-row">
                                     <span class="sc-role-pill is-js" title="Jurusita">JS</span>
+                                    <SiCepuStaffAvatar :name="j.name" role="jurusita" size="xs" />
                                     <button
                                         type="button"
                                         class="sc-staff-name sc-staff-name-btn"
                                         :class="{ 'is-filtered': staffFilter === formatPersonName(j.name) }"
-                                        :title="`Filter perkara ${formatPersonName(j.name)}`"
+                                        :title="`Filter perkara ${resolveOfficialFullName(j.name, 'jurusita')}`"
                                         @click.stop="toggleStaffFilter(j.name)"
                                     >
-                                        <span class="sc-staff-main">{{ splitPersonNameAndTitles(j.name).main }}</span><span v-if="splitPersonNameAndTitles(j.name).titles" class="sc-staff-titles">, {{ splitPersonNameAndTitles(j.name).titles }}</span>
+                                        <span class="sc-staff-main">{{ splitPersonNameAndTitles(resolveOfficialFullName(j.name, 'jurusita')).main }}</span><span v-if="splitPersonNameAndTitles(resolveOfficialFullName(j.name, 'jurusita')).titles" class="sc-staff-titles">, {{ splitPersonNameAndTitles(resolveOfficialFullName(j.name, 'jurusita')).titles }}</span>
                                     </button>
                                     <button
                                         v-if="j.tagReady === false"
@@ -804,15 +1011,20 @@ const tableAnimKey = computed(() => `${props.selectedDate}-${statusFilter.value}
         </div>
 
         <section
-            v-if="isViewingToday && dailyDeadlineItems.length > 0"
+            v-if="dailyDeadlineItems.length > 0"
             class="sc-card sc-daily-bht-card"
-            aria-label="Tenggat BHT dan Inzage Hari Ini"
+            :aria-label="deadlineSectionTitle"
         >
             <div class="sc-daily-bht-head">
                 <div class="sc-daily-bht-title-wrap">
-                    <h3 class="sc-card-title">BHT &amp; Inzage Hari Ini</h3>
-                    <span class="sc-badge is-danger">{{ dailyDeadlineItems.length }} perkara</span>
-                    <span v-if="dailyDeadlines?.hiddenCount > 0" class="sc-meta-line">
+                    <h3 class="sc-card-title">{{ deadlineSectionTitle }}</h3>
+                    <span v-if="dailyDeadlinePendingCount > 0" class="sc-badge is-danger">
+                        {{ dailyDeadlinePendingCount }} belum beres
+                    </span>
+                    <span v-if="dailyDeadlineCompletedCount > 0" class="sc-badge is-success">
+                        {{ dailyDeadlineCompletedCount }} sudah diinput ✓
+                    </span>
+                    <span v-if="isViewingToday && dailyDeadlines?.hiddenCount > 0" class="sc-meta-line">
                         +{{ dailyDeadlines.hiddenCount }} di luar hari ini di Audit
                     </span>
                 </div>
@@ -821,7 +1033,12 @@ const tableAnimKey = computed(() => `${props.selectedDate}-${statusFilter.value}
                 </button>
             </div>
             <ul class="sc-daily-bht-list">
-                <li v-for="item in dailyDeadlineItems" :key="item.key" class="sc-daily-bht-row">
+                <li
+                    v-for="item in dailyDeadlineItems"
+                    :key="item.key"
+                    class="sc-daily-bht-row"
+                    :class="{ 'is-urgent-deadline': item.isUrgent, 'is-completed-deadline': item.isCompleted }"
+                >
                     <span class="sc-badge sc-daily-bht-badge" :class="`is-${item.tone}`">{{ item.badge }}</span>
                     <div class="sc-daily-bht-main">
                         <button
@@ -833,7 +1050,18 @@ const tableAnimKey = computed(() => `${props.selectedDate}-${statusFilter.value}
                         </button>
                         <span class="sc-daily-bht-detail">{{ item.detail }}</span>
                     </div>
-                    <span v-if="item.staffText" class="sc-daily-bht-staff">{{ item.staffText }}</span>
+                    <div v-if="item.staffText || item.staffMembers?.length" class="sc-daily-bht-staff-wrap">
+                        <span v-if="item.staffMembers?.length" class="sc-bht-avatar-stack">
+                            <SiCepuStaffAvatar
+                                v-for="m in item.staffMembers"
+                                :key="`${item.key}-${m.role}-${m.name}`"
+                                :name="m.name"
+                                :role="m.role"
+                                size="xs"
+                            />
+                        </span>
+                        <span v-if="item.staffText" class="sc-daily-bht-staff">{{ item.staffText }}</span>
+                    </div>
                 </li>
             </ul>
         </section>

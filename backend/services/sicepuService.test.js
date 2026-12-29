@@ -985,8 +985,10 @@ test('SiCepuService supports !cepu status, dedicated inzage scope, rendererStatu
     );
     assert.equal(statusRes.replied, true);
     assert.equal(statusRes.command, 'status');
-    assert.equal(sentGroup.at(-1).text.split('\n').length, 3);
+    assert.equal(sentGroup.at(-1).text.split('\n').length, 4);
     assert.ok(sentGroup.at(-1).text.includes('WA *Aktif*'));
+    assert.ok(sentGroup.at(-1).text.includes('Hari Ini'));
+    assert.ok(sentGroup.at(-1).text.includes('Kemarin'));
 
     const statusDetailRes = await svc.handleIncomingCommand(
         { remoteJid: '120363000111@g.us', senderJid: '6281355556666@s.whatsapp.net', text: '!cepu status detail' },
@@ -3228,6 +3230,653 @@ test('alarm_deadline_scope filters far-future/overdue deadlines in auto alerts &
     assert.equal(pAll.hiddenDeadlinesCount, 0);
     assert.match(pAll.text, /57\/Pid\.Sus/);
     assert.match(pAll.text, /44\/Pid\.B/);
+
+    db.close();
+});
+
+test('smart midday scheduler reports nextAutoAction, missedSlotsToday, planner missed status, and respects catchup_window_minutes', async () => {
+    const db = new Database(':memory:');
+    db.exec('CREATE TABLE perkara (id INTEGER PRIMARY KEY, nomor_perkara TEXT, sipp_last_sync TEXT)');
+    const sent = [];
+    const wa = {
+        isConnected: () => true,
+        getStatus: () => ({ status: 'connected', connected: true }),
+        sendGroupMessage: async (jid, text) => { sent.push({ jid, text }); return { messageId: 'M1' }; },
+        sendGroupImage: async (jid, buf, caption) => { sent.push({ jid, caption }); return { messageId: 'I1' }; }
+    };
+    const svc = new SiCepuService({
+        db,
+        whatsappService: wa,
+        imageRenderer: async () => ({ buffer: Buffer.from('png'), width: 760, height: 400 }),
+        sippReader: {
+            check: async dates => ({
+                hearings: [{
+                    perkara_id: 1,
+                    nomor_perkara: '1/Pid.B/2026/PN Ntn',
+                    tanggal_sidang: dates[0],
+                    jam_sidang: '09:00:00',
+                    agenda: 'Sidang',
+                    edoc_bas: null,
+                    staff: { panitera: [{ panitera_nama: 'Budi' }], jurusita: [], hakim: [] }
+                }]
+            }),
+            audit: async () => ({ today: '2026-12-29', month_start: '2026-12-01', groups: {}, staff_by_perkara: {} }),
+            staff: async () => ({ staff: [] })
+        }
+    });
+    svc.updateConfig({
+        enabled: true,
+        auto_send_enabled: true,
+        catchup_window_minutes: 30,
+        group_jid: '120363000111@g.us',
+        group_name: 'SATGAS'
+    });
+
+    // Tuesday 2026-12-29 at 11:00 WIB (04:00Z): 08:00 missed, next is 15:00
+    const at1100 = new Date('2026-12-29T04:00:00Z');
+    const ov = svc.getOverview('2026-12-29', at1100);
+    assert.equal(ov.catchupWindowMinutes, 30);
+    assert.equal(ov.missedSlotsToday.length, 1);
+    assert.equal(ov.missedSlotsToday[0].id, 'slot-0800-bht');
+    assert.equal(ov.missedSlotsToday[0].time, '08:00');
+    assert.equal(ov.nextAutoAction.slotId, 'slot-1500-sore');
+    assert.equal(ov.nextAutoAction.time, '15:00');
+    assert.equal(ov.nextAutoAction.isToday, true);
+    assert.match(ov.nextAutoAction.summaryText, /Hari ini, 15:00 WIB \(dalam 4 jam\)/);
+
+    const plan = svc.getBotSchedulePlan({ month: '2026-12', date: '2026-12-29', now: at1100 });
+    const slot0800 = plan.selectedDay.timeline.find(s => s.id === 'slot-0800-bht');
+    assert.equal(slot0800.status, 'missed');
+    assert.equal(slot0800.isMissedToday, true);
+    assert.equal(slot0800.statusLabel, 'Terlewat');
+
+    // With default 30m catch-up, activating at 11:00 skips 08:00 even with allowCatchUp: true
+    const skipRes = await svc.checkScheduledSlots(at1100, { allowCatchUp: true });
+    assert.equal(skipRes.length, 0);
+    assert.equal(sent.length, 0);
+
+    // Expanding catchup_window_minutes to 360 allows catch-up at 11:00 (180 min after 08:00)
+    svc.updateConfig({ catchup_window_minutes: 360 });
+    const ovWide = svc.getOverview('2026-12-29', at1100);
+    assert.equal(ovWide.missedSlotsToday.length, 0);
+    const sendRes = await svc.checkScheduledSlots(at1100, { allowCatchUp: true });
+    assert.equal(sendRes.length, 1);
+    assert.equal(sendRes[0].slotId, 'slot-0800-bht');
+
+    db.close();
+});
+
+test('Bot WA streamlining covers diam/lanjut, quoted ok + quiet reaction, single_image_summary, auto_replace_old_alert, botHealth, recovered alert, and holiday coverage', async () => {
+    const db = new Database(':memory:');
+    db.exec('CREATE TABLE perkara (id INTEGER PRIMARY KEY, nomor_perkara TEXT, sipp_last_sync TEXT)');
+    const sentGroup = [];
+    const deleted = [];
+    const reactions = [];
+    const sentDm = [];
+    const wa = {
+        isConnected: () => true,
+        getStatus: () => ({ status: 'connected', connected: true }),
+        sendGroupMessage: async (jid, text) => { sentGroup.push({ mode: 'text', text }); return { messageId: `M-${sentGroup.length}` }; },
+        sendGroupImage: async (jid, buf, caption) => { sentGroup.push({ mode: 'image', caption }); return { messageId: `I-${sentGroup.length}` }; },
+        sendDirectMessage: async (phone, text) => { sentDm.push({ phone, text }); return { messageId: `D-${sentDm.length}` }; },
+        sendReaction: async (jid, key, emoji) => { reactions.push(emoji); return true; },
+        deleteGroupMessage: async (jid, id) => { deleted.push(id); return { deleted: true }; }
+    };
+    const svc = new SiCepuService({
+        db,
+        whatsappService: wa,
+        imageRenderer: async () => ({
+            pages: [
+                { buffer: Buffer.from('p1'), width: 760, height: 400 },
+                { buffer: Buffer.from('p2'), width: 760, height: 400 }
+            ]
+        }),
+        sippReader: {
+            check: async () => ({ hearings: [] }),
+            audit: async () => ({ today: '2026-12-29', month_start: '2026-12-01', groups: {}, staff_by_perkara: {} }),
+            staff: async () => ({ staff: [] })
+        }
+    });
+    svc.upsertContact({ role: 'panitera', sipp_name: 'Ari Putra, A.Md.', phone: '081211112222' });
+    svc.updateConfig({
+        enabled: true,
+        auto_send_enabled: true,
+        quiet_verify_reaction: true,
+        single_image_summary: true,
+        auto_replace_old_alert: true,
+        admin_it_phone: '081900001111',
+        group_jid: '120363000111@g.us',
+        group_name: 'SATGAS'
+    });
+
+    const now = new Date('2026-12-29T02:00:00Z');
+    // botHealth & overview fields
+    assert.equal(svc.getBadgeSummary(now).botHealth, 'healthy');
+    const ov = svc.getOverview('2026-12-29', now);
+    assert.ok(ov.datesSummary.prevWorkday.formattedDate);
+    assert.ok(ov.holidaySummary.coveredUntilYear >= 2027);
+
+    // single_image_summary caps pages to 1
+    const pages = await svc._renderAlertPages({ cardPayload: { title: 'T', sections: [] } });
+    assert.equal(pages.length, 1);
+
+    // auto_replace_old_alert deletes prior daily message
+    svc._insertLog({
+        targetDate: '2026-12-29',
+        slotId: 'slot-0800-bht',
+        slotLabel: 'Pagi',
+        triggerType: 'scheduled',
+        groupJid: '120363000111@g.us',
+        status: 'sent',
+        findingCount: 1,
+        caseCount: 1,
+        providerMessageId: 'OLD-MSG-1'
+    });
+    const delCount = await svc._deletePriorDailyAlertMessages('2026-12-29', '120363000111@g.us');
+    assert.equal(delCount, 1);
+    assert.deepEqual(deleted, ['OLD-MSG-1']);
+
+    // Quoted reply "ok" with 0 findings reacts only when quiet_verify_reaction=true
+    const qRes = await svc.handleIncomingCommand({
+        remoteJid: '120363000111@g.us',
+        senderJid: '6281211112222@s.whatsapp.net',
+        text: 'ok',
+        isReplyToBot: true,
+        messageKey: { id: 'K1', remoteJid: '120363000111@g.us' },
+        now
+    });
+    assert.equal(qRes.replied, true);
+    assert.equal(qRes.reactionOnly, true);
+    assert.ok(reactions.includes('✅'));
+
+    // Admin DM "diam" pauses today; botHealth flips to standby; "lanjut" resumes
+    const diamRes = await svc.handleIncomingCommand({
+        remoteJid: '6281900001111@s.whatsapp.net',
+        senderJid: '6281900001111@s.whatsapp.net',
+        text: 'diam',
+        now: new Date(now.getTime() + 65000)
+    });
+    assert.equal(diamRes.replied, true);
+    assert.equal(svc.getConfig().paused_until_date, '2026-12-29');
+    assert.equal(svc.getBadgeSummary(now).botHealth, 'standby');
+
+    // notifyAdminHealth + notifyAdminRecovered sends exactly one recovery message
+    await svc.notifyAdminHealth('sipp_fail', 'SIPP error', { now });
+    const rec1 = await svc.notifyAdminRecovered('sipp_fail', 'SIPP pulih', { now });
+    const rec2 = await svc.notifyAdminRecovered('sipp_fail', 'SIPP pulih', { now });
+    assert.equal(rec1.sent, true);
+    assert.equal(rec2.skipped, true);
+
+    db.close();
+});
+
+test('bhtCompleted and selectedDateDeadlines expose BHT status on prevWorkday and today without breaking dailyDeadlines.totalCount', () => {
+    const db = new Database(':memory:');
+    db.exec('CREATE TABLE perkara (id INTEGER PRIMARY KEY, nomor_perkara TEXT, sipp_last_sync TEXT)');
+    const svc = new SiCepuService({
+        db,
+        whatsappService: { isConnected: () => false, getStatus: () => ({ status: 'idle', connected: false }) }
+    });
+
+    const today = '2026-12-29'; // Tuesday
+    const prev = '2026-12-28'; // Monday
+    const nowIso = '2026-12-29T04:00:00Z';
+
+    const rawAudit = {
+        today,
+        month_start: '2026-12-01',
+        groups: {
+            post_decision: [
+                // 1) Due prevWorkday (putus 2026-12-21 + 7 = 2026-12-28), BHT inputted & fully archived -> bhtCompleted ONLY
+                {
+                    perkara_id: 101,
+                    nomor_perkara: '60/Pid.B/2026/PN Ntn',
+                    alur_perkara_id: 111,
+                    tanggal_putusan: '2026-12-21',
+                    tanggal_minutasi: '2026-12-22',
+                    tanggal_bht: '2026-12-28',
+                    has_arsip: 1,
+                    tanggal_masuk_arsip: '2026-12-28',
+                    amar_putusan_dok: 'putusan_60.pdf',
+                    amar_putusan_anonimisasi_dok: 'anon_60.pdf',
+                    anonim_text_present: 1
+                },
+                // 2) Due prevWorkday (putus 2026-12-21 + 7 = 2026-12-28), BHT NOT inputted -> bhtReminders (bht_overdue)
+                {
+                    perkara_id: 102,
+                    nomor_perkara: '62/Pid.B/2026/PN Ntn',
+                    alur_perkara_id: 111,
+                    tanggal_putusan: '2026-12-21',
+                    tanggal_minutasi: '2026-12-22',
+                    tanggal_bht: null,
+                    has_arsip: 0,
+                    amar_putusan_dok: 'putusan_62.pdf',
+                    amar_putusan_anonimisasi_dok: 'anon_62.pdf',
+                    anonim_text_present: 1
+                },
+                // 3) Due today (putus 2026-12-22 + 7 = 2026-12-29), BHT inputted & missing arsip -> bhtReminders (post_bht_upload) ONLY
+                {
+                    perkara_id: 103,
+                    nomor_perkara: '63/Pid.B/2026/PN Ntn',
+                    alur_perkara_id: 111,
+                    tanggal_putusan: '2026-12-22',
+                    tanggal_minutasi: '2026-12-23',
+                    tanggal_bht: '2026-12-29',
+                    has_arsip: 0,
+                    amar_putusan_dok: 'putusan_63.pdf',
+                    amar_putusan_anonimisasi_dok: 'anon_63.pdf',
+                    anonim_text_present: 1
+                },
+                // 4) Due today (putus 2026-12-22 + 7 = 2026-12-29), BHT inputted & fully archived -> bhtCompleted ONLY
+                {
+                    perkara_id: 104,
+                    nomor_perkara: '64/Pid.B/2026/PN Ntn',
+                    alur_perkara_id: 111,
+                    tanggal_putusan: '2026-12-22',
+                    tanggal_minutasi: '2026-12-23',
+                    tanggal_bht: '2026-12-29',
+                    has_arsip: 1,
+                    tanggal_masuk_arsip: '2026-12-29',
+                    amar_putusan_dok: 'putusan_64.pdf',
+                    amar_putusan_anonimisasi_dok: 'anon_64.pdf',
+                    anonim_text_present: 1
+                }
+            ]
+        },
+        staff_by_perkara: {}
+    };
+
+    db.prepare(
+        'INSERT INTO sicepu_audit_snapshots (id, target_date, checked_at, payload_json, error) VALUES (1, ?, ?, ?, NULL)'
+    ).run(today, nowIso, JSON.stringify(rawAudit));
+
+    // Check prevWorkday overview
+    const ovPrev = svc.getOverview(prev, new Date(nowIso));
+    assert.ok(ovPrev.audit.bhtCompleted.some(b => b.nomor_perkara === '60/Pid.B/2026/PN Ntn' && b.fullyComplete === true));
+    assert.ok(!ovPrev.audit.bhtReminders.some(b => b.nomor_perkara === '60/Pid.B/2026/PN Ntn'));
+    assert.ok(!ovPrev.audit.bhtCompleted.some(b => b.nomor_perkara === '63/Pid.B/2026/PN Ntn'));
+    assert.ok(ovPrev.audit.bhtReminders.some(b => b.nomor_perkara === '63/Pid.B/2026/PN Ntn' && b.stage === 'post_bht_upload'));
+
+    assert.equal(ovPrev.selectedDateDeadlines.targetDate, prev);
+    assert.equal(ovPrev.selectedDateDeadlines.isToday, false);
+    assert.equal(ovPrev.selectedDateDeadlines.bhtCompleted.length, 1);
+    assert.equal(ovPrev.selectedDateDeadlines.bhtCompleted[0].nomor_perkara, '60/Pid.B/2026/PN Ntn');
+    assert.equal(ovPrev.selectedDateDeadlines.bhtReminders.length, 1);
+    assert.equal(ovPrev.selectedDateDeadlines.bhtReminders[0].nomor_perkara, '62/Pid.B/2026/PN Ntn');
+    assert.equal(ovPrev.selectedDateDeadlines.bhtReminders[0].stage, 'bht_overdue');
+    assert.equal(ovPrev.datesSummary.prevWorkday.bhtPendingCount, 1);
+    assert.equal(ovPrev.datesSummary.prevWorkday.bhtCompletedCount, 1);
+    assert.equal(ovPrev.datesSummary.prevWorkday.bhtTotalCount, 2);
+    assert.equal(ovPrev.datesSummary.prevWorkday.deadlinePendingCount, 1);
+    assert.equal(ovPrev.datesSummary.prevWorkday.deadlineCompletedCount, 1);
+
+    // Check today overview: dailyDeadlines.totalCount === pendingCount (backward compat)
+    const ovToday = svc.getOverview(today, new Date(nowIso));
+    assert.equal(ovToday.dailyDeadlines.isToday, true);
+    assert.equal(ovToday.dailyDeadlines.bhtCompleted.length, 1);
+    assert.equal(ovToday.dailyDeadlines.bhtCompleted[0].nomor_perkara, '64/Pid.B/2026/PN Ntn');
+    assert.equal(ovToday.dailyDeadlines.bhtReminders.length, 1);
+    assert.equal(ovToday.dailyDeadlines.bhtReminders[0].nomor_perkara, '63/Pid.B/2026/PN Ntn');
+    assert.equal(ovToday.dailyDeadlines.totalCount, ovToday.dailyDeadlines.pendingCount);
+    assert.equal(ovToday.dailyDeadlines.totalCount, 1);
+    assert.equal(ovToday.dailyDeadlines.completedCount, 1);
+
+    db.close();
+});
+
+test('Bot WA sync covers prev_workday BHT/completed PNG, post_bht_upload stamps, case verify BHT progress, DM scope/bht/inzage, status summary, and name normalization', async () => {
+    const { stripAcademicTitles, buildContactLookup } = require('../lib/sicepuRules');
+    const { buildSiCepuCardSvg, buildImageAlertCaption, renderSiCepuCardPng } = require('../lib/sicepuCardRenderer');
+
+    // Item #16: stripAcademicTitles & buildContactLookup normalize Indonesian titles & punctuation
+    assert.equal(stripAcademicTitles('HADRY.B,S.H.'), stripAcademicTitles('Hadry B, S.H.'));
+    assert.equal(stripAcademicTitles('ARI PUTRA UTAMA, A.Md., A.B.'), 'ari putra utama');
+    const lookup = buildContactLookup([
+        { role: 'panitera', sipp_name: 'HADRY.B,S.H.', phone: '081233334444', active: 1 }
+    ]);
+    assert.equal(lookup('jurusita', 'Hadry B, S.H.', null)?.phone, '6281233334444');
+
+    // Item #3 & #2: PNG SVG renders clear BHT DIINPUT stamps & bht_completed emerald section without tofu
+    const svg = buildSiCepuCardSvg({
+        title: 'SI CEPU · KEMARIN',
+        subtitle: 'Sen, 28 Des 2026',
+        targetDate: '2026-12-28',
+        findingCount: 1,
+        caseCount: 1,
+        sections: [
+            {
+                kind: 'bht',
+                title: 'BHT & Arsip Kemarin (H-1)',
+                rows: [{
+                    nomor_perkara: '61/Pid.B/2026/PN Ntn',
+                    stage: 'post_bht_upload',
+                    tanggalBht: '2026-12-25',
+                    daysSinceBht: 4,
+                    dueDate: '2026-12-28',
+                    arsipDueDate: '2026-12-28',
+                    tasks: ['Masukkan ke Arsip SIPP (batas s.d. 2026-12-28)'],
+                    staff: { panitera: ['Ari Putra Utama, A.Md., A.B.'], jurusita: ['Hadry.B'] }
+                }]
+            },
+            {
+                kind: 'bht_completed',
+                title: 'BHT Sudah Diinput Kemarin',
+                rows: [{
+                    nomor_perkara: '60/Pid.B/2026/PN Ntn',
+                    tanggalBht: '2026-12-28',
+                    tanggalArsip: '2026-12-28',
+                    hasArsip: true,
+                    ppName: 'Ari Putra Utama, A.Md., A.B.'
+                }]
+            }
+        ],
+        prevWorkdayBanner: 'Sisa Kemarin (Sen, 28 Des 2026): 1 sidang · 1 BHT/Inzage belum beres — ketik !cepu kemarin'
+    });
+    assert.match(svg, /BHT DIINPUT · ARSIP LEWAT/);
+    assert.match(svg, /BHT 25 Des 2026 OK/);
+    assert.match(svg, /OK · 60\/Pid\.B\/2026\/PN Ntn/);
+    assert.match(svg, /Sisa Kemarin/);
+
+    // Item #11: breakdownLabel in caption
+    const cap = buildImageAlertCaption({
+        headerTitle: '*SI CEPU*',
+        findingCount: 2,
+        caseCount: 2,
+        breakdownLabel: '1 sidang + 1 BHT/Arsip'
+    });
+    assert.match(cap, /\*1 sidang \+ 1 BHT\/Arsip\*/);
+
+    // End-to-end service tests
+    const db = new Database(':memory:');
+    db.exec('CREATE TABLE perkara (id INTEGER PRIMARY KEY, nomor_perkara TEXT, sipp_last_sync TEXT)');
+    const sentTexts = [];
+    const sentImages = [];
+    const sentDms = [];
+    const wa = {
+        isConnected: () => true,
+        getStatus: () => ({ status: 'connected', connected: true }),
+        sendGroupMessage: async (jid, text) => { sentTexts.push(text); return { messageId: `M-${sentTexts.length}` }; },
+        sendGroupImage: async (jid, buf, caption) => { sentImages.push({ buf, caption }); return { messageId: `I-${sentImages.length}` }; },
+        sendDirectMessage: async (phone, text) => { sentDms.push({ phone, text }); return { messageId: `D-${sentDms.length}` }; },
+        sendDirectImage: async (phone, buf, caption) => { sentDms.push({ phone, caption, isImage: true }); return { messageId: `DI-${sentDms.length}` }; },
+        sendReaction: async () => true
+    };
+    const svc = new SiCepuService({
+        db,
+        whatsappService: wa,
+        imageRenderer: renderSiCepuCardPng,
+        sippReader: {
+            check: async () => ({ hearings: [] }),
+            audit: async () => ({ today: '2026-12-29', month_start: '2026-12-01', groups: {}, staff_by_perkara: {} }),
+            staff: async () => ({ staff: [] })
+        }
+    });
+    const today = '2026-12-29';
+    const prev = '2026-12-28';
+    const now = new Date('2026-12-29T04:00:00Z');
+    svc.upsertContact({ role: 'panitera', sipp_name: 'Ari Putra Utama, A.Md., A.B.', phone: '081211112222' });
+    svc.updateConfig({
+        enabled: true,
+        auto_send_enabled: true,
+        include_prev_summary_in_morning: true,
+        alarm_deadline_scope: 'due_today_only',
+        group_jid: '120363000111@g.us',
+        group_name: 'SATGAS'
+    });
+    const staffAri = { panitera: [{ panitera_nama: 'ARI PUTRA UTAMA, A.Md., A.B.' }], jurusita: [] };
+    db.prepare(
+        'INSERT INTO sicepu_snapshots (target_date, checked_at, payload_json, error) VALUES (?, ?, ?, NULL)'
+    ).run(prev, now.toISOString(), JSON.stringify({
+        hearings: [{
+            perkara_id: 201,
+            nomor_perkara: '18/Pdt.G/2026/PN Ntn',
+            tanggal_sidang: prev,
+            jam_sidang: '10:00:00',
+            agenda: 'Jawaban',
+            edoc_bas: null,
+            staff: staffAri
+        }]
+    }));
+    db.prepare(
+        'INSERT INTO sicepu_audit_snapshots (id, target_date, checked_at, payload_json, error) VALUES (1, ?, ?, ?, NULL)'
+    ).run(today, now.toISOString(), JSON.stringify({
+        today,
+        month_start: '2026-12-01',
+        groups: {
+            post_decision: [
+                {
+                    perkara_id: 202,
+                    nomor_perkara: '60/Pid.B/2026/PN Ntn',
+                    alur_perkara_id: 111,
+                    tanggal_putusan: '2026-12-21',
+                    tanggal_minutasi: '2026-12-22',
+                    tanggal_bht: '2026-12-28',
+                    has_arsip: 1,
+                    tanggal_masuk_arsip: '2026-12-28',
+                    amar_putusan_dok: 'putusan_60.pdf',
+                    amar_putusan_anonimisasi_dok: 'anon_60.pdf',
+                    anonim_text_present: 1
+                },
+                {
+                    perkara_id: 203,
+                    nomor_perkara: '61/Pid.B/2026/PN Ntn',
+                    alur_perkara_id: 111,
+                    tanggal_putusan: '2026-12-21',
+                    tanggal_minutasi: '2026-12-22',
+                    tanggal_bht: '2026-12-25',
+                    has_arsip: 0,
+                    amar_putusan_dok: 'putusan_61.pdf',
+                    amar_putusan_anonimisasi_dok: 'anon_61.pdf',
+                    anonim_text_present: 1
+                },
+                {
+                    perkara_id: 204,
+                    nomor_perkara: '50/Pid.B/2026/PN Ntn',
+                    alur_perkara_id: 111,
+                    tanggal_putusan: '2026-12-01',
+                    tanggal_minutasi: '2026-12-02',
+                    tanggal_bht: null,
+                    has_arsip: 0,
+                    amar_putusan_dok: 'putusan_50.pdf',
+                    amar_putusan_anonimisasi_dok: 'anon_50.pdf',
+                    anonim_text_present: 1
+                }
+            ]
+        },
+        staff_by_perkara: { '202': staffAri, '203': staffAri, '204': staffAri }
+    }));
+
+    // Item #1 & #2: prev_workday alert combines hearings + BHT + bhtCompleted and renders valid PNG
+    const prevPreview = await svc.previewAlertWithMedia({ targetDate: prev, scope: 'prev_workday', format: 'image', now });
+    assert.ok(prevPreview.imageDataUrl?.startsWith('data:image/png;base64,'));
+    assert.match(prevPreview.text, /18\/Pdt\.G\/2026\/PN Ntn/);
+    assert.match(prevPreview.text, /61\/Pid\.B\/2026\/PN Ntn/);
+    assert.match(prevPreview.text, /60\/Pid\.B\/2026\/PN Ntn/);
+
+    // Item #7: morning sidang_and_bht includes prevWorkdayBanner when toggle enabled
+    const mornPreview = svc.previewAlert({ targetDate: today, scope: 'sidang_and_bht', format: 'image', now });
+    assert.match(mornPreview.cardPayload.prevWorkdayBanner || '', /Sisa Kemarin/);
+
+    // Item #4 & #5: single case inspection finds bhtCompleted and post_bht_upload progress
+    const doneInspect = svc._buildSingleCaseInspection({ caseQuery: '60/Pid.B', config: svc.getConfig(), contacts: svc.listContacts(), now, isVerify: true });
+    assert.equal(doneInspect.found, true);
+    assert.equal(doneInspect.findingCount, 0);
+    assert.match(doneInspect.caption, /TUNTAS \(BHT \+ Arsip lengkap\)/);
+
+    const postInspect = svc._buildSingleCaseInspection({ caseQuery: '61/Pid.B', config: svc.getConfig(), contacts: svc.listContacts(), now, isVerify: true });
+    assert.equal(postInspect.found, true);
+    assert.match(postInspect.caption, /BHT .* sudah tercatat ✓, tinggal 1 langkah lagi/);
+
+    // Item #8: afternoon DM respects due_today_only (skips overdue 50/Pid.B)
+    const dmOut = await svc._sendAfternoonDmEscalations({
+        resolved: { targetDate: today, slotLabel: 'Sore', scope: 'sidang_and_bht' },
+        config: svc.getConfig(),
+        contacts: svc.listContacts(),
+        now
+    });
+    assert.equal(dmOut.length, 0);
+
+    // Item #14: planner prev_workday mentions BHT/Inzage count
+    const plan = svc.getBotSchedulePlan({ month: '2026-12', date: today, now });
+    assert.equal(plan.selectedDay.deadlines.bhtCompletedCount, 0);
+
+    // Item #17: !cepu status includes Hari Ini & Kemarin summary
+    const statusRes = await svc.handleIncomingCommand({
+        remoteJid: '120363000111@g.us',
+        senderJid: '6281211112222@s.whatsapp.net',
+        text: '!cepu status',
+        now
+    });
+    assert.equal(statusRes.replied, true);
+    assert.match(sentTexts[sentTexts.length - 1], /Hari Ini .* Kemarin/);
+
+    // Item #19: DM bare word "bht" replies cleanly
+    const dmBht = await svc.handleIncomingCommand({
+        remoteJid: '6281211112222@s.whatsapp.net',
+        senderJid: '6281211112222@s.whatsapp.net',
+        text: 'bht',
+        now: new Date(now.getTime() + 65000)
+    });
+    assert.equal(dmBht.replied, true);
+    assert.equal(dmBht.command, 'bht');
+    assert.ok(sentDms.some(m => /BHT|ARSI/i.test(String(m.caption || m.text || ''))));
+
+    db.close();
+});
+
+test('20 Bot WA optimizations: softReconnect, send timeout/TTL/cap, creds.json.bak heal, cache invalidation, smart outbox, rate limit, and PNG metrics', async () => {
+    const os = require('node:os');
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const WhatsAppService = require('./whatsappService');
+    const { clearCardRenderCache, getRendererMetrics, renderSiCepuCardPng } = require('../lib/sicepuCardRenderer');
+
+    const tmpAuth = fs.mkdtempSync(path.join(os.tmpdir(), 'ns-wa-opt-'));
+    try {
+        const waSvc = new WhatsAppService({
+            authDir: tmpAuth,
+            sendDelayMs: 0,
+            maxQueueSize: 5,
+            jobTtlMs: 500,
+            textSendTimeoutMs: 500
+        });
+        // #1 softReconnect does not throw missing _stopHeartbeat
+        waSvc.connect = async () => waSvc.getStatus();
+        const sr = await waSvc.softReconnect();
+        assert.equal(sr.status, 'disconnected');
+
+        // #8 creds.json.bak backup & auto-heal
+        const credsPath = path.join(tmpAuth, 'creds.json');
+        fs.writeFileSync(credsPath, JSON.stringify({ me: { id: '628111@s.whatsapp.net' }, noiseKey: 'ok' }));
+        assert.equal(waSvc._backupCredsSafe(), true);
+        fs.writeFileSync(credsPath, '{corrupt');
+        assert.equal(waSvc._healCredsIfCorrupt().healed, true);
+        assert.equal(JSON.parse(fs.readFileSync(credsPath, 'utf8')).noiseKey, 'ok');
+
+        // #2 & #3 queue timeout, TTL & cap
+        const slowErr = await waSvc._enqueueSend(() => new Promise(r => setTimeout(r, 1200)), { timeoutMs: 500 }).catch(e => e);
+        assert.match(String(slowErr?.message || ''), /Batas waktu kirim/i);
+        const fastRes = await waSvc._enqueueSend(async () => 'ok', { priority: 'high' });
+        assert.equal(fastRes, 'ok');
+
+        // #7 ping cleans timer and records latency
+        waSvc.status = 'connected';
+        waSvc.sock = { ws: { isOpen: true }, sendPresenceUpdate: async () => {} };
+        const pRes = await waSvc.ping();
+        assert.equal(pRes.ok, true);
+        assert.ok(waSvc.lastPingLatencyMs >= 1);
+    } finally {
+        fs.rmSync(tmpAuth, { recursive: true, force: true });
+    }
+
+    // #16 & #17 PNG renderer cache key ignores volatile checkedAt & strips svg from cache
+    clearCardRenderCache();
+    const basePayload = { title: 'SI CEPU', subtitle: 'Tes Cache', findingCount: 0, caseCount: 0, sippCheckedAt: '10:00 WIB', checkedAt: '10:01 WIB', sections: [] };
+    const r1 = await renderSiCepuCardPng(basePayload);
+    const r2 = await renderSiCepuCardPng({ ...basePayload, checkedAt: '10:05 WIB' });
+    assert.equal(Boolean(r1.cacheHit), false);
+    assert.equal(r2.cacheHit, true);
+    assert.equal(r2.svg, undefined);
+    const rm = getRendererMetrics();
+    assert.equal(rm.cacheHits >= 1, true);
+    assert.ok(rm.cacheBytes > 0 && rm.cacheBytes <= rm.maxCacheBytes);
+
+    // #9, #10, #12, #13, #19, #20 SiCepuService caching, smart outbox, rate limit, metrics
+    const db = new Database(':memory:');
+    db.exec('CREATE TABLE perkara (id INTEGER PRIMARY KEY, nomor_perkara TEXT, sipp_last_sync TEXT)');
+    const sent = [];
+    const waMock = {
+        isConnected: () => true,
+        getStatus: () => ({ status: 'connected', connected: true, queueDepth: { high: 0, bulk: 0, total: 0 }, lastPingLatencyMs: 12 }),
+        sendGroupMessage: async (jid, text) => { sent.push(text); return { messageId: `M-${sent.length}` }; },
+        sendDirectMessage: async (phone, text) => { sent.push(text); return { messageId: `D-${sent.length}` }; },
+        sendReaction: async () => true
+    };
+    const svc = new SiCepuService({
+        db,
+        whatsappService: waMock,
+        imageRenderer: renderSiCepuCardPng,
+        sippReader: { check: async () => ({ hearings: [] }), audit: async () => ({ today: '2026-12-29', month_start: '2026-12-01', groups: {}, staff_by_perkara: {} }), staff: async () => ({ staff: [] }) }
+    });
+    const now = new Date('2026-12-29T04:00:00Z');
+    svc.upsertContact({ role: 'panitera', sipp_name: 'Ari Putra Utama', phone: '081211112222' });
+    svc.updateConfig({ enabled: true, auto_send_enabled: true, group_jid: '120363000111@g.us', group_name: 'SATGAS', admin_it_phone: '081900001111' });
+
+    // #9 config/contacts cache returns fresh clone & invalidates on write
+    const c1 = svc.getConfig();
+    c1.group_name = 'MUTATED';
+    assert.equal(svc.getConfig().group_name, 'SATGAS');
+    assert.equal(svc.listContacts().length, 1);
+
+    // #12 smart outbox cancels stale reminder when today's findings are 0
+    svc._enqueueOutbox({
+        targetDate: '2026-12-29',
+        slotId: 'slot-0800-bht',
+        slotLabel: 'Pagi',
+        scope: 'sidang_and_bht',
+        now
+    });
+    const flushRes = await svc.flushOutbox(now);
+    assert.equal(flushRes.cancelled, 1);
+    assert.equal(flushRes.sent, 0);
+    const obRow = db.prepare('SELECT status FROM sicepu_outbox LIMIT 1').get();
+    assert.equal(obRow.status, 'cancelled_already_clear');
+
+    // #20 reject @newsletter & enforce 6 cmd/min sliding window
+    const newsRes = await svc.handleIncomingCommand({ remoteJid: '12345@newsletter', senderJid: '12345@newsletter', text: 'help', now });
+    assert.equal(newsRes.ignored, true);
+    assert.equal(newsRes.reason, 'wrong_chat');
+
+    // 6 distinct commands succeed, 7th rate-limited
+    const cmds = ['!cepu help', '!cepu status', '!cepu kemarin', '!cepu bht', '!cepu besok', '!cepu bas'];
+    for (let i = 0; i < cmds.length; i += 1) {
+        const res = await svc.handleIncomingCommand({
+            remoteJid: '120363000111@g.us',
+            senderJid: '6281211112222@s.whatsapp.net',
+            text: cmds[i],
+            now: new Date(now.getTime() + i * 1000)
+        });
+        assert.equal(res.replied, true, `Expected reply for ${cmds[i]}`);
+    }
+    const seventh = await svc.handleIncomingCommand({
+        remoteJid: '120363000111@g.us',
+        senderJid: '6281211112222@s.whatsapp.net',
+        text: '!cepu putusan',
+        now: new Date(now.getTime() + 7000)
+    });
+    assert.equal(seventh.ignored, true);
+    assert.equal(seventh.reason, 'rate_limited');
+
+    // #19 botMetrics exposed in overview
+    const ov = svc.getOverview('2026-12-29', now);
+    assert.equal(ov.botMetrics.commandsHandledToday, 6);
+    assert.equal(ov.botMetrics.outboxPendingCount, 0);
+    assert.equal(ov.botMetrics.waLastPingMs, 12);
+
+    // #13 prune in-memory caches
+    svc.pendingRegistrations.set('expired', { expiresAt: now.getTime() - 1000 });
+    svc._pruneInMemoryCaches(now);
+    assert.equal(svc.pendingRegistrations.has('expired'), false);
 
     db.close();
 });

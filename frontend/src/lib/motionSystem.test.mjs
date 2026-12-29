@@ -137,3 +137,28 @@ test('no Vue SFC uses :global(...) before a descendant selector (prevents scoped
     }
     assert.deepEqual(offenders, [], `Found truncated :global() descendant selector in: ${offenders.join(', ')}`)
 })
+
+test('global ambient SVG pause rules, dead keyframe cleanup, and unique useId() SVG defs', () => {
+    const appShell = fs.readFileSync(new URL('../layouts/AppShell.vue', import.meta.url), 'utf8')
+    assert.ok(appShell.includes('ns-tab-hidden'), 'AppShell should toggle ns-tab-hidden on visibilitychange')
+    assert.ok(appShell.includes('visibilitychange'), 'AppShell should subscribe to visibilitychange')
+
+    const tokens = fs.readFileSync(new URL('../assets/styles/design-tokens.css', import.meta.url), 'utf8')
+    assert.equal(tokens.includes('@keyframes ns-caustic-drift'), false, 'Dead ns-caustic-drift keyframe should be removed')
+    assert.ok(tokens.includes('html.ns-tab-hidden .ns-svg-ambient'), 'Tab hidden pause rule missing')
+    assert.ok(tokens.includes('html.ns-vt-theme .ns-svg-ambient'), 'Theme transition pause rule missing')
+    assert.ok(tokens.includes('.ns-svg-ambient-loop'), 'Mobile/reduced-motion ambient loop selector missing')
+
+    const eis = fs.readFileSync(new URL('../views/MonitoringEisView.vue', import.meta.url), 'utf8')
+    assert.equal(eis.includes('@keyframes eis-caustic-drift'), false, 'Dead eis-caustic-drift keyframe should be removed')
+
+    for (const relPath of [
+        '../components/art/AmbientCausticsCanvas.vue',
+        '../components/art/CourtFacadeArt.vue',
+        '../components/art/TacticalEmptyArt.vue',
+        '../components/shell/Sidebar.vue'
+    ]) {
+        const sfc = fs.readFileSync(new URL(relPath, import.meta.url), 'utf8')
+        assert.ok(sfc.includes('useId()'), `${relPath} should use useId() for SVG defs`)
+    }
+})

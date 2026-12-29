@@ -27,6 +27,7 @@ import {
     getWaStatus,
     logoutWa,
     previewSiCepuAlert,
+    reconnectWa,
     resetWaSession,
     runSiCepuCheck,
     sendAdminTestAlert,
@@ -81,6 +82,7 @@ const statsData = shallowRef(null)
 const previewOpen = ref(false)
 const previewData = shallowRef(null)
 const previewScope = ref('sidang_and_bht')
+const previewSlotId = ref(null)
 const previewFormat = ref('image')
 const holidaysOpen = ref(false)
 const holidaysLoading = ref(false)
@@ -201,10 +203,13 @@ const summary = computed(() => snapshot.value?.summary || {
     byRule: {}
 })
 const audit = computed(() => overview.value?.audit || null)
-const dailyDeadlinesCount = computed(() => Number(overview.value?.dailyDeadlines?.totalCount || 0))
+const selectedDeadlinesPendingCount = computed(() => {
+    const dl = overview.value?.selectedDateDeadlines
+    if (dl) return Number(dl.pendingCount ?? dl.totalCount ?? 0)
+    return selectedDate.value === overview.value?.today ? Number(overview.value?.dailyDeadlines?.totalCount || 0) : 0
+})
 const dailyTotalFindings = computed(() =>
-    Number(summary.value?.caseWithFindings || 0) +
-    (selectedDate.value === overview.value?.today ? dailyDeadlinesCount.value : 0)
+    Number(summary.value?.caseWithFindings || 0) + selectedDeadlinesPendingCount.value
 )
 const snoozes = computed(() => overview.value?.snoozes || [])
 const auditSummary = computed(() => audit.value?.summary || {
@@ -356,7 +361,9 @@ async function switchDate(targetDate) {
     await loadOverview(targetDate)
 }
 
-async function handleUnlockPin(pin) {
+async function handleUnlockPin(payload) {
+    const pin = typeof payload === 'object' ? String(payload?.pin || '') : String(payload || '')
+    const remember8h = typeof payload === 'object' ? Boolean(payload?.remember8h) : false
     pinBusy.value = true
     try {
         const res = await verifyAdminPin(pin)
@@ -364,9 +371,9 @@ async function handleUnlockPin(pin) {
             toast.error('PIN Admin salah')
             return
         }
-        setStoredAdminPin(pin)
+        setStoredAdminPin(pin, { remember8h })
         pinUnlocked.value = true
-        toast.success('Mode Admin Bot WA terbuka')
+        toast.success(remember8h ? 'Mode Admin terbuka (diingat 8 jam)' : 'Mode Admin Bot WA terbuka')
         if (overview.value?.waStatus?.connected) void loadGroups()
     } catch (error) {
         toast.error(error.message)
@@ -419,6 +426,25 @@ async function handleConnectWa() {
         manageWaPolling(status.status)
         emitSiCepuUpdated()
         if (status.connected) await loadGroups()
+    } catch (error) {
+        handleAdminError(error)
+    } finally {
+        waBusy.value = false
+    }
+}
+
+async function handleReconnectWa() {
+    waBusy.value = true
+    try {
+        toast.info('Menyambung ulang sesi WhatsApp (tanpa scan QR)…')
+        const status = await reconnectWa()
+        if (overview.value) overview.value = { ...overview.value, waStatus: status }
+        manageWaPolling(status.status)
+        emitSiCepuUpdated()
+        if (status.connected) {
+            toast.success('WhatsApp berhasil tersambung ulang tanpa scan QR')
+            await loadGroups()
+        }
     } catch (error) {
         handleAdminError(error)
     } finally {
@@ -588,14 +614,14 @@ function handleInspectStaff(staffName) {
     setActiveTab('audit')
 }
 
-async function handleSaveConfig(configPayload) {
+async function handleSaveConfig(configPayload, { silentToast = false } = {}) {
     savingConfig.value = true
     try {
         const updated = await updateSiCepuConfig(configPayload)
         if (overview.value) overview.value = { ...overview.value, config: updated }
         configDraft.value = JSON.parse(JSON.stringify(updated))
         settingsDirty.value = false
-        toast.success('Pengaturan Si Cepu berhasil disimpan')
+        if (!silentToast) toast.success('Pengaturan Si Cepu berhasil disimpan')
         await loadOverview(selectedDate.value, true)
     } catch (error) {
         handleAdminError(error)
@@ -604,20 +630,26 @@ async function handleSaveConfig(configPayload) {
     }
 }
 
-async function loadPreviewForScope(scope, formatOverride = null) {
+async function loadPreviewForScope(scope, formatOverride = null, { preserveSlotId = false } = {}) {
     previewAbort?.abort()
     const controller = new AbortController()
     previewAbort = controller
     const reqSeq = ++previewReqSeq
 
     previewScope.value = scope
+    if (!preserveSlotId) previewSlotId.value = null
     const targetFormat = formatOverride || previewFormat.value || overview.value?.config?.wa_format || 'image'
     previewFormat.value = targetFormat
     previewBusy.value = true
     try {
         const isTodayScope = scope === 'today' || scope === 'sidang_and_bht'
+        const targetDate =
+            scope === 'prev_workday'
+                ? (overview.value?.prevWorkday || selectedDate.value)
+                : (isTodayScope ? (selectedDate.value || overview.value?.today) : null)
         const data = await previewSiCepuAlert({
-            targetDate: isTodayScope ? (selectedDate.value || overview.value?.today) : null,
+            targetDate,
+            slotId: previewSlotId.value || null,
             scope,
             format: targetFormat
         }, { signal: controller.signal })
@@ -635,29 +667,48 @@ async function loadPreviewForScope(scope, formatOverride = null) {
 }
 
 async function loadPreviewForFormat(format) {
-    await loadPreviewForScope(previewScope.value, format)
+    await loadPreviewForScope(previewScope.value, format, { preserveSlotId: Boolean(previewSlotId.value) })
 }
 
 async function openPreview(scopeOverride = null) {
-    const defaultScope = scopeOverride || (activeTab.value === 'audit' ? 'audit_all' : 'sidang_and_bht')
+    let explicitScope = null
+    let explicitSlotId = null
+    if (scopeOverride && typeof scopeOverride === 'object') {
+        explicitScope = scopeOverride.scope || null
+        explicitSlotId = scopeOverride.slotId || null
+    } else if (typeof scopeOverride === 'string') {
+        explicitScope = scopeOverride
+    }
+    const isViewingPrev = Boolean(
+        activeTab.value === 'pantauan' &&
+        overview.value?.prevWorkday &&
+        selectedDate.value === overview.value.prevWorkday
+    )
+    const defaultScope = explicitScope || (activeTab.value === 'audit' ? 'audit_all' : (isViewingPrev ? 'prev_workday' : 'sidang_and_bht'))
     const defaultFormat = overview.value?.config?.wa_format || 'image'
+    previewSlotId.value = explicitSlotId
     previewFormat.value = defaultFormat
     previewOpen.value = true
-    await loadPreviewForScope(defaultScope, defaultFormat)
+    await loadPreviewForScope(defaultScope, defaultFormat, { preserveSlotId: Boolean(explicitSlotId) })
 }
 
 async function handleSendManual() {
     sendBusy.value = true
     try {
+        const isTodayScope = previewScope.value === 'today' || previewScope.value === 'sidang_and_bht'
+        const targetDate =
+            previewScope.value === 'prev_workday'
+                ? (previewData.value?.targetDate || overview.value?.prevWorkday || selectedDate.value)
+                : (isTodayScope ? (previewData.value?.targetDate || selectedDate.value) : null)
         const res = await sendSiCepuAlert({
-            targetDate: previewScope.value === 'today' || previewScope.value === 'sidang_and_bht'
-                ? (previewData.value?.targetDate || selectedDate.value)
-                : null,
+            targetDate,
+            slotId: previewSlotId.value || null,
             scope: previewScope.value,
             format: previewFormat.value,
             slotLabel: previewData.value?.slotLabel || 'Pengingat Manual Si Cepu'
         })
         previewOpen.value = false
+        previewSlotId.value = null
         const modeLabel =
             res.deliveryMode === 'image'
                 ? (res.pageCount > 1 ? `${res.pageCount} halaman screenshot` : 'screenshot + pengantar')
@@ -855,6 +906,12 @@ onMounted(async () => {
     }
 })
 
+const facadeTone = computed(() => {
+    if (snapshot.value?.hasSnapshot && dailyTotalFindings.value > 0) return 'danger'
+    if (snapshot.value?.hasSnapshot && summary.value.activeHearingCount > 0 && dailyTotalFindings.value === 0) return 'clear'
+    return 'default'
+})
+
 let cleanupRealtimeListeners = null
 
 onBeforeUnmount(() => {
@@ -874,7 +931,7 @@ onBeforeUnmount(() => {
 <template>
     <section class="sc-page" :class="{ 'is-reduced-motion': !motionEnabled }" aria-labelledby="sicepu-heading">
         <header class="sc-header" :class="{ 'ns-radar-scan-active': checking }">
-            <CourtFacadeArt class="sc-header-art" />
+            <CourtFacadeArt class="sc-header-art" :active="checking" :tone="facadeTone" />
             <div class="sc-header-left">
                 <div class="sc-title-row">
                     <h1 id="sicepu-heading" class="sc-title ns-title-kinetic">Si Cepu</h1>
@@ -1130,6 +1187,7 @@ onBeforeUnmount(() => {
                 @set-pin="handleSetPin"
                 @clear-pin="handleClearPin"
                 @connect-wa="handleConnectWa"
+                @reconnect-wa="handleReconnectWa"
                 @logout-wa="handleLogoutWa"
                 @reset-wa-session="handleResetWaSession"
                 @load-groups="loadGroups"
@@ -1149,6 +1207,7 @@ onBeforeUnmount(() => {
                 @retry-log="handleRetryLog"
                 @open-holidays="openHolidaysModal"
                 @toggle-custom-holiday="handleToggleCustomHoliday"
+                @open-preview="scope => openPreview(scope)"
             />
         </Transition>
 
@@ -1174,7 +1233,7 @@ onBeforeUnmount(() => {
             :admin-write-locked="adminWriteLocked"
             :pin-busy="pinBusy"
             :renderer-status="overview?.rendererStatus || null"
-            @close="previewOpen = false"
+            @close="previewOpen = false; previewSlotId = null"
             @change-scope="loadPreviewForScope"
             @change-format="loadPreviewForFormat"
             @send="handleSendManual"

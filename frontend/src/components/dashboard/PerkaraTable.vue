@@ -321,7 +321,7 @@ function ariaSort(column) {
 [data-mode="light"] .ns-data-table th { background: rgba(242, 246, 252, 0.94); }
 .ns-data-table td { padding: 12px 14px; border-bottom: 1px solid var(--border-soft, var(--border)); vertical-align: middle; }
 .ns-data-table tbody tr:last-child td { border-bottom: 0; }
-.ns-sort-btn { display: inline-flex; align-items: center; gap: 4px; min-height: 0; border: 0; padding: 2px 0; background: none; color: inherit; font: inherit; text-transform: inherit; letter-spacing: inherit; cursor: pointer; }
+.ns-sort-btn { display: inline-flex; align-items: center; gap: 4px; min-height: 0; border: 0; padding: 2px 0; background: none; color: inherit; font: inherit; text-transform: inherit; letter-spacing: inherit; cursor: pointer; transition: color 140ms ease; }
 .ns-sort-btn.is-right { width: 100%; justify-content: flex-end; }
 .ns-sort-btn span { opacity: 0.45; font-size: 0.75rem; }
 .ns-sort-btn.is-active, .ns-sort-btn:hover { color: var(--accent); }
@@ -407,8 +407,8 @@ function ariaSort(column) {
     .ns-data-table colgroup { display: none; }
     .ns-data-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
     .ns-data-table tbody { display: block; }
-    .ns-data-row, .is-density-compact .ns-data-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; height: auto; padding: 12px 14px; gap: 6px 10px; border-bottom: 1px solid var(--border); transition: transform 140ms ease, background-color 140ms ease; }
-    .ns-data-row:active { transform: scale(0.988); }
+    .ns-data-row, .is-density-compact .ns-data-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; height: auto; padding: 13px 14px; gap: 6px 10px; border-bottom: 1px solid var(--border-soft, var(--border)); transition: transform 140ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)), background-color 140ms ease; }
+    .ns-data-row:active { transform: scale(0.99); }
     .ns-data-table .ns-data-row td { display: block; padding: 0; border: 0; text-align: left; }
     .ns-data-table .ns-data-row .ns-row-number,
     .ns-data-table .ns-data-row .ns-date,
@@ -422,8 +422,8 @@ function ariaSort(column) {
     .ns-classification { display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; }
     .cell-status { display: flex !important; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
     .ns-next-hearing { display: inline; margin-top: 0; }
-    .ns-days { text-align: right !important; white-space: nowrap; font-weight: 600; color: var(--text-2); }
-    .ns-days.has-days::after { content: ' hr'; font-weight: 500; opacity: 0.75; }
+    .ns-days { text-align: right !important; white-space: nowrap; font-weight: 700; color: var(--text-2); align-self: center; }
+    .ns-days.has-days::after { content: ' hr'; font-weight: 500; opacity: 0.72; }
     td[data-label]::before { display: none; }
     .ns-expanded-row, .ns-expanded-row > td { display: block; }
     .ns-expanded-row > td { padding: 0 14px 14px; }

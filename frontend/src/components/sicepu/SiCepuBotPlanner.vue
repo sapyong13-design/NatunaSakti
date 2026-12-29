@@ -10,7 +10,7 @@ const props = defineProps({
     refreshKey: { type: [String, Number], default: '' }
 })
 
-const emit = defineEmits(['toggle-custom-holiday', 'open-holidays'])
+const emit = defineEmits(['toggle-custom-holiday', 'open-holidays', 'send-slot-now'])
 
 const { copiedKey, copyText } = useCopyText()
 
@@ -290,8 +290,13 @@ onBeforeUnmount(() => {
     <section class="sc-card sc-pl-card sc-mt" aria-label="Kalender dan rencana aksi bot Si Cepu">
         <div class="sc-pl-head">
             <div>
-                <h2 class="sc-card-title">Kalender &amp; Rencana Aksi Bot</h2>
-                <p class="sc-card-desc">Klik tanggal mana pun (mis. Senin), lalu klik jam kirim untuk melihat contoh <strong>teks &amp; gambar PNG</strong> yang dikirim bot.</p>
+                <div class="sc-pl-head-title-row">
+                    <h2 class="sc-card-title">Kalender &amp; Rencana Aksi Bot</h2>
+                    <span v-if="plan?.nextAutoAction?.summaryText" class="sc-badge is-accent sc-pl-next-pill">
+                        Berikutnya: {{ plan.nextAutoAction.summaryText }}
+                    </span>
+                </div>
+                <p class="sc-card-desc">Klik tanggal mana pun, lalu klik jam kirim untuk melihat contoh <strong>teks &amp; gambar PNG</strong>.</p>
             </div>
             <div class="sc-btn-row">
                 <button type="button" class="sc-btn sc-btn-sm sc-btn-ghost" @click="goToday">Hari Ini</button>
@@ -462,7 +467,16 @@ onBeforeUnmount(() => {
                                 </div>
                                 <div class="sc-pl-slot-right">
                                     <span class="sc-badge sc-pl-slot-badge" :class="`is-${item.tone}`">{{ item.statusLabel }}</span>
-                                    <span class="sc-pl-slot-cta">{{ activePreviewKey === item.id ? 'Ditampilkan' : 'Lihat contoh →' }}</span>
+                                    <button
+                                        v-if="item.isMissedToday"
+                                        type="button"
+                                        class="sc-btn sc-btn-sm sc-btn-primary sc-pl-slot-send-btn"
+                                        :disabled="adminWriteLocked"
+                                        @click.stop="emit('send-slot-now', item)"
+                                    >
+                                        Kirim Sekarang
+                                    </button>
+                                    <span v-else class="sc-pl-slot-cta">{{ activePreviewKey === item.id ? 'Ditampilkan' : 'Lihat contoh →' }}</span>
                                 </div>
                             </button>
 

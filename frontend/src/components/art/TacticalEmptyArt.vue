@@ -1,19 +1,58 @@
 <script setup>
+import { onBeforeUnmount, onMounted, ref, useId } from 'vue'
+
 defineProps({
     title: { type: String, required: true },
     subtitle: { type: String, default: '' },
     compact: { type: Boolean, default: false }
 })
 
+const uid = useId()
+const frameRef = ref(null)
+const isOffscreen = ref(false)
+let observer = null
+
 const emblemUrl = `${import.meta.env.BASE_URL}art/empty-radar-dossier.png`
+
+onMounted(() => {
+    if (typeof IntersectionObserver !== 'undefined' && frameRef.value) {
+        observer = new IntersectionObserver(
+            entries => {
+                const entry = entries[0]
+                if (entry) isOffscreen.value = !entry.isIntersecting
+            },
+            { threshold: 0.01 }
+        )
+        observer.observe(frameRef.value)
+    }
+})
+
+onBeforeUnmount(() => {
+    observer?.disconnect()
+    observer = null
+})
 </script>
 
 <template>
     <div class="ns-tactical-empty" :class="{ 'is-compact': compact }">
-        <div class="ns-empty-art-frame" aria-hidden="true">
+        <div ref="frameRef" class="ns-empty-art-frame" :class="{ 'is-offscreen': isOffscreen }" aria-hidden="true">
             <img :src="emblemUrl" alt="" class="ns-empty-art-img" decoding="async" />
             <svg class="ns-empty-radar-ring" viewBox="0 0 120 120">
+                <defs>
+                    <linearGradient :id="`ns-radar-wedge-${uid}`" x1="0%" y1="0%" x2="100%" y2="100%">
+                        <stop offset="0%" stop-color="var(--p3-cyan, #38bdf8)" stop-opacity="0.34" />
+                        <stop offset="100%" stop-color="var(--p3-cyan, #38bdf8)" stop-opacity="0" />
+                    </linearGradient>
+                </defs>
+                <!-- Subtle 55-degree sweep wedge -->
+                <path
+                    class="ns-radar-wedge ns-svg-ambient ns-svg-ambient-loop"
+                    d="M 60 60 L 60 6 A 54 54 0 0 1 104.2 29 Z"
+                    :fill="`url(#ns-radar-wedge-${uid})`"
+                />
+                <!-- Outer dashed radar ring -->
                 <circle
+                    class="ns-radar-outer ns-svg-ambient ns-svg-ambient-loop"
                     cx="60"
                     cy="60"
                     r="54"
@@ -22,6 +61,18 @@ const emblemUrl = `${import.meta.env.BASE_URL}art/empty-radar-dossier.png`
                     stroke-width="1.5"
                     stroke-dasharray="36 22 10 22"
                     opacity="0.72"
+                />
+                <!-- Inner counter-rotating micro-tick ring -->
+                <circle
+                    class="ns-radar-inner ns-svg-ambient ns-svg-ambient-loop"
+                    cx="60"
+                    cy="60"
+                    r="44"
+                    fill="none"
+                    stroke="var(--p3-cyan, #38bdf8)"
+                    stroke-width="1.15"
+                    stroke-dasharray="2 8"
+                    opacity="0.58"
                 />
             </svg>
         </div>
@@ -83,7 +134,28 @@ const emblemUrl = `${import.meta.env.BASE_URL}art/empty-radar-dossier.png`
     width: calc(100% + 6px);
     height: calc(100% + 6px);
     pointer-events: none;
+}
+
+.ns-radar-wedge {
+    transform-origin: 60px 60px;
+    animation: ns-radar-rotate 7.5s linear infinite;
+}
+
+.ns-radar-outer {
+    transform-box: fill-box;
+    transform-origin: center;
     animation: ns-radar-rotate 18s linear infinite;
+}
+
+.ns-radar-inner {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: ns-radar-rotate-ccw 26s linear infinite;
+}
+
+.ns-empty-art-frame.is-offscreen .ns-svg-ambient,
+.ns-empty-art-frame.is-offscreen .ns-svg-ambient-loop {
+    animation-play-state: paused;
 }
 
 .ns-empty-copy {
@@ -122,13 +194,37 @@ const emblemUrl = `${import.meta.env.BASE_URL}art/empty-radar-dossier.png`
     to { transform: rotate(360deg); }
 }
 
-@media (prefers-reduced-motion: reduce) {
-    .ns-empty-radar-ring {
+@keyframes ns-radar-rotate-ccw {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(-360deg); }
+}
+
+@media (max-width: 768px) {
+    .ns-radar-wedge,
+    .ns-radar-outer,
+    .ns-radar-inner {
         animation: none !important;
     }
 }
 
-html.ns-reduced-motion .ns-empty-radar-ring {
+@media (prefers-reduced-motion: reduce) {
+    .ns-radar-wedge,
+    .ns-radar-outer,
+    .ns-radar-inner {
+        animation: none !important;
+    }
+    .ns-radar-wedge {
+        display: none;
+    }
+}
+
+html.ns-reduced-motion .ns-radar-wedge,
+html.ns-reduced-motion .ns-radar-outer,
+html.ns-reduced-motion .ns-radar-inner {
     animation: none !important;
+}
+
+html.ns-reduced-motion .ns-radar-wedge {
+    display: none;
 }
 </style>

@@ -193,7 +193,7 @@ onUnmounted(() => {
                         <span v-if="scrolled && pageTitle" :key="`page-${pageTitle}`" class="ns-org-full ns-org-page-active">{{ pageTitle }}</span>
                         <span v-else key="org-name" class="ns-org-full">Pengadilan Negeri Natuna Kelas II</span>
                     </Transition>
-                    <span class="ns-org-short">{{ pageTitle || 'PN Natuna' }}</span>
+                    <span class="ns-org-short">PN Natuna</span>
                 </div>
             </div>
         </div>
@@ -224,13 +224,14 @@ onUnmounted(() => {
                 <button
                     type="button"
                     class="ns-pill-ctrl ns-display-btn"
-                    :class="{ 'is-open': displayMenuOpen }"
+                    :class="{ 'is-open': displayMenuOpen, 'is-enlarged': uiPrefs.textScale.value === 'comfort' }"
                     title="Pengaturan Tampilan (Ukuran Teks & Efek Gerak)"
                     aria-label="Pengaturan Tampilan"
                     :aria-expanded="displayMenuOpen"
                     @click.stop="displayMenuOpen = !displayMenuOpen"
                 >
                     <span class="ns-display-aa">Aa</span>
+                    <span v-if="uiPrefs.textScale.value === 'comfort'" class="ns-display-dot" aria-hidden="true" />
                 </button>
 
                 <Transition name="ns-pop">
@@ -469,8 +470,24 @@ html.ns-reduced-motion .ns-sub-swap-leave-active {
 }
 
 .ns-display-btn {
+    position: relative;
     min-width: 38px;
     padding: 0 11px;
+}
+
+.ns-display-btn.is-enlarged {
+    border-color: var(--p3-cyan, var(--accent));
+    color: var(--p3-text-accent, var(--accent));
+}
+
+.ns-display-dot {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--p3-cyan, var(--accent));
 }
 
 .ns-display-aa {
@@ -721,13 +738,13 @@ html.ns-reduced-motion .ns-sub-swap-leave-active {
 
     .ns-org-short {
         display: inline;
-        font-size: 0.92rem;
+        font-size: 0.9rem;
         font-weight: 700;
         letter-spacing: -0.015em;
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
-        max-width: 54vw;
+        max-width: 52vw;
     }
 
     .ns-display-wrap {

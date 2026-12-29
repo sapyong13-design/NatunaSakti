@@ -2,6 +2,8 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import Icon from '../Icon.vue'
 import SiCepuBotPlanner from './SiCepuBotPlanner.vue'
+import SiCepuStaffAvatar from './SiCepuStaffAvatar.vue'
+import { resolveOfficialFullName } from '../../lib/judgePhotos'
 import { pingWaConnection, requestWaPairingCode } from '../../lib/sicepuApi'
 import {
     PRIMARY_BOT_COMMAND_DOCS,
@@ -54,6 +56,7 @@ const emit = defineEmits([
     'set-pin',
     'clear-pin',
     'connect-wa',
+    'reconnect-wa',
     'logout-wa',
     'reset-wa-session',
     'load-groups',
@@ -72,14 +75,16 @@ const emit = defineEmits([
     'save-config',
     'retry-log',
     'open-holidays',
-    'toggle-custom-holiday'
+    'toggle-custom-holiday',
+    'open-preview'
 ])
 
 const toast = useToast()
 const { copiedKey, copyText } = useCopyText()
 
 const SUB_TAB_ORDER = ['whatsapp', 'kontak', 'jadwal']
-const subTab = ref('whatsapp')
+const initialReadyForJadwal = Boolean(props.waStatus?.connected && props.overview?.config?.group_jid)
+const subTab = ref(initialReadyForJadwal ? 'jadwal' : 'whatsapp')
 const subTabDir = ref('forward')
 const subTabsRef = ref(null)
 const subTabSlider = ref({ left: 0, width: 0, visible: false })
@@ -132,6 +137,7 @@ const subTabSliderStyle = computed(() => ({
 }))
 
 const pinInput = ref('')
+const rememberPin8h = ref(true)
 const pinManage = reactive({ currentPin: '', newPin: '' })
 
 const pingBusy = ref(false)
@@ -303,11 +309,39 @@ const newContactPhonePreview = computed(() => formatWaPhonePreview(newContact.ph
 const isConfigDirty = computed(() =>
     Boolean(localConfig.value && props.configDraft && JSON.stringify(localConfig.value) !== JSON.stringify(props.configDraft))
 )
+const dismissedMissedBanner = ref(false)
+const missedSlotsToday = computed(() =>
+    Array.isArray(props.overview?.missedSlotsToday) ? props.overview.missedSlotsToday : []
+)
+const todayActionableCount = computed(() =>
+    Number(props.overview?.datesSummary?.today?.caseWithFindings || 0) +
+    Number(props.overview?.dailyDeadlines?.totalCount || 0)
+)
+const showMissedSlotBanner = computed(() =>
+    activeBotMode.value === 'auto' &&
+    missedSlotsToday.value.length > 0 &&
+    !dismissedMissedBanner.value &&
+    todayActionableCount.value > 0
+)
+const primaryMissedSlot = computed(() => missedSlotsToday.value[0] || null)
+const nextAutoActionLabel = computed(() => {
+    const next = props.overview?.nextAutoAction
+    if (next?.summaryText) return next.summaryText
+    if (!props.overview?.config?.auto_send_enabled) return 'Auto-WA nonaktif (Mode Pantau)'
+    if (!props.overview?.config?.group_jid) return 'Pilih grup WA terlebih dahulu'
+    return 'Menunggu jadwal hari kerja'
+})
+const latestLogBadge = computed(() => {
+    const latest = props.logs?.[0]
+    if (!latest) return null
+    return formatLogStatusMeta(latest)
+})
 const plannerRefreshKey = computed(() =>
     JSON.stringify([
         props.overview?.config?.auto_send_enabled,
         props.overview?.config?.enabled,
         props.overview?.config?.alarm_deadline_scope,
+        props.overview?.config?.catchup_window_minutes,
         props.overview?.config?.paused_until_date,
         props.overview?.config?.custom_holidays,
         props.overview?.config?.slots,
@@ -363,8 +397,68 @@ watch(
 const contactRoleFilter = ref('all')
 const contactSearch = ref('')
 const onlyMissingPhone = ref(false)
+const onlyActiveThisMonth = ref(false)
 const showManualContactForm = ref(false)
+const showBulkImportForm = ref(false)
+const bulkImportText = ref('')
 const contactSearchInputRef = ref(null)
+
+const suggestedGroup = computed(() => {
+    if (props.overview?.config?.group_jid || !Array.isArray(props.waGroups) || props.waGroups.length === 0) return null
+    return props.waGroups.find(g => /satgas|sipp|natuna|kepaniteraan|perkara/i.test(String(g?.name || ''))) || null
+})
+
+const setupIncomplete = computed(() =>
+    !props.waStatus?.connected || !props.overview?.config?.group_jid || !props.overview?.config?.auto_send_enabled
+)
+
+const activeStaffNameSet = computed(() => {
+    const names = new Set()
+    for (const h of props.overview?.snapshot?.hearings || []) {
+        for (const p of [...(h.staffSummary?.panitera || []), ...(h.staffSummary?.jurusita || []), ...(h.staffSummary?.hakim || [])]) {
+            if (p?.name) names.add(splitPersonNameAndTitles(p.name).main.toLowerCase())
+        }
+    }
+    for (const s of props.overview?.staffCompliance || []) {
+        if ((s?.totalCases || 0) > 0 && s?.name) names.add(splitPersonNameAndTitles(s.name).main.toLowerCase())
+    }
+    return names
+})
+
+const bulkImportMatches = computed(() => {
+    const rawLines = String(bulkImportText.value || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean)
+    const matched = []
+    const seenIds = new Set()
+    for (const line of rawLines) {
+        const phoneMatch = /(?:\+?62|0)8[\d\s-]{7,14}/.exec(line)
+        if (!phoneMatch) continue
+        const phone = normalizePastedPhone(phoneMatch[0])
+        if (!phone || phone.length < 10) continue
+        const namePart = line.slice(0, phoneMatch.index).replace(/[-:,\t;|]+$/g, '').trim().toLowerCase()
+        if (!namePart) continue
+        const contact = (props.contacts || []).find(c => {
+            if (seenIds.has(c.id)) return false
+            const full = String(c.sipp_name || '').toLowerCase()
+            const main = splitPersonNameAndTitles(c.sipp_name || '').main.toLowerCase()
+            return full.includes(namePart) || main.includes(namePart) || namePart.includes(main)
+        })
+        if (contact) {
+            seenIds.add(contact.id)
+            matched.push({ id: contact.id, name: contact.sipp_name, phone })
+        }
+    }
+    return matched
+})
+
+function applyBulkImport() {
+    if (!bulkImportMatches.value.length) {
+        toast.warn('Belum ada baris Nama + No WA yang cocok dengan Kontak Pegawai')
+        return
+    }
+    emit('save-contacts-batch', bulkImportMatches.value.map(m => ({ id: m.id, phone: m.phone })))
+    bulkImportText.value = ''
+    showBulkImportForm.value = false
+}
 
 watch(
     () => props.contactFocusRequest,
@@ -472,9 +566,14 @@ function submitBatchContacts() {
 
 const filteredContacts = computed(() => {
     const needle = contactSearch.value.trim().toLowerCase()
+    const hasActiveData = activeStaffNameSet.value.size > 0
     return (props.contacts || []).filter(c => {
         if (contactRoleFilter.value !== 'all' && c.role !== contactRoleFilter.value) return false
         if (onlyMissingPhone.value && String(c.phone || '').trim()) return false
+        if (onlyActiveThisMonth.value && hasActiveData) {
+            const mainLower = splitPersonNameAndTitles(c.sipp_name || '').main.toLowerCase()
+            if (!activeStaffNameSet.value.has(mainLower)) return false
+        }
         if (!needle) return true
         return (
             String(c.sipp_name || '').toLowerCase().includes(needle) ||
@@ -490,7 +589,7 @@ function submitUnlockPin() {
         toast.warn('Masukkan PIN Admin terlebih dahulu')
         return
     }
-    emit('unlock-pin', pin)
+    emit('unlock-pin', { pin, remember8h: rememberPin8h.value })
 }
 
 function submitSetPin() {
@@ -589,6 +688,9 @@ const currentDeadlineHint = computed(() =>
 function setAlarmDeadlineScope(value) {
     if (!localConfig.value) return
     localConfig.value.alarm_deadline_scope = value
+    if (!props.adminWriteLocked) {
+        emit('save-config', { alarm_deadline_scope: value })
+    }
 }
 
 function applyStandardSlots() {
@@ -604,6 +706,11 @@ function applyStandardSlots() {
 
 function setBotMode(mode) {
     if (!localConfig.value) return
+    const patch = {
+        enabled: true,
+        auto_send_enabled: mode === 'auto',
+        bot_commands_enabled: true
+    }
     if (mode === 'auto') {
         localConfig.value.enabled = true
         localConfig.value.auto_send_enabled = true
@@ -612,21 +719,31 @@ function setBotMode(mode) {
         localConfig.value.send_clean_summary = false
         localConfig.value.notify_all_clear = true
         localConfig.value.bot_commands_enabled = true
+        patch.wa_format = 'image'
+        patch.only_after_hearing_time = false
+        patch.send_clean_summary = false
+        patch.notify_all_clear = true
         if (!Array.isArray(localConfig.value.slots) || localConfig.value.slots.length === 0) {
             localConfig.value.slots = STANDARD_TWO_SLOTS.map(s => ({ ...s }))
+            patch.slots = localConfig.value.slots
         } else {
             localConfig.value.slots = localConfig.value.slots.map(s =>
                 s?.id === 'slot-0800-bht' && s.scope === 'today'
                     ? { ...s, scope: 'sidang_and_bht' }
                     : s
             )
+            patch.slots = localConfig.value.slots
         }
-        toast.info('Mode Otomatis aktif — klik Simpan Pengaturan')
+        dismissedMissedBanner.value = false
     } else {
         localConfig.value.enabled = true
         localConfig.value.auto_send_enabled = false
         localConfig.value.bot_commands_enabled = true
-        toast.info('Mode Manual / Pantau aktif — klik Simpan Pengaturan')
+    }
+    if (!props.adminWriteLocked) {
+        emit('save-config', patch)
+    } else {
+        toast.info('Buka kunci PIN Admin agar perubahan mode tersimpan')
     }
 }
 
@@ -670,6 +787,10 @@ function toggleCategoryAuditRules(categoryId, value) {
                         aria-label="PIN Admin"
                         @keyup.enter="submitUnlockPin"
                     />
+                    <label class="sc-pin-remember" title="Simpan kunci di browser ini selama 8 jam">
+                        <input v-model="rememberPin8h" type="checkbox" />
+                        <span>Ingat 8 jam</span>
+                    </label>
                     <button type="button" class="sc-btn sc-btn-primary" :disabled="pinBusy" @click="submitUnlockPin">
                         Buka Kunci
                     </button>
@@ -705,6 +826,50 @@ function toggleCategoryAuditRules(categoryId, value) {
                     </button>
                 </div>
             </template>
+        </div>
+
+        <!-- Compact 3-Step Auto-Hiding Setup Wizard (#1) -->
+        <div v-if="setupIncomplete" class="sc-setup-wizard" aria-label="Langkah cepat aktifkan Bot WA">
+            <span class="sc-wizard-title">Setup Cepat:</span>
+            <button type="button" class="sc-wizard-step" :class="waStatus.connected ? 'is-done' : 'is-next'" @click="setSubTab('whatsapp')">
+                <span>{{ waStatus.connected ? '✓' : '1' }}</span>
+                <span>Scan QR WA</span>
+            </button>
+            <span class="sc-wizard-sep" aria-hidden="true">→</span>
+            <button type="button" class="sc-wizard-step" :class="overview?.config?.group_jid ? 'is-done' : (waStatus.connected ? 'is-next' : '')" @click="setSubTab('whatsapp')">
+                <span>{{ overview?.config?.group_jid ? '✓' : '2' }}</span>
+                <span>Pilih Grup</span>
+            </button>
+            <span class="sc-wizard-sep" aria-hidden="true">→</span>
+            <button type="button" class="sc-wizard-step" :class="overview?.config?.auto_send_enabled ? 'is-done' : (waStatus.connected && overview?.config?.group_jid ? 'is-next' : '')" @click="setSubTab('jadwal')">
+                <span>{{ overview?.config?.auto_send_enabled ? '✓' : '3' }}</span>
+                <span>Aktifkan Otomatis</span>
+            </button>
+        </div>
+
+        <!-- Compact 3-Lamp Readiness Strip + Live Next Auto Action (#15, #17) -->
+        <div class="sc-readiness-strip" aria-label="Ringkasan kesiapan Bot WA">
+            <div class="sc-readiness-lamps">
+                <button type="button" class="sc-readiness-pill" :class="waStatus.connected ? 'is-ok' : 'is-off'" @click="setSubTab('whatsapp')">
+                    <span class="sc-dot" aria-hidden="true" />
+                    {{ waStatus.connected ? 'WA Terhubung ✓' : 'WA Belum Aktif' }}
+                </button>
+                <button type="button" class="sc-readiness-pill" :class="overview?.config?.group_jid ? 'is-ok' : 'is-off'" @click="setSubTab('whatsapp')">
+                    <span class="sc-dot" aria-hidden="true" />
+                    {{ overview?.config?.group_jid ? 'Grup Dipilih ✓' : 'Grup Belum Dipilih' }}
+                </button>
+                <button type="button" class="sc-readiness-pill" :class="overview?.config?.auto_send_enabled ? 'is-ok' : 'is-warn'" @click="setSubTab('jadwal')">
+                    <span class="sc-dot" aria-hidden="true" />
+                    {{ overview?.config?.auto_send_enabled ? 'Auto-Kirim Aktif ✓' : 'Mode Pantau' }}
+                </button>
+                <button type="button" class="sc-readiness-pill" :class="(overview?.contactsReadyCount ?? 0) > 0 ? 'is-ok' : 'is-off'" @click="setSubTab('kontak')">
+                    <span>Kontak {{ overview?.contactsReadyCount ?? 0 }}/{{ overview?.contactsCount ?? 0 }}</span>
+                </button>
+            </div>
+            <div class="sc-readiness-next">
+                <span class="sc-meta-line">Berikutnya:</span>
+                <strong>{{ nextAutoActionLabel }}</strong>
+            </div>
         </div>
 
         <!-- 3 Consolidated Admin Sub-Tabs with sliding indicator -->
@@ -756,21 +921,10 @@ function toggleCategoryAuditRules(categoryId, value) {
                         <div class="sc-wa-meta-row">
                             <span>Status: <strong>{{ waBadge.label }}</strong></span>
                             <span v-if="waStatus.connected" class="sc-wa-handshake-pill">✓ Tertaut</span>
-                            <span
-                                v-if="rendererStatus"
-                                class="sc-renderer-pill"
-                                :class="rendererStatus.ready ? 'is-ready' : 'is-fallback'"
-                                :title="rendererStatus.error || 'Engine SVG + @resvg/resvg-wasm'"
-                            >
-                                {{ rendererStatus.ready ? `Renderer PNG: WASM Siap (${rendererStatus.fontsLoaded || 0} font)` : 'Renderer: Fallback Teks' }}
-                            </span>
                         </div>
                         <div v-if="waStatus.me?.phone">Nomor aktif: <strong>+{{ waStatus.me.phone }}</strong> ({{ waStatus.me.name || 'Bot Si Cepu' }})</div>
                         <div v-if="waStatus.connected && waStatus.connectedAt" class="sc-meta-line">
                             Terhubung sejak {{ formatTimestamp(waStatus.connectedAt) }}
-                        </div>
-                        <div v-if="pingResult" class="sc-meta-line" :class="pingResult.ok ? 'is-phone-valid' : 'is-phone-invalid'">
-                            {{ pingResult.ok ? `Ping aktif · ${pingResult.latencyMs} ms` : `Ping gagal: ${pingResult.reason}` }}
                         </div>
                         <div v-if="waStatus.lastError" class="sc-error-text">{{ humanizeOperationalError(waStatus.lastError) }}</div>
                     </div>
@@ -829,14 +983,14 @@ function toggleCategoryAuditRules(categoryId, value) {
                             {{ waBusy ? 'Menyiapkan QR…' : 'Hubungkan / Tampilkan QR' }}
                         </button>
                         <button
-                            v-if="waStatus.connected"
+                            v-if="waStatus.hasSession"
                             type="button"
                             class="sc-btn sc-btn-ghost"
-                            :disabled="pingBusy || adminWriteLocked"
-                            @click="handlePingWa"
+                            :disabled="waBusy || adminWriteLocked"
+                            title="Sambung ulang koneksi tanpa menghapus sesi atau scan QR ulang"
+                            @click="emit('reconnect-wa')"
                         >
-                            <Icon name="activity" :size="14" :class="{ 'is-spinning': pingBusy }" />
-                            <span>{{ pingBusy ? 'Memeriksa…' : 'Cek Koneksi (Ping)' }}</span>
+                            Sambung Ulang (Tanpa Scan QR)
                         </button>
                         <button
                             v-if="(waStatus.hasSession && !waStatus.connected) && !waStatus.sessionConflict"
@@ -877,44 +1031,23 @@ function toggleCategoryAuditRules(categoryId, value) {
                             </div>
                         </div>
                     </Transition>
-
-                    <details v-if="!waStatus.connected" class="sc-advanced-box">
-                        <summary class="sc-advanced-summary">
-                            <span>Tautkan via Kode 8-Digit (tanpa scan QR)</span>
-                            <span class="sc-meta-line">Praktis dari HP</span>
-                        </summary>
-                        <div class="sc-form-stack sc-mt-xs">
-                            <span class="sc-meta-line">Masukkan nomor WhatsApp akun bot, lalu masukkan kode 8-digit di WA: <em>Perangkat Tertaut → Tautkan dengan nomor telepon</em>.</span>
-                            <div class="sc-inline-form">
-                                <input
-                                    v-model="pairingPhone"
-                                    type="tel"
-                                    class="sc-input sc-grow-select"
-                                    placeholder="081234567890"
-                                    :disabled="adminWriteLocked || pairingBusy"
-                                    @keyup.enter="handleRequestPairingCode"
-                                />
-                                <button
-                                    type="button"
-                                    class="sc-btn sc-btn-sm sc-btn-primary"
-                                    :disabled="adminWriteLocked || pairingBusy"
-                                    @click="handleRequestPairingCode"
-                                >
-                                    {{ pairingBusy ? 'Meminta…' : 'Buat Kode 8-Digit' }}
-                                </button>
-                            </div>
-                            <div v-if="pairingResult?.formatted || waStatus.pairingCode" class="sc-confirm-inline">
-                                <span>Kode pairing aktif:</span>
-                                <strong class="sc-mono" style="font-size: 1.25rem; letter-spacing: 0.14em;">{{ pairingResult?.formatted || waStatus.pairingCode }}</strong>
-                            </div>
-                        </div>
-                    </details>
                 </div>
             </section>
 
             <section class="sc-card">
                 <h2 class="sc-card-title">Grup Tujuan (SATGAS SIPP)</h2>
                 <div class="sc-form-stack">
+                    <div v-if="suggestedGroup" class="sc-group-suggest-bar">
+                        <span>Disarankan: <strong>{{ suggestedGroup.name }}</strong> ({{ suggestedGroup.participantCount }} anggota)</span>
+                        <button
+                            type="button"
+                            class="sc-btn sc-btn-sm sc-btn-primary"
+                            :disabled="savingConfig || adminWriteLocked"
+                            @click="localGroupJid = suggestedGroup.jid; emit('save-group', suggestedGroup.jid)"
+                        >
+                            Pakai Grup Ini
+                        </button>
+                    </div>
                     <label class="sc-field">
                         <span>Pilih Grup WhatsApp</span>
                         <div class="sc-inline-form">
@@ -1033,11 +1166,74 @@ function toggleCategoryAuditRules(categoryId, value) {
                             Pegawai SIPP tanpa nomor WA: {{ groupMatchResult.contactsWithoutPhone.length }} orang.
                         </div>
                     </div>
+                </div>
+            </section>
+            </div>
 
-                    <div v-if="localConfig" class="sc-admin-health-box sc-mt">
+            <!-- Decluttered Technical & Diagnostic Drawer (#13) -->
+            <details class="sc-card sc-custom-drawer sc-mt">
+                <summary class="sc-custom-drawer-summary">
+                    <span>Opsi Teknis &amp; Diagnostik</span>
+                    <span class="sc-meta-line">Ping · Kode Pairing 8-Digit · Admin IT · Renderer PNG</span>
+                </summary>
+                <div class="sc-two-col sc-mt">
+                    <div class="sc-form-stack">
+                        <div class="sc-wa-meta-row">
+                            <span
+                                v-if="rendererStatus"
+                                class="sc-renderer-pill"
+                                :class="rendererStatus.ready ? 'is-ready' : 'is-fallback'"
+                                :title="rendererStatus.error || 'Engine SVG + @resvg/resvg-wasm'"
+                            >
+                                {{ rendererStatus.ready ? `Renderer PNG: WASM Siap (${rendererStatus.fontsLoaded || 0} font)` : 'Renderer: Fallback Teks' }}
+                            </span>
+                            <button
+                                v-if="waStatus.connected"
+                                type="button"
+                                class="sc-btn sc-btn-sm sc-btn-ghost"
+                                :disabled="pingBusy || adminWriteLocked"
+                                @click="handlePingWa"
+                            >
+                                <Icon name="activity" :size="14" :class="{ 'is-spinning': pingBusy }" />
+                                <span>{{ pingBusy ? 'Memeriksa…' : 'Cek Koneksi (Ping)' }}</span>
+                            </button>
+                        </div>
+                        <div v-if="pingResult" class="sc-meta-line" :class="pingResult.ok ? 'is-phone-valid' : 'is-phone-invalid'">
+                            {{ pingResult.ok ? `Ping aktif · ${pingResult.latencyMs} ms` : `Ping gagal: ${pingResult.reason}` }}
+                        </div>
+
+                        <div v-if="!waStatus.connected" class="sc-form-stack sc-mt-xs">
+                            <strong class="sc-card-subtitle">Tautkan via Kode 8-Digit (tanpa scan QR)</strong>
+                            <span class="sc-meta-line">Masukkan nomor WA bot, lalu input kodenya di WA: <em>Perangkat Tertaut → Tautkan dengan nomor telepon</em>.</span>
+                            <div class="sc-inline-form">
+                                <input
+                                    v-model="pairingPhone"
+                                    type="tel"
+                                    class="sc-input sc-grow-select"
+                                    placeholder="081234567890"
+                                    :disabled="adminWriteLocked || pairingBusy"
+                                    @keyup.enter="handleRequestPairingCode"
+                                />
+                                <button
+                                    type="button"
+                                    class="sc-btn sc-btn-sm sc-btn-primary"
+                                    :disabled="adminWriteLocked || pairingBusy"
+                                    @click="handleRequestPairingCode"
+                                >
+                                    {{ pairingBusy ? 'Meminta…' : 'Buat Kode 8-Digit' }}
+                                </button>
+                            </div>
+                            <div v-if="pairingResult?.formatted || waStatus.pairingCode" class="sc-confirm-inline">
+                                <span>Kode pairing aktif:</span>
+                                <strong class="sc-mono" style="font-size: 1.25rem; letter-spacing: 0.14em;">{{ pairingResult?.formatted || waStatus.pairingCode }}</strong>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div v-if="localConfig" class="sc-admin-health-box">
                         <h3 class="sc-card-subtitle">Nomor WA Admin IT &amp; Tes Dry-Run Pribadi</h3>
                         <p class="sc-meta-line">
-                            Dipakai untuk laporan kesehatan sistem (gagal baca SIPP 3× / WA reconnect) serta tombol <strong>Kirim Tes Screenshot ke Admin</strong> tanpa mengganggu grup SATGAS.
+                            Untuk laporan kesehatan sistem dan tombol <strong>Tes DM Admin</strong> tanpa mengganggu grup SATGAS.
                         </p>
                         <div class="sc-inline-form sc-mt-xs">
                             <input
@@ -1062,7 +1258,7 @@ function toggleCategoryAuditRules(categoryId, value) {
                                 :disabled="!waStatus.connected || !localConfig.admin_it_phone || sendAdminBusy || adminWriteLocked"
                                 @click="emit('send-admin-test', localConfig.admin_it_phone)"
                             >
-                                {{ sendAdminBusy ? 'Mengirim Tes…' : 'Tes DM Admin' }}
+                                {{ sendAdminBusy ? 'Mengirim Tes…' : 'Tes Paket Lengkap ke Admin' }}
                             </button>
                         </div>
                         <div
@@ -1074,8 +1270,7 @@ function toggleCategoryAuditRules(categoryId, value) {
                         </div>
                     </div>
                 </div>
-            </section>
-            </div>
+            </details>
         </div>
 
         <!-- SUBTAB 2: KONTAK PEGAWAI -->
@@ -1094,6 +1289,14 @@ function toggleCategoryAuditRules(categoryId, value) {
                     <button
                         type="button"
                         class="sc-btn sc-btn-ghost"
+                        :aria-expanded="showBulkImportForm"
+                        @click="showBulkImportForm = !showBulkImportForm"
+                    >
+                        {{ showBulkImportForm ? 'Tutup Import' : 'Import Cepat' }}
+                    </button>
+                    <button
+                        type="button"
+                        class="sc-btn sc-btn-ghost"
                         :aria-expanded="showManualContactForm"
                         @click="showManualContactForm = !showManualContactForm"
                     >
@@ -1101,6 +1304,14 @@ function toggleCategoryAuditRules(categoryId, value) {
                     </button>
                 </div>
                 <div class="sc-filters">
+                    <button
+                        type="button"
+                        class="sc-pill"
+                        :class="{ 'is-active': onlyActiveThisMonth }"
+                        @click="onlyActiveThisMonth = !onlyActiveThisMonth"
+                    >
+                        Aktif Bulan Ini
+                    </button>
                     <button
                         type="button"
                         class="sc-pill"
@@ -1135,6 +1346,30 @@ function toggleCategoryAuditRules(categoryId, value) {
                     </div>
                 </div>
             </div>
+
+            <Transition name="sc-p3-drawer">
+                <div v-if="showBulkImportForm" class="sc-card sc-bulk-import-box">
+                    <h3 class="sc-card-subtitle">Import Cepat Nomor WA (Tempel Massal)</h3>
+                    <p class="sc-meta-line">Tempel daftar dari chat/Excel, 1 orang per baris (contoh: <code>Ari Putra - 081234567890</code>).</p>
+                    <textarea
+                        v-model="bulkImportText"
+                        rows="4"
+                        class="sc-input sc-bulk-textarea"
+                        placeholder="Ari Putra - 081234567890&#10;Hadry B, 081398765432"
+                    />
+                    <div class="sc-btn-row sc-mt-xs">
+                        <span class="sc-meta-line">Cocok dengan kontak SIPP: <strong>{{ bulkImportMatches.length }}</strong></span>
+                        <button
+                            type="button"
+                            class="sc-btn sc-btn-sm sc-btn-primary"
+                            :disabled="!bulkImportMatches.length || savingContactId === 'batch' || adminWriteLocked"
+                            @click="applyBulkImport"
+                        >
+                            Terapkan &amp; Simpan ({{ bulkImportMatches.length }})
+                        </button>
+                    </div>
+                </div>
+            </Transition>
 
             <Transition name="sc-p3-drawer">
                 <div v-if="showManualContactForm" class="sc-card">
@@ -1178,7 +1413,12 @@ function toggleCategoryAuditRules(categoryId, value) {
                         <tr v-for="c in filteredContacts" :key="c.id">
                             <td data-label="Peran"><span class="sc-role-pill">{{ roleLabel(c.role) }}</span></td>
                             <td data-label="Nama di SIPP">
-                                <strong class="sc-staff-main">{{ splitPersonNameAndTitles(c.sipp_name).main }}</strong><span v-if="splitPersonNameAndTitles(c.sipp_name).titles" class="sc-staff-titles">, {{ splitPersonNameAndTitles(c.sipp_name).titles }}</span>
+                                <span class="sc-staff-with-avatar">
+                                    <SiCepuStaffAvatar :name="c.sipp_name" :role="c.role" size="sm" />
+                                    <span>
+                                        <strong class="sc-staff-main">{{ splitPersonNameAndTitles(resolveOfficialFullName(c.sipp_name, c.role)).main }}</strong><span v-if="splitPersonNameAndTitles(resolveOfficialFullName(c.sipp_name, c.role)).titles" class="sc-staff-titles">, {{ splitPersonNameAndTitles(resolveOfficialFullName(c.sipp_name, c.role)).titles }}</span>
+                                    </span>
+                                </span>
                             </td>
                             <td data-label="NIP" class="sc-mono">{{ c.sipp_nip || '—' }}</td>
                             <td data-label="Nomor WhatsApp">
@@ -1321,20 +1561,32 @@ function toggleCategoryAuditRules(categoryId, value) {
                     </div>
                 </div>
 
-                <div class="sc-flow-strip" aria-label="Alur otomatis harian bot">
-                    <div class="sc-flow-step">
-                        <span class="sc-flow-time sc-mono">08:00 WIB</span>
-                        <span class="sc-flow-desc">Kirim bukti PNG (Sidang, BHT &amp; Inzage) jika ada tunggakan.</span>
+                <div class="sc-flow-inline" aria-label="Ringkasan alur otomatis">
+                    <span>Otomatis <strong>08:00 &amp; 15:00 WIB</strong></span>
+                    <span aria-hidden="true">·</span>
+                    <span>Tuntas (0 temuan) langsung lapor &amp; lewati 15:00</span>
+                    <span aria-hidden="true">·</span>
+                    <span>Akhir pekan &amp; libur/cuti SKB otomatis senyap</span>
+                </div>
+
+                <!-- #16: Smart Midday Missed Slot Prompt -->
+                <div v-if="showMissedSlotBanner && primaryMissedSlot" class="sc-missed-slot-banner" role="status">
+                    <div class="sc-missed-slot-copy">
+                        <strong>Slot {{ primaryMissedSlot.time }} WIB hari ini terlewat</strong>
+                        <span>Tidak dikirim otomatis agar tidak spam di tengah hari. Kirim rekap pagi sekarang atau tunggu jadwal berikutnya ({{ overview?.nextAutoAction?.shortLabel || '15:00 WIB' }})?</span>
                     </div>
-                    <span class="sc-flow-arrow" aria-hidden="true">→</span>
-                    <div class="sc-flow-step is-clear">
-                        <span class="sc-flow-time">Jika Tuntas (0 Temuan)</span>
-                        <span class="sc-flow-desc">Kirim kartu hijau <strong>Tuntas</strong> seketika &amp; <strong>lewati 15:00</strong>.</span>
-                    </div>
-                    <span class="sc-flow-arrow" aria-hidden="true">→</span>
-                    <div class="sc-flow-step">
-                        <span class="sc-flow-time sc-mono">15:00 WIB</span>
-                        <span class="sc-flow-desc">Kirim pengingat sore hanya jika masih ada yang belum beres.</span>
+                    <div class="sc-btn-row">
+                        <button
+                            type="button"
+                            class="sc-btn sc-btn-sm sc-btn-primary"
+                            :disabled="adminWriteLocked"
+                            @click="emit('open-preview', { scope: primaryMissedSlot.scope, slotId: primaryMissedSlot.id })"
+                        >
+                            Pratinjau &amp; Kirim Sekarang
+                        </button>
+                        <button type="button" class="sc-btn sc-btn-sm sc-btn-ghost" @click="dismissedMissedBanner = true">
+                            Tunggu {{ overview?.nextAutoAction?.time || '15:00' }}
+                        </button>
                     </div>
                 </div>
 
@@ -1361,7 +1613,12 @@ function toggleCategoryAuditRules(categoryId, value) {
                 <div class="sc-mode-foot">
                     <div class="sc-mode-safeguard">
                         <Icon name="calendar" :size="14" />
-                        <span>Hanya hari kerja efektif · Sabtu, Minggu, Libur Nasional &amp; Cuti SKB otomatis senyap.</span>
+                        <span>
+                            Hanya hari kerja efektif · Sabtu, Minggu, Libur Nasional &amp; Cuti SKB otomatis senyap
+                            · <strong :class="overview?.holidaySummary?.needsNextYearUpdate ? 'is-warn-txt' : ''">
+                                SKB s.d. {{ overview?.holidaySummary?.coveredUntilYear || 2027 }}{{ overview?.holidaySummary?.needsNextYearUpdate ? ' (perlu update)' : ' ✓' }}
+                            </strong>
+                        </span>
                     </div>
                     <div class="sc-btn-row">
                         <button
@@ -1383,27 +1640,26 @@ function toggleCategoryAuditRules(categoryId, value) {
                 :refresh-key="plannerRefreshKey"
                 @toggle-custom-holiday="emit('toggle-custom-holiday', $event)"
                 @open-holidays="emit('open-holidays')"
+                @send-slot-now="slot => emit('open-preview', slot.scope)"
             />
 
-            <!-- Clean 5 Core Commands Guide Card -->
-            <section class="sc-card sc-mt" aria-label="Perintah bot WhatsApp">
-                <div class="sc-cmd-card-head">
-                    <div>
-                        <h2 class="sc-card-title">Bot 2-Arah · 5 Perintah Utama</h2>
-                        <p class="sc-card-desc">Cukup 5 perintah di grup WA, atau reply gambar bot dengan <strong>sudah</strong> / <strong>👍</strong>.</p>
-                    </div>
-                    <div class="sc-btn-row">
-                        <button type="button" class="sc-btn sc-btn-sm sc-btn-ghost" @click="copyBotGuide">
-                            {{ copiedKey === 'bot-guide' ? 'Panduan Disalin ✓' : 'Salin Panduan WA' }}
+            <!-- #11: Compact Collapsible 5 Core Commands Guide -->
+            <details class="sc-card sc-custom-drawer sc-mt" aria-label="Perintah bot WhatsApp">
+                <summary class="sc-custom-drawer-summary">
+                    <span>Bot 2-Arah · 5 Perintah Utama</span>
+                    <span class="sc-cmd-summary-tools" @click.stop>
+                        <span class="sc-meta-line">{{ localConfig.bot_commands_enabled ? 'Aktif' : 'Nonaktif' }}</span>
+                        <button type="button" class="sc-btn sc-btn-sm sc-btn-ghost" @click.stop="copyBotGuide">
+                            {{ copiedKey === 'bot-guide' ? 'Disalin ✓' : 'Salin Panduan' }}
                         </button>
-                        <label class="sc-toggle" aria-label="Aktifkan bot 2-arah">
+                        <label class="sc-toggle is-sm" aria-label="Aktifkan bot 2-arah" @click.stop>
                             <input v-model="localConfig.bot_commands_enabled" type="checkbox" class="sc-toggle-input" />
                             <span class="sc-toggle-track" aria-hidden="true"><span class="sc-toggle-knob" /></span>
                         </label>
-                    </div>
-                </div>
-
-                <div class="sc-core-cmd-grid">
+                    </span>
+                </summary>
+                <p class="sc-card-desc sc-mt-xs">Cukup 5 perintah di grup WA, atau reply gambar bot dengan <strong>sudah</strong> / <strong>👍</strong>.</p>
+                <div class="sc-core-cmd-grid sc-mt-xs">
                     <button
                         v-for="item in PRIMARY_BOT_COMMAND_DOCS"
                         :key="item.cmd"
@@ -1417,7 +1673,7 @@ function toggleCategoryAuditRules(categoryId, value) {
                         <span class="sc-core-cmd-desc">{{ item.desc }}</span>
                     </button>
                 </div>
-            </section>
+            </details>
 
             <!-- Collapsible Custom Hours & Advanced Options -->
             <details class="sc-card sc-custom-drawer sc-mt">
@@ -1474,6 +1730,49 @@ function toggleCategoryAuditRules(categoryId, value) {
                                     maxlength="160"
                                 />
                             </div>
+                            <label class="sc-field sc-mt-xs">
+                                <span>Toleransi susulan jika slot terlewat</span>
+                                <select v-model.number="localConfig.catchup_window_minutes" class="sc-input">
+                                    <option :value="30">30 menit (Standar — aman dari spam)</option>
+                                    <option :value="0">Matikan susulan (hanya kirim tepat di jam slot)</option>
+                                    <option :value="360">Susul otomatis sampai 6 jam setelah slot</option>
+                                </select>
+                            </label>
+                            <label class="sc-toggle-row">
+                                <span class="sc-toggle-text">Kirim maksimal 1 gambar ringkas (anti-tenggelam di grup)</span>
+                                <span class="sc-toggle">
+                                    <input v-model="localConfig.single_image_summary" type="checkbox" class="sc-toggle-input" />
+                                    <span class="sc-toggle-track" aria-hidden="true"><span class="sc-toggle-knob" /></span>
+                                </span>
+                            </label>
+                            <label class="sc-toggle-row">
+                                <span class="sc-toggle-text">Hapus pesan pagi otomatis saat kirim sore / Tuntas</span>
+                                <span class="sc-toggle">
+                                    <input v-model="localConfig.auto_replace_old_alert" type="checkbox" class="sc-toggle-input" />
+                                    <span class="sc-toggle-track" aria-hidden="true"><span class="sc-toggle-knob" /></span>
+                                </span>
+                            </label>
+                            <label class="sc-toggle-row">
+                                <span class="sc-toggle-text">Cukup reaksi ✅ saat balasan "sudah" sudah 0 temuan</span>
+                                <span class="sc-toggle">
+                                    <input v-model="localConfig.quiet_verify_reaction" type="checkbox" class="sc-toggle-input" />
+                                    <span class="sc-toggle-track" aria-hidden="true"><span class="sc-toggle-knob" /></span>
+                                </span>
+                            </label>
+                            <label class="sc-toggle-row">
+                                <span class="sc-toggle-text">Sisipkan 1 baris ringkas sisa Kemarin di pengingat pagi 08:00</span>
+                                <span class="sc-toggle">
+                                    <input v-model="localConfig.include_prev_summary_in_morning" type="checkbox" class="sc-toggle-input" />
+                                    <span class="sc-toggle-track" aria-hidden="true"><span class="sc-toggle-knob" /></span>
+                                </span>
+                            </label>
+                            <label class="sc-toggle-row">
+                                <span class="sc-toggle-text">Tolak DM dari nomor yang belum terdaftar di Kontak Pegawai</span>
+                                <span class="sc-toggle">
+                                    <input v-model="localConfig.dm_registered_only" type="checkbox" class="sc-toggle-input" />
+                                    <span class="sc-toggle-track" aria-hidden="true"><span class="sc-toggle-knob" /></span>
+                                </span>
+                            </label>
                         </div>
                     </div>
 
@@ -1616,9 +1915,17 @@ function toggleCategoryAuditRules(categoryId, value) {
                 </div>
             </section>
 
-            <section class="sc-card sc-mt">
-                <div class="sc-rule-group-head">
-                    <h2 class="sc-card-title">Riwayat Alarm WhatsApp</h2>
+            <details class="sc-card sc-custom-drawer sc-mt">
+                <summary class="sc-custom-drawer-summary">
+                    <span>Riwayat Alarm WhatsApp ({{ logs.length }})</span>
+                    <span class="sc-btn-row">
+                        <span v-if="latestLogBadge" class="sc-badge" :class="`is-${latestLogBadge.tone}`">
+                            Terakhir: {{ latestLogBadge.label }}
+                        </span>
+                        <span v-else class="sc-meta-line">Belum ada log</span>
+                    </span>
+                </summary>
+                <div class="sc-rule-group-head sc-mt">
                     <div v-if="logs.length > 0" class="sc-filters">
                         <div class="sc-seg-group" role="group" aria-label="Filter status riwayat alarm">
                             <button
@@ -1718,7 +2025,7 @@ function toggleCategoryAuditRules(categoryId, value) {
                         </tbody>
                     </table>
                 </div>
-            </section>
+            </details>
 
             <Transition name="sc-p3-drawer">
                 <div v-if="isConfigDirty" class="sc-sticky-save-bar" role="region" aria-label="Perubahan pengaturan belum disimpan">

@@ -1,21 +1,47 @@
 import { API_BASE } from './api.js'
 
 const PIN_STORAGE_KEY = 'sicepu_admin_pin'
+const PIN_REMEMBER_KEY = 'sicepu_admin_pin_8h'
 
 export function getStoredAdminPin() {
     try {
-        return sessionStorage.getItem(PIN_STORAGE_KEY) || ''
+        const sessionPin = sessionStorage.getItem(PIN_STORAGE_KEY) || ''
+        if (sessionPin) return sessionPin
     } catch {
-        return ''
+        // Ignore sessionStorage errors
     }
+    try {
+        const raw = localStorage.getItem(PIN_REMEMBER_KEY)
+        if (!raw) return ''
+        const parsed = JSON.parse(raw)
+        if (parsed?.pin && Number(parsed.expiresAt) > Date.now()) {
+            return String(parsed.pin)
+        }
+        localStorage.removeItem(PIN_REMEMBER_KEY)
+    } catch {
+        // Ignore storage errors
+    }
+    return ''
 }
 
-export function setStoredAdminPin(pin) {
+export function setStoredAdminPin(pin, { remember8h = false } = {}) {
     try {
         if (pin) sessionStorage.setItem(PIN_STORAGE_KEY, pin)
         else sessionStorage.removeItem(PIN_STORAGE_KEY)
     } catch {
         // Ignore storage errors in restricted environments.
+    }
+    try {
+        if (pin && remember8h) {
+            localStorage.setItem(
+                PIN_REMEMBER_KEY,
+                JSON.stringify({ pin, expiresAt: Date.now() + 8 * 3600000 })
+            )
+        } else if (!pin || !remember8h) {
+            localStorage.removeItem(PIN_REMEMBER_KEY)
+        }
+    } catch {
+        // Ignore storage errors
     }
 }
 
@@ -96,6 +122,10 @@ export function getWaStatus() {
 
 export function connectWa() {
     return request('/wa/connect', { method: 'POST', timeoutMs: 30000 })
+}
+
+export function reconnectWa() {
+    return request('/wa/reconnect', { method: 'POST', timeoutMs: 30000 })
 }
 
 export function logoutWa() {

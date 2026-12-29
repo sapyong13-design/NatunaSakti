@@ -1,0 +1,33 @@
+{
+  "profile_url": "https://www.pn-natuna.go.id/profil-pengadilan/profil-kepaniteraan",
+  "images": [
+    {
+      "name": "Hadry B., S.H.",
+      "file": "hadry.jpg",
+      "source": "https://www.pn-natuna.go.id/images/profil/pegawai/kepaniteraan/hadry.jpg",
+      "sha256": "88ee979507a59171e3b68d05c8b956e9f63374096787297d1c91cc151a52a977",
+      "bytes": 66269
+    },
+    {
+      "name": "Jhivo Wilanda, S.H.",
+      "file": "jhivo.png",
+      "source": "https://www.pn-natuna.go.id/images/profil/pegawai/kepaniteraan/jhivo.png",
+      "sha256": "7dc97b20196813fef08bc4a7ab202354f244325221ca22efb9fa53c5a82c0ad0",
+      "bytes": 287175
+    },
+    {
+      "name": "Ari Putra Utama, A.Md., A.B.",
+      "file": "ari.webp",
+      "source": "https://www.pn-natuna.go.id/images/profil/pegawai/kepaniteraan/ari.webp",
+      "sha256": "641f69c66943dd25de4733a88723f04e1dc90f934066c382e4ae21bf5e8eb69e",
+      "bytes": 36228
+    },
+    {
+      "name": "Marihod Tua Lubis, S.H.",
+      "file": "marihod.webp",
+      "source": "https://www.pn-natuna.go.id/images/profil/pegawai/kepaniteraan/marihod.webp",
+      "sha256": "820076b4bd7e08c8ecca8fa1edf25f3c78f831917adc73f553fcf8d95ab4354e",
+      "bytes": 68026
+    }
+  ]
+}

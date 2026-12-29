@@ -541,9 +541,73 @@ test('BHT due today / overdue renders red urgency emphasis, aligned action pills
     assert.ok(svg.includes('#991b1b')); // dark crimson heading/pill text
     assert.ok(svg.includes('#fff5f5')); // subtle crimson row tint
     assert.ok(svg.includes('#dc2626')); // solid red stamp & rail
-    assert.ok(svg.includes('DEADLINE HARI INI'));
-    assert.ok(svg.includes('DEADLINE HARI INI · 28 Des 2026'));
+    assert.ok(svg.includes('BHT DIINPUT · BATAS ARSIP'));
+    assert.ok(svg.includes('BATAS ARSIP HARI INI · 28 Des 2026'));
     assert.ok(svg.includes('Arsip SIPP'));
     assert.ok(svg.includes('Putus 18 Des 2026'));
     assert.equal(svg.includes('(batas s.d. 2026-12-28)'), false);
+});
+
+test('branded PNG card embeds NatunaSakti logo, summaryStrip, staff workload, case category badge, compact checklist, and next auto check footer', () => {
+    const svg = buildSiCepuCardSvg({
+        title: 'SI CEPU · Pagi',
+        subtitle: 'Sel, 29 Des 2026',
+        targetDate: '2026-12-29',
+        findingCount: 3,
+        caseCount: 2,
+        nextAutoCheckLabel: '15:00 WIB',
+        summaryStrip: [
+            { label: 'Sidang', value: '1/3 Lengkap · 2 Belum', tone: 'danger' },
+            { label: 'BHT & Inzage', value: '1 Perkara', tone: 'danger' },
+            { label: 'Total', value: '3 Temuan', tone: 'danger' }
+        ],
+        sections: [
+            {
+                kind: 'hearings',
+                title: 'Sidang Hari Ini',
+                rows: [
+                    {
+                        nomor_perkara: '19/Pdt.G/2026/PN Ntn',
+                        urutan: 5,
+                        jam: '13:00',
+                        ruangan: 'Cakra',
+                        agenda: 'Tanggapan Replik',
+                        severity: 'error',
+                        deadlineCountdown: 'URGENT < 6 jam',
+                        evidenceChips: [
+                            { label: 'BAS', ok: false },
+                            { label: 'Tunda', ok: false },
+                            { label: 'Dakwaan', ok: true }
+                        ],
+                        findings: [{ ruleLabel: 'E-Doc BAS', severity: 'error', detail: 'Belum diunggah' }],
+                        staff: { panitera: ['Ari Putra Utama, A.Md.'], jurusita: ['Hadry B'] }
+                    },
+                    {
+                        nomor_perkara: '61/Pid.B/2026/PN Ntn',
+                        urutan: 1,
+                        jam: '09:00',
+                        ruangan: 'Cakra',
+                        agenda: 'Putusan',
+                        severity: 'error',
+                        findings: [{ ruleLabel: 'Putusan', severity: 'error', detail: 'Amar belum diinput' }],
+                        staff: { panitera: ['Ari Putra Utama, A.Md.'], jurusita: [] }
+                    }
+                ]
+            }
+        ]
+    });
+
+    assert.ok(svg.includes('<image '));
+    assert.ok(svg.includes('data:image/png;base64,'));
+    assert.ok(svg.includes('NATUNASAKTI'));
+    assert.ok(svg.includes('1/3 Lengkap'));
+    assert.ok(svg.includes('Beban Aktif: Ari Putra Utama (2)'));
+    assert.ok(svg.includes('PERDATA'));
+    assert.ok(svg.includes('PIDANA'));
+    assert.ok(svg.includes('>BAS</text>'));
+    assert.ok(svg.includes('>Dakwaan</text>'));
+    assert.equal(svg.includes('✓'), false);
+    assert.equal(svg.includes('✗'), false);
+    assert.ok(svg.includes('URGENT &lt; 6 jam'));
+    assert.ok(svg.includes('Cek berikutnya: 15:00 WIB'));
 });

@@ -573,7 +573,7 @@ test('computeBhtSchedule and formatBhtMorningWhatsAppAlert compute per-track dea
     assert.equal(morningWa.caseCount, 2);
     assert.deepEqual(morningWa.mentions, ['6281299990000@s.whatsapp.net']);
     assert.ok(morningWa.text.includes('[BHT HARI INI]'));
-    assert.ok(morningWa.text.includes('[PASCA-BHT'));
+    assert.ok(morningWa.text.includes('✓ · SISA ARSIP/UNGGAH]'));
     assert.ok(morningWa.text.includes('Belum Waktunya BHT'));
     assert.ok(morningWa.text.includes('53/Pid.Sus/2026/PN Ntn'));
     assert.ok(morningWa.text.includes('60/Pid.B/2026/PN Ntn'));

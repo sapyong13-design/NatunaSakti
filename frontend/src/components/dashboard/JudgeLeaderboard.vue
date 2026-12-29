@@ -1,10 +1,36 @@
 <script setup>
 import { ref, watch, computed, inject } from 'vue'
 import { getJudgeLeaderboard, getPaniteraLeaderboard } from '../../lib/api'
-import { formatPersonName } from '../../lib/sicepuFormat'
+import { formatPersonName, splitPersonNameAndTitles } from '../../lib/sicepuFormat'
+import { getPersonInitials, resolveJudgePhotoUrl, resolveOfficialFullName, resolvePaniteraPhotoUrl } from '../../lib/judgePhotos'
 import AnimatedNumber from '../sicepu/AnimatedNumber.vue'
 
 const heroArtUrl = `${import.meta.env.BASE_URL}art/hero-judicial-cutout.png`
+const failedPhotoIds = ref(new Set())
+
+function displayPersonParts(rawName, role) {
+    const official = resolveOfficialFullName(rawName, role)
+    return splitPersonNameAndTitles(official)
+}
+
+function judgePhotoUrl(judge) {
+    const key = `hakim:${judge?.hakim_id ?? judge?.hakim_nama}`
+    if (failedPhotoIds.value.has(key)) return null
+    return resolveJudgePhotoUrl(judge?.hakim_nama, import.meta.env.BASE_URL)
+}
+
+function paniteraPhotoUrl(clerk) {
+    const key = `pp:${clerk?.panitera_id ?? clerk?.panitera_nama}`
+    if (failedPhotoIds.value.has(key)) return null
+    return resolvePaniteraPhotoUrl(clerk?.panitera_nama, import.meta.env.BASE_URL)
+}
+
+function markPhotoFailed(key) {
+    if (failedPhotoIds.value.has(key)) return
+    const next = new Set(failedPhotoIds.value)
+    next.add(key)
+    failedPhotoIds.value = next
+}
 
 const props = defineProps({ refreshKey: { type: String, default: null } })
 const now = new Date()
@@ -124,7 +150,20 @@ watch([roleTab, period, year, month, () => props.refreshKey], load, { immediate:
                                         </svg>
                                         <span>{{ idx + 1 }}</span>
                                     </span>
-                                    <span class="judge-person-name">{{ formatPersonName(judge.hakim_nama) }}</span>
+                                    <span class="judge-avatar" :class="idx < 3 ? `is-top-${idx + 1}` : ''">
+                                        <img
+                                            v-if="judgePhotoUrl(judge)"
+                                            :src="judgePhotoUrl(judge)"
+                                            :alt="`Foto ${formatPersonName(judge.hakim_nama)}`"
+                                            loading="lazy"
+                                            decoding="async"
+                                            @error="markPhotoFailed(`hakim:${judge.hakim_id ?? judge.hakim_nama}`)"
+                                        />
+                                        <span v-else class="judge-avatar-initials" aria-hidden="true">{{ getPersonInitials(judge.hakim_nama) }}</span>
+                                    </span>
+                                    <span class="judge-person-name" :title="resolveOfficialFullName(judge.hakim_nama, 'hakim')">
+                                        <span class="judge-person-main">{{ displayPersonParts(judge.hakim_nama, 'hakim').main }}</span><span v-if="displayPersonParts(judge.hakim_nama, 'hakim').titles" class="judge-person-titles">, {{ displayPersonParts(judge.hakim_nama, 'hakim').titles }}</span>
+                                    </span>
                                 </th>
                                 <td data-label="Ketua">{{ judge.ketua }}</td>
                                 <td data-label="Tunggal">{{ judge.tunggal }}</td>
@@ -146,7 +185,20 @@ watch([roleTab, period, year, month, () => props.refreshKey], load, { immediate:
                                         </svg>
                                         <span>{{ idx + 1 }}</span>
                                     </span>
-                                    <span class="judge-person-name">{{ formatPersonName(clerk.panitera_nama) }}</span>
+                                    <span class="judge-avatar" :class="idx < 3 ? `is-top-${idx + 1}` : ''">
+                                        <img
+                                            v-if="paniteraPhotoUrl(clerk)"
+                                            :src="paniteraPhotoUrl(clerk)"
+                                            :alt="`Foto ${formatPersonName(clerk.panitera_nama)}`"
+                                            loading="lazy"
+                                            decoding="async"
+                                            @error="markPhotoFailed(`pp:${clerk.panitera_id ?? clerk.panitera_nama}`)"
+                                        />
+                                        <span v-else class="judge-avatar-initials" aria-hidden="true">{{ getPersonInitials(clerk.panitera_nama) }}</span>
+                                    </span>
+                                    <span class="judge-person-name" :title="resolveOfficialFullName(clerk.panitera_nama, 'panitera')">
+                                        <span class="judge-person-main">{{ displayPersonParts(clerk.panitera_nama, 'panitera').main }}</span><span v-if="displayPersonParts(clerk.panitera_nama, 'panitera').titles" class="judge-person-titles">, {{ displayPersonParts(clerk.panitera_nama, 'panitera').titles }}</span>
+                                    </span>
                                 </th>
                                 <td data-label="Pidana">{{ clerk.pidana }}</td>
                                 <td data-label="Perdata">{{ clerk.perdata }}</td>
@@ -245,6 +297,19 @@ watch([roleTab, period, year, month, () => props.refreshKey], load, { immediate:
     gap: 12px;
     margin-bottom: 4px;
 }
+.judge-person-name {
+    min-width: 0;
+    line-height: 1.32;
+}
+.judge-person-main {
+    font-weight: 700;
+    color: var(--text);
+}
+.judge-person-titles {
+    font-weight: 600;
+    font-size: 0.84em;
+    color: var(--text-2);
+}
 h2 {
     font-family: var(--font-display);
     font-size: 1.45rem;
@@ -317,24 +382,26 @@ h2 {
 .judge-wipe-back-leave-to { opacity: 0; transform: translateX(6px); }
 p { margin: 6px 0; line-height: 1.5; }
 .judge-header p, .judge-notes, caption { font-size: 0.82rem; color: var(--text-2); }
-.judge-controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }
+.judge-controls { display: flex; flex-wrap: wrap; gap: 10px 12px; align-items: end; }
 label {
     display: flex;
     flex-direction: column;
-    gap: 4px;
-    font-size: 0.76rem;
+    gap: 5px;
+    font-size: 0.74rem;
     font-weight: 600;
-    color: var(--text-2);
+    letter-spacing: 0.01em;
+    color: var(--text-3);
 }
 select, input, .judge-reload-btn {
     height: 36px;
+    line-height: 1.25;
     font: inherit;
     font-size: 0.85rem;
     color: var(--text);
     background: var(--control-bg, var(--surface-2));
     border: 1px solid var(--control-border, var(--border));
     box-shadow: var(--control-shadow, none);
-    padding: 0 10px;
+    padding: 0 12px;
     border-radius: 8px;
     transition: border-color 150ms ease, background 150ms ease;
 }
@@ -403,6 +470,57 @@ tbody tr:last-child > * { border-bottom: 0; }
 .judge-rank-crest {
     flex: none;
     filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.28));
+}
+.judge-avatar {
+    position: relative;
+    flex: none;
+    width: 38px;
+    height: 38px;
+    border-radius: 999px;
+    overflow: hidden;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--surface-2);
+    border: 2px solid var(--border);
+    box-shadow: 0 2px 6px rgba(2, 12, 32, 0.14);
+    transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1), border-color 180ms ease;
+}
+.judge-avatar.is-top-1 { border-color: #f59e0b; box-shadow: 0 0 0 2px color-mix(in srgb, #f59e0b 28%, transparent); }
+.judge-avatar.is-top-2 { border-color: #94a3b8; }
+.judge-avatar.is-top-3 { border-color: #d97706; }
+tbody tr:hover .judge-avatar {
+    transform: scale(1.06);
+}
+.judge-avatar img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: 50% 18%;
+    display: block;
+}
+.judge-avatar-initials {
+    font-family: var(--font-display);
+    font-size: 0.78rem;
+    font-weight: 700;
+    color: var(--p3-text-accent, var(--accent));
+    letter-spacing: 0.02em;
+}
+@media (max-width: 640px) {
+    .judge-avatar {
+        width: 34px;
+        height: 34px;
+    }
+}
+@media (prefers-reduced-motion: reduce) {
+    .judge-avatar {
+        transition: none !important;
+        transform: none !important;
+    }
+}
+html.ns-reduced-motion .judge-avatar {
+    transition: none !important;
+    transform: none !important;
 }
 .judge-rank.is-top-1 {
     border-radius: 0;

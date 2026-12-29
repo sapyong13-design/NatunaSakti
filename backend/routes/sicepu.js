@@ -185,6 +185,17 @@ function createSiCepuRouter(sicepuService, whatsappService, runFullSync = null) 
         }
     });
 
+    router.post('/wa/reconnect', requireAdminPin, async (req, res) => {
+        try {
+            const status = typeof whatsappService.softReconnect === 'function'
+                ? await whatsappService.softReconnect()
+                : await whatsappService.connect();
+            res.json(status);
+        } catch (error) {
+            res.status(500).json({ error: error.message });
+        }
+    });
+
     router.post('/wa/pairing-code', requireAdminPin, async (req, res) => {
         try {
             const result = await whatsappService.requestPairingCode(req.body?.phone || '');

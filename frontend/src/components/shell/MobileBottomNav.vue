@@ -135,7 +135,7 @@ const isMenuRouteActive = computed(() => NAV_ITEMS.findIndex(item => isActive(it
         display: flex;
         justify-content: center;
         pointer-events: none;
-        transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+        transition: transform 240ms cubic-bezier(0.16, 1, 0.3, 1);
         transform: translateX(calc(var(--active-idx, 0) * 100%));
         z-index: 2;
     }
@@ -145,7 +145,6 @@ const isMenuRouteActive = computed(() => NAV_ITEMS.findIndex(item => isActive(it
         height: 2.5px;
         border-radius: 99px;
         background: var(--p3-cyan, #38bdf8);
-        box-shadow: 0 0 8px rgba(56, 189, 248, 0.8);
     }
 
     html.ns-reduced-motion .ns-bnav-indicator {

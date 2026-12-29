@@ -74,3 +74,44 @@ test('panitera leaderboard aggregates distinct cases by case type and active sta
     assert.equal(res.coverage.missing_clerk_rows, 1);
   } finally { db.close(); }
 });
+
+test('panitera leaderboard merges duplicate SIPP clerk IDs with same normalized name without double counting', () => {
+  const db = new Database(':memory:');
+  try {
+    ensureAssignmentSchema(db);
+    const jenisMap = new Map([['101', 'Pidana'], ['102', 'Perdata'], ['103', 'Pidana']]);
+    replacePaniteraAssignments(db, [
+      { id: 1, perkara_id: 101, tahapan_id: 10, tanggal_penetapan: '2026-03-01', urutan: 1, panitera_id: 71, panitera_nama: 'HADRY.B,S.H.', aktif: 'Y' },
+      { id: 2, perkara_id: 102, tahapan_id: 10, tanggal_penetapan: '2026-03-02', urutan: 1, panitera_id: 72, panitera_nama: 'HADRY B, S.H.', aktif: 'Y' },
+      { id: 3, perkara_id: 101, tahapan_id: 17, tanggal_penetapan: '2026-03-03', urutan: 1, panitera_id: 72, panitera_nama: 'HADRY B, S.H.', aktif: 'T' },
+      { id: 4, perkara_id: 103, tahapan_id: 10, tanggal_penetapan: '2026-03-04', urutan: 1, panitera_id: 71, panitera_nama: 'HADRY.B,SH', aktif: 'Y' }
+    ], jenisMap);
+    const res = getPaniteraLeaderboard(db, { period: 'monthly', year: '2026', month: '3' });
+    assert.equal(res.data.length, 1);
+    assert.equal(res.data[0].panitera_nama, 'HADRY B, S.H.');
+    assert.equal(res.data[0].pidana, 2);
+    assert.equal(res.data[0].perdata, 1);
+    assert.equal(res.data[0].total, 3);
+  } finally { db.close(); }
+});
+
+test('leaderboards preserve full academic titles from history over bare uppercase appointment rows', () => {
+  const db = new Database(':memory:');
+  try {
+    ensureAssignmentSchema(db);
+    replaceAssignments(db, [
+      { id: 1, perkara_id: 1, tahapan_id: 10, tanggal_penetapan: '2025-11-01', urutan: 1, jabatan_hakim_id: 1, jabatan_hakim_nama: 'Hakim Ketua', hakim_id: 10, hakim_nama: 'JOKO CIPTANTO, S.H., M.H.', aktif: 'Y' },
+      { id: 2, perkara_id: 2, tahapan_id: 10, tanggal_penetapan: '2026-03-01', urutan: 1, jabatan_hakim_id: 1, jabatan_hakim_nama: 'Hakim Ketua', hakim_id: 10, hakim_nama: 'JOKO CIPTANTO', aktif: 'Y' }
+    ]);
+    const judgeRes = getJudgeLeaderboard(db, { period: 'monthly', year: '2026', month: '3' });
+    assert.equal(judgeRes.data[0].hakim_nama, 'JOKO CIPTANTO, S.H., M.H.');
+
+    const jenisMap = new Map([['1', 'Pidana'], ['2', 'Pidana']]);
+    replacePaniteraAssignments(db, [
+      { id: 1, perkara_id: 1, tahapan_id: 10, tanggal_penetapan: '2025-11-01', urutan: 1, panitera_id: 50, panitera_nama: 'ARI PUTRA UTAMA, A.Md., A.B.', aktif: 'Y' },
+      { id: 2, perkara_id: 2, tahapan_id: 10, tanggal_penetapan: '2026-03-01', urutan: 1, panitera_id: 50, panitera_nama: 'ARI PUTRA UTAMA', aktif: 'Y' }
+    ], jenisMap);
+    const ppRes = getPaniteraLeaderboard(db, { period: 'monthly', year: '2026', month: '3' });
+    assert.equal(ppRes.data[0].panitera_nama, 'ARI PUTRA UTAMA, A.Md., A.B.');
+  } finally { db.close(); }
+});

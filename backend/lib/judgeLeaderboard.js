@@ -92,9 +92,31 @@ function assignmentRole(row) {
   return null;
 }
 
+function pickPreferredJudgeName(currentName, nextName) {
+  const a = String(currentName || '').trim();
+  const b = String(nextName || '').trim();
+  if (!a) return b;
+  if (!b) return a;
+  // Strongly prefer spellings that include academic titles (comma + dot / degree) over bare uppercase names.
+  const score = s => {
+    const hasComma = /,/.test(s) ? 10 : 0;
+    const hasCommaSpace = /, /.test(s) ? 3 : 0;
+    const hasTitle = /\b(S\.?H\.?|M\.?H\.?|M\.?Si\.?|M\.?Hum\.?|LL\.?M\.?|A\.?Pi\.?|S\.?E\.?|M\.?M\.?|Dr\.?|Ir\.)/i.test(s) ? 8 : 0;
+    const hasMixedCase = /[a-z]/.test(s.split(',')[0] || '') ? 2 : 0;
+    return hasComma + hasCommaSpace + hasTitle + hasMixedCase + (s.length / 1000);
+  };
+  return score(b) >= score(a) ? b : a;
+}
+
 function getJudgeLeaderboard(db, query = {}, now = new Date()) {
   const { period, y, m, start, end } = parseLeaderboardPeriod(query, now);
   const all = db.prepare('SELECT * FROM hakim_assignment ORDER BY tanggal_penetapan,id').all();
+  // Pre-scan all history so a bare current-month row still displays the judge's full titled name from SIPP.
+  const bestNameByJudgeId = new Map();
+  for (const row of all) {
+    if (!row.hakim_id || !String(row.hakim_nama || '').trim()) continue;
+    bestNameByJudgeId.set(row.hakim_id, pickPreferredJudgeName(bestNameByJudgeId.get(row.hakim_id), row.hakim_nama));
+  }
   const rows = all.filter(row => row.tanggal_penetapan >= start && row.tanggal_penetapan < end);
   const judges = new Map(), unknown = new Map();
   let counted = 0, missingJudge = 0;
@@ -108,9 +130,15 @@ function getJudgeLeaderboard(db, query = {}, now = new Date()) {
     }
     if (!row.hakim_id || !String(row.hakim_nama || '').trim()) { missingJudge++; continue; }
     counted++;
-    if (!judges.has(row.hakim_id)) judges.set(row.hakim_id, {hakim_id:row.hakim_id,hakim_nama:row.hakim_nama,ketua:new Set(),tunggal:new Set(),anggota1:new Set(),anggota2:new Set(),total:new Set()});
+    if (!judges.has(row.hakim_id)) {
+      judges.set(row.hakim_id, {
+        hakim_id: row.hakim_id,
+        hakim_nama: bestNameByJudgeId.get(row.hakim_id) || row.hakim_nama,
+        ketua: new Set(), tunggal: new Set(), anggota1: new Set(), anggota2: new Set(), total: new Set()
+      });
+    }
     const judge = judges.get(row.hakim_id);
-    judge.hakim_nama = row.hakim_nama; // Latest appointment spelling, same stable source ID.
+    judge.hakim_nama = bestNameByJudgeId.get(row.hakim_id) || pickPreferredJudgeName(judge.hakim_nama, row.hakim_nama);
     judge[role].add(row.perkara_id);
     judge.total.add(row.perkara_id);
   }
@@ -122,19 +150,52 @@ function getJudgeLeaderboard(db, query = {}, now = new Date()) {
       missing_date_rows:all.filter(r=>!r.tanggal_penetapan).length,unknown_roles:[...unknown.values()],all_pn_stages:true,includes_inactive:true} };
 }
 
+function normalizePaniteraKey(rawName, fallbackId) {
+  const beforeComma = String(rawName || '').split(',')[0] || '';
+  const cleaned = beforeComma
+    .replace(/\./g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+  return cleaned || `id:${fallbackId}`;
+}
+
+function pickPreferredPaniteraName(currentName, nextName) {
+  const a = String(currentName || '').trim();
+  const b = String(nextName || '').trim();
+  if (!a) return b;
+  if (!b) return a;
+  // Strongly prefer spellings with academic titles (comma + space) over cramped/bare names like "HADRY.B".
+  const score = s => {
+    const hasComma = /,/.test(s) ? 10 : 0;
+    const hasCommaSpace = /, /.test(s) ? 3 : 0;
+    const hasTitle = /\b(S\.?H\.?|M\.?H\.?|A\.?Md\.?|A\.?B\.?|S\.?E\.?|S\.?Sos\.?)/i.test(s) ? 8 : 0;
+    const spacedBase = /\./.test(s) && / /.test(s.split(',')[0] || '') ? 2 : 0;
+    return hasComma + hasCommaSpace + hasTitle + spacedBase + (s.length / 1000);
+  };
+  return score(b) >= score(a) ? b : a;
+}
+
 function getPaniteraLeaderboard(db, query = {}, now = new Date()) {
   const { period, y, m, start, end } = parseLeaderboardPeriod(query, now);
   const all = db.prepare('SELECT * FROM panitera_assignment ORDER BY tanggal_penetapan,id').all();
+  const bestNameByClerkKey = new Map();
+  for (const row of all) {
+    if (!row.panitera_id || !String(row.panitera_nama || '').trim()) continue;
+    const key = normalizePaniteraKey(row.panitera_nama, row.panitera_id);
+    bestNameByClerkKey.set(key, pickPreferredPaniteraName(bestNameByClerkKey.get(key), row.panitera_nama));
+  }
   const rows = all.filter(row => row.tanggal_penetapan >= start && row.tanggal_penetapan < end);
   const clerks = new Map();
   let counted = 0, missingClerk = 0;
   for (const row of rows) {
     if (!row.panitera_id || !String(row.panitera_nama || '').trim()) { missingClerk++; continue; }
     counted++;
-    if (!clerks.has(row.panitera_id)) {
-      clerks.set(row.panitera_id, {
+    const key = normalizePaniteraKey(row.panitera_nama, row.panitera_id);
+    if (!clerks.has(key)) {
+      clerks.set(key, {
         panitera_id: row.panitera_id,
-        panitera_nama: row.panitera_nama,
+        panitera_nama: bestNameByClerkKey.get(key) || row.panitera_nama,
         pidana: new Set(),
         perdata: new Set(),
         perikanan: new Set(),
@@ -143,8 +204,8 @@ function getPaniteraLeaderboard(db, query = {}, now = new Date()) {
         total: new Set()
       });
     }
-    const clerk = clerks.get(row.panitera_id);
-    clerk.panitera_nama = row.panitera_nama;
+    const clerk = clerks.get(key);
+    clerk.panitera_nama = bestNameByClerkKey.get(key) || pickPreferredPaniteraName(clerk.panitera_nama, row.panitera_nama);
     const jenis = String(row.jenis_perkara || '').trim();
     if (jenis === 'Pidana') clerk.pidana.add(row.perkara_id);
     else if (jenis === 'Perdata') clerk.perdata.add(row.perkara_id);

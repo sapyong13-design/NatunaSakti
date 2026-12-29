@@ -101,7 +101,21 @@ const navBadges = computed(() => {
             monitoring: { dot: 'warn', title: `${info.todayFindingsCases} temuan Si Cepu hari ini` }
         }
     }
-    return {}
+    if (info.botHealth === 'healthy') {
+        return {
+            'si-cepu': {
+                dot: 'success',
+                title: 'Bot WA Si Cepu aktif & sehat (0 temuan hari ini)'
+            },
+            monitoring: { dot: 'success', title: 'Bot WA Si Cepu aktif & sehat' }
+        }
+    }
+    return {
+        'si-cepu': {
+            dot: 'warn',
+            title: 'Bot WA Si Cepu mode pantau / belum terhubung'
+        }
+    }
 })
 
 watch(collapsed, val => {
@@ -136,6 +150,11 @@ function updateScrollState() {
     headerScrolled.value = maxY > 68
 }
 
+function syncTabVisibility() {
+    if (typeof document === 'undefined') return
+    document.documentElement.classList.toggle('ns-tab-hidden', Boolean(document.hidden))
+}
+
 watch(() => sicepuBadge.value?.waAlertReason, () => {
     waBannerDismissed.value = false
 })
@@ -157,6 +176,8 @@ onMounted(() => {
     window.addEventListener('scroll', updateScrollState, { passive: true })
     pageRef.value?.addEventListener('scroll', updateScrollState, { passive: true })
     mainRef.value?.addEventListener('scroll', updateScrollState, { passive: true })
+    syncTabVisibility()
+    document.addEventListener('visibilitychange', syncTabVisibility)
     void refreshSiCepuBadge()
     window.addEventListener('sicepu-updated', refreshSiCepuBadge)
     sicepuBadgeTimer = window.setInterval(() => {
@@ -187,6 +208,8 @@ onUnmounted(() => {
     if (mq) mq.removeEventListener('change', onMqChange)
     window.removeEventListener('scroll', updateScrollState)
     window.removeEventListener('sicepu-updated', refreshSiCepuBadge)
+    document.removeEventListener('visibilitychange', syncTabVisibility)
+    document.documentElement.classList.remove('ns-tab-hidden')
     pageRef.value?.removeEventListener('scroll', updateScrollState)
     mainRef.value?.removeEventListener('scroll', updateScrollState)
     if (sicepuBadgeTimer) clearInterval(sicepuBadgeTimer)
@@ -426,7 +449,7 @@ html.ns-reduced-motion .ns-route-guillotine {
 @media (max-width: 768px) {
     .ns-back-to-top {
         right: calc(14px + env(safe-area-inset-right, 0px));
-        bottom: calc(74px + env(safe-area-inset-bottom, 0px));
+        bottom: calc(80px + env(safe-area-inset-bottom, 0px));
     }
 }
 

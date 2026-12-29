@@ -43,6 +43,11 @@ class WhatsAppService {
         fastSendDelayMs = null,
         watchdogIntervalMs = 180000,
         versionCacheTtlMs = 24 * 3600 * 1000,
+        maxQueueSize = 50,
+        jobTtlMs = 90000,
+        textSendTimeoutMs = 15000,
+        imageSendTimeoutMs = 25000,
+        maxFastReconnectAttempts = 10,
         lidStore = null
     } = {}) {
         if (!authDir) throw new Error('authDir wajib diisi untuk WhatsAppService');
@@ -54,6 +59,11 @@ class WhatsAppService {
             : Math.max(0, Number(fastSendDelayMs) || 0);
         this.watchdogIntervalMs = Math.max(1000, Number(watchdogIntervalMs) || 180000);
         this.versionCacheTtlMs = Math.max(1000, Number(versionCacheTtlMs) || 24 * 3600 * 1000);
+        this.maxQueueSize = Math.max(5, Number(maxQueueSize) || 50);
+        this.jobTtlMs = Math.max(1000, Number(jobTtlMs) || 90000);
+        this.textSendTimeoutMs = Math.max(1000, Number(textSendTimeoutMs) || 15000);
+        this.imageSendTimeoutMs = Math.max(1000, Number(imageSendTimeoutMs) || 25000);
+        this.maxFastReconnectAttempts = Math.max(1, Number(maxFastReconnectAttempts) || 10);
         this.sock = null;
         this.status = 'idle';
         this.qrDataUrl = null;
@@ -66,6 +76,8 @@ class WhatsAppService {
         this.sessionConflict = false;
         this.connectedAt = null;
         this.updatedAt = null;
+        this.lastPingLatencyMs = null;
+        this.lastPingAt = null;
         this.reconnectTimer = null;
         this.watchdogTimer = null;
         this.reconnectAttempts = 0;
@@ -80,6 +92,11 @@ class WhatsAppService {
         this._drainingQueue = false;
         this._lastSendAt = 0;
         this._participantRefreshTimers = new Map();
+        this._groupMetadataCache = new Map();
+        this._groupsListCache = null;
+        this._groupsInFlight = null;
+        this._participantsCache = new Map();
+        this._participantsInFlight = new Map();
         this.lidToPhoneMap = new Map();
         this.lidStore = null;
         this._processedMessageIds = new Set();
@@ -188,10 +205,40 @@ class WhatsAppService {
         return phoneFromJid(primaryStr) || altPhone || (primaryBase ? this.lidToPhoneMap.get(primaryBase) || null : null);
     }
 
-    _enqueueSend(fn, { priority = 'normal' } = {}) {
+    _purgeExpiredQueueJobs(nowMs = Date.now(), forceRejectAll = false) {
+        const filterList = list => {
+            const kept = [];
+            for (const job of list) {
+                if (forceRejectAll || (nowMs - job.enqueuedAt) > job.ttlMs) {
+                    job.reject(new Error(forceRejectAll ? 'Antrean dibatalkan karena WhatsApp logout.' : 'Pesan antrean kadaluarsa sebelum sempat terkirim.'));
+                } else {
+                    kept.push(job);
+                }
+            }
+            return kept;
+        };
+        this._highPriorityQueue = filterList(this._highPriorityQueue);
+        this._bulkQueue = filterList(this._bulkQueue);
+    }
+
+    _enqueueSend(fn, { priority = 'normal', timeoutMs = null, ttlMs = null } = {}) {
+        const totalQueued = this._highPriorityQueue.length + this._bulkQueue.length;
+        if (totalQueued >= this.maxQueueSize) {
+            return Promise.reject(new Error(`Antrean kirim WhatsApp penuh (maks ${this.maxQueueSize} pesan).`));
+        }
         const isHigh = priority === 'high' || priority === 'fast';
+        const effectiveTimeout = timeoutMs != null ? Math.max(500, Number(timeoutMs)) : this.textSendTimeoutMs;
+        const effectiveTtl = ttlMs != null ? Math.max(500, Number(ttlMs)) : this.jobTtlMs;
         return new Promise((resolve, reject) => {
-            const job = { fn, isHigh, resolve, reject };
+            const job = {
+                fn,
+                isHigh,
+                enqueuedAt: Date.now(),
+                timeoutMs: effectiveTimeout,
+                ttlMs: effectiveTtl,
+                resolve,
+                reject
+            };
             if (isHigh) this._highPriorityQueue.push(job);
             else this._bulkQueue.push(job);
             void this._drainSendQueue();
@@ -206,6 +253,10 @@ class WhatsAppService {
                 const job = this._highPriorityQueue.length > 0
                     ? this._highPriorityQueue.shift()
                     : this._bulkQueue.shift();
+                if ((Date.now() - job.enqueuedAt) > job.ttlMs) {
+                    job.reject(new Error('Pesan antrean kadaluarsa sebelum sempat terkirim.'));
+                    continue;
+                }
                 const targetDelay = job.isHigh ? this.fastSendDelayMs : this.sendDelayMs;
                 if (targetDelay > 0 && this._lastSendAt > 0) {
                     const elapsed = Date.now() - this._lastSendAt;
@@ -213,12 +264,21 @@ class WhatsAppService {
                         await new Promise(resolve => setTimeout(resolve, targetDelay - elapsed));
                     }
                 }
+                let timer = null;
                 try {
-                    const res = await job.fn();
+                    const res = await Promise.race([
+                        Promise.resolve().then(() => job.fn()),
+                        new Promise((_, reject) => {
+                            timer = setTimeout(() => reject(new Error(`Batas waktu kirim WhatsApp habis (${Math.round(job.timeoutMs / 1000)}d)`)), job.timeoutMs);
+                            if (typeof timer.unref === 'function') timer.unref();
+                        })
+                    ]);
                     this._lastSendAt = Date.now();
                     job.resolve(res);
                 } catch (err) {
                     job.reject(err);
+                } finally {
+                    if (timer) clearTimeout(timer);
                 }
             }
         } finally {
@@ -271,13 +331,15 @@ class WhatsAppService {
 
     _scheduleGroupParticipantsRefresh(groupJid, delayMs = 2000) {
         if (!groupJid || !String(groupJid).endsWith('@g.us')) return;
+        this._groupMetadataCache.delete(groupJid);
+        this._participantsCache.delete(groupJid);
         const existing = this._participantRefreshTimers.get(groupJid);
         if (existing) clearTimeout(existing);
         const timer = setTimeout(async () => {
             this._participantRefreshTimers.delete(groupJid);
             if (!this.isConnected()) return;
             try {
-                await this.getGroupParticipants(groupJid);
+                await this.getGroupParticipants(groupJid, { force: true });
                 this._emitConnectionEvent({ type: 'group_participants_updated', groupJid });
             } catch (err) {
                 this.logger.warn('[SiCepu-WA] Gagal refresh anggota grup:', err.message);
@@ -285,6 +347,50 @@ class WhatsAppService {
         }, delayMs);
         if (typeof timer.unref === 'function') timer.unref();
         this._participantRefreshTimers.set(groupJid, timer);
+    }
+
+    _isValidCredsFile(filePath) {
+        try {
+            if (!fs.existsSync(filePath)) return false;
+            const raw = fs.readFileSync(filePath, 'utf8');
+            if (!raw || raw.trim().length < 20) return false;
+            const parsed = JSON.parse(raw);
+            return Boolean(parsed && typeof parsed === 'object' && !Array.isArray(parsed));
+        } catch {
+            return false;
+        }
+    }
+
+    _backupCredsSafe() {
+        const credsPath = path.join(this.authDir, 'creds.json');
+        const bakPath = path.join(this.authDir, 'creds.json.bak');
+        const tmpPath = path.join(this.authDir, 'creds.json.bak.tmp');
+        try {
+            if (!this._isValidCredsFile(credsPath)) return false;
+            fs.copyFileSync(credsPath, tmpPath);
+            fs.renameSync(tmpPath, bakPath);
+            return true;
+        } catch (err) {
+            try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch { /* ignore */ }
+            this.logger.warn('[SiCepu-WA] Gagal backup creds.json.bak:', err.message);
+            return false;
+        }
+    }
+
+    _healCredsIfCorrupt() {
+        const credsPath = path.join(this.authDir, 'creds.json');
+        const bakPath = path.join(this.authDir, 'creds.json.bak');
+        if (this._isValidCredsFile(credsPath)) return { healed: false };
+        if (!this._isValidCredsFile(bakPath)) return { healed: false };
+        try {
+            fs.mkdirSync(this.authDir, { recursive: true });
+            fs.copyFileSync(bakPath, credsPath);
+            this.logger.warn('[SiCepu-WA] creds.json rusak/hilang — dipulihkan otomatis dari creds.json.bak.');
+            return { healed: true };
+        } catch (err) {
+            this.logger.error('[SiCepu-WA] Gagal memulihkan creds.json.bak:', err.message);
+            return { healed: false, error: err.message };
+        }
     }
 
     setIncomingMessageHandler(handler) {
@@ -408,7 +514,15 @@ class WhatsAppService {
             disconnectCode: this.disconnectCode,
             sessionConflict: Boolean(this.sessionConflict || this.disconnectCode === 440 || this.disconnectCode === 401),
             connectedAt: this.connectedAt,
-            updatedAt: this.updatedAt
+            updatedAt: this.updatedAt,
+            reconnectAttempts: this.reconnectAttempts,
+            lastPingLatencyMs: this.lastPingLatencyMs,
+            lastPingAt: this.lastPingAt,
+            queueDepth: {
+                high: this._highPriorityQueue.length,
+                bulk: this._bulkQueue.length,
+                total: this._highPriorityQueue.length + this._bulkQueue.length
+            }
         };
     }
 
@@ -428,6 +542,7 @@ class WhatsAppService {
                 const makeWASocket = baileys.makeWASocket || baileys.default;
                 const { useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion } = baileys;
 
+                this._healCredsIfCorrupt();
                 const { state, saveCreds } = await useMultiFileAuthState(this.authDir);
                 const version = await this._resolveBaileysVersion(fetchLatestBaileysVersion);
 
@@ -449,14 +564,25 @@ class WhatsAppService {
                     logger: SILENT_LOGGER,
                     browser: ['NatunaSakti Si Cepu', 'Chrome', '1.0.0'],
                     syncFullHistory: false,
-                    markOnlineOnConnect: false
+                    markOnlineOnConnect: false,
+                    shouldIgnoreJid: jid => {
+                        const s = String(jid || '');
+                        return s === 'status@broadcast' || s.endsWith('@newsletter');
+                    },
+                    cachedGroupMetadata: async jid => {
+                        const entry = this._groupMetadataCache.get(jid);
+                        if (entry && (Date.now() - entry.at) < 5 * 60 * 1000) return entry.data;
+                        return undefined;
+                    }
                 });
 
                 this.sock = sock;
                 sock.ev.on('creds.update', () => {
-                    Promise.resolve(saveCreds()).catch(err => {
-                        this.logger.error('[SiCepu-WA] Gagal simpan creds:', err.message);
-                    });
+                    Promise.resolve(saveCreds())
+                        .then(() => this._backupCredsSafe())
+                        .catch(err => {
+                            this.logger.error('[SiCepu-WA] Gagal simpan creds:', err.message);
+                        });
                 });
 
                 sock.ev.on('messages.upsert', async ({ messages, type }) => {
@@ -594,7 +720,25 @@ class WhatsAppService {
                             return;
                         }
 
-                        const delayMs = Math.min(60000, 3000 * Math.pow(2, Math.min(this.reconnectAttempts, 5)));
+                        this._purgeExpiredQueueJobs();
+                        if (this.reconnectAttempts >= this.maxFastReconnectAttempts) {
+                            this._clearReconnectTimer();
+                            this._touch('disconnected', {
+                                qrDataUrl: null,
+                                qrGeneratedAt: null,
+                                lastError: `Gagal menyambung ulang ${this.reconnectAttempts}× berturut; watchdog akan mencoba berkala tiap ${Math.round(this.watchdogIntervalMs / 60000)} menit.`
+                            });
+                            this._emitConnectionEvent({
+                                type: 'disconnected',
+                                attempt: this.reconnectAttempts,
+                                delayMs: null,
+                                reason: reasonMsg
+                            });
+                            return;
+                        }
+                        const baseDelay = Math.min(60000, 3000 * Math.pow(2, Math.min(this.reconnectAttempts, 5)));
+                        const jitterFactor = 0.75 + Math.random() * 0.5;
+                        const delayMs = Math.max(1000, Math.round(baseDelay * jitterFactor));
                         this.reconnectAttempts += 1;
                         this._touch('disconnected', {
                             qrDataUrl: null,
@@ -675,6 +819,10 @@ class WhatsAppService {
         this.sessionConflict = false;
         this.pairingCode = null;
         this.pairingCodeAt = null;
+        this._groupsListCache = null;
+        this._participantsCache.clear();
+        this._groupMetadataCache.clear();
+        this._purgeExpiredQueueJobs(Date.now(), true);
         this._touch('idle', { qrDataUrl: null, me: null, connectedAt: null, lastError: null });
         return this.getStatus();
     }
@@ -730,52 +878,154 @@ class WhatsAppService {
         return this.connect();
     }
 
-    async listGroups() {
+    async softReconnect() {
+        this._clearReconnectTimer();
+        this._clearWatchdog();
+        this.sessionConflict = false;
+        this.disconnectCode = null;
+        this.lastError = null;
+        this.consecutivePingFailures = 0;
+        if (this.sock) {
+            try {
+                this.sock.ev?.removeAllListeners();
+                this.sock.end(new Error('soft_reconnect'));
+            } catch {
+                // ignore socket teardown errors
+            }
+            this.sock = null;
+        }
+        this.status = 'disconnected';
+        this.updatedAt = new Date().toISOString();
+        return this.connect();
+    }
+
+    async deleteGroupMessage(groupJid, messageKeyOrId) {
+        if (!this.isConnected() || !groupJid || !messageKeyOrId) {
+            return { deleted: false, reason: 'unavailable' };
+        }
+        let key = null;
+        if (typeof messageKeyOrId === 'string') {
+            const raw = messageKeyOrId.trim();
+            if (!raw) return { deleted: false, reason: 'empty_id' };
+            if (raw.startsWith('{')) {
+                try {
+                    const parsed = JSON.parse(raw);
+                    if (parsed?.key?.id) key = parsed.key;
+                    else if (parsed?.id) key = { remoteJid: groupJid, fromMe: true, id: parsed.id };
+                } catch {
+                    key = { remoteJid: groupJid, fromMe: true, id: raw };
+                }
+            } else {
+                key = { remoteJid: groupJid, fromMe: true, id: raw };
+            }
+        } else if (messageKeyOrId?.key?.id) {
+            key = messageKeyOrId.key;
+        } else if (messageKeyOrId?.id) {
+            key = { remoteJid: groupJid, fromMe: true, id: messageKeyOrId.id };
+        }
+        if (!key?.id) return { deleted: false, reason: 'invalid_key' };
+        try {
+            await this.sock.sendMessage(groupJid, { delete: { ...key, remoteJid: key.remoteJid || groupJid, fromMe: true } });
+            return { deleted: true, messageId: key.id };
+        } catch (err) {
+            this.logger.warn('[SiCepu-WA] Gagal menghapus pesan lama:', err.message);
+            return { deleted: false, error: err.message };
+        }
+    }
+
+    async listGroups({ force = false } = {}) {
         if (!this.isConnected()) {
             throw new Error('WhatsApp belum terhubung. Silakan scan QR terlebih dahulu.');
         }
-        const groups = await this.sock.groupFetchAllParticipating();
-        for (const g of Object.values(groups || {})) {
-            for (const p of g?.participants || []) {
-                this._rememberParticipantMapping(p?.id, p?.phoneNumber || p?.jid);
-                this._rememberParticipantMapping(p?.lid, p?.phoneNumber || p?.id);
-            }
+        const now = Date.now();
+        if (!force && this._groupsListCache && (now - this._groupsListCache.at) < 60000) {
+            return this._groupsListCache.data;
         }
-        return Object.values(groups || {})
-            .map(group => ({
-                jid: group.id,
-                name: group.subject || group.id,
-                participantCount: Array.isArray(group.participants) ? group.participants.length : 0
-            }))
-            .filter(group => typeof group.jid === 'string' && group.jid.endsWith('@g.us'))
-            .sort((a, b) => a.name.localeCompare(b.name, 'id'));
+        if (!force && this._groupsInFlight) {
+            return this._groupsInFlight;
+        }
+        const p = (async () => {
+            const groups = await this.sock.groupFetchAllParticipating();
+            for (const g of Object.values(groups || {})) {
+                if (g?.id) {
+                    this._groupMetadataCache.set(g.id, { at: Date.now(), data: g });
+                    while (this._groupMetadataCache.size > 200) {
+                        this._groupMetadataCache.delete(this._groupMetadataCache.keys().next().value);
+                    }
+                }
+                for (const pItem of g?.participants || []) {
+                    this._rememberParticipantMapping(pItem?.id, pItem?.phoneNumber || pItem?.jid);
+                    this._rememberParticipantMapping(pItem?.lid, pItem?.phoneNumber || pItem?.id);
+                }
+            }
+            const list = Object.values(groups || {})
+                .map(group => ({
+                    jid: group.id,
+                    name: group.subject || group.id,
+                    participantCount: Array.isArray(group.participants) ? group.participants.length : 0
+                }))
+                .filter(group => typeof group.jid === 'string' && group.jid.endsWith('@g.us'))
+                .sort((a, b) => a.name.localeCompare(b.name, 'id'));
+            this._groupsListCache = { at: Date.now(), data: list };
+            return list;
+        })();
+        this._groupsInFlight = p;
+        try {
+            return await p;
+        } finally {
+            if (this._groupsInFlight === p) this._groupsInFlight = null;
+        }
     }
 
-    async getGroupParticipants(groupJid) {
+    async getGroupParticipants(groupJid, { force = false } = {}) {
         if (!this.isConnected()) {
             throw new Error('WhatsApp belum terhubung. Silakan scan QR terlebih dahulu.');
         }
         if (typeof groupJid !== 'string' || !groupJid.endsWith('@g.us')) {
             throw new Error('ID grup WhatsApp tidak valid (harus berakhiran @g.us).');
         }
-        const metadata = await this.sock.groupMetadata(groupJid);
-        const participants = Array.isArray(metadata?.participants) ? metadata.participants : [];
-        return participants
-            .map(item => {
-                this._rememberParticipantMapping(item?.id, item?.phoneNumber || item?.jid);
-                this._rememberParticipantMapping(item?.lid, item?.phoneNumber || item?.id);
-                const rawPhoneJid = item?.phoneNumber || item?.id || '';
-                const phone = phoneFromJid(rawPhoneJid) || phoneFromJid(item?.id) || null;
-                return {
-                    id: item?.id || null,
-                    lid: item?.lid || null,
-                    jid: item?.phoneNumber || item?.id || null,
-                    phone,
-                    admin: item?.admin || null,
-                    name: item?.notify || item?.name || null
-                };
-            })
-            .filter(item => item.id || item.phone);
+        const now = Date.now();
+        const cached = this._participantsCache.get(groupJid);
+        if (!force && cached && (now - cached.at) < 120000) {
+            return cached.data;
+        }
+        if (!force && this._participantsInFlight.has(groupJid)) {
+            return this._participantsInFlight.get(groupJid);
+        }
+        const p = (async () => {
+            const metadata = await this.sock.groupMetadata(groupJid);
+            this._groupMetadataCache.set(groupJid, { at: Date.now(), data: metadata });
+            while (this._groupMetadataCache.size > 200) {
+                this._groupMetadataCache.delete(this._groupMetadataCache.keys().next().value);
+            }
+            const participants = Array.isArray(metadata?.participants) ? metadata.participants : [];
+            const mapped = participants
+                .map(item => {
+                    this._rememberParticipantMapping(item?.id, item?.phoneNumber || item?.jid);
+                    this._rememberParticipantMapping(item?.lid, item?.phoneNumber || item?.id);
+                    const rawPhoneJid = item?.phoneNumber || item?.id || '';
+                    const phone = phoneFromJid(rawPhoneJid) || phoneFromJid(item?.id) || null;
+                    return {
+                        id: item?.id || null,
+                        lid: item?.lid || null,
+                        jid: item?.phoneNumber || item?.id || null,
+                        phone,
+                        admin: item?.admin || null,
+                        name: item?.notify || item?.name || null
+                    };
+                })
+                .filter(item => item.id || item.phone);
+            this._participantsCache.set(groupJid, { at: Date.now(), data: mapped });
+            return mapped;
+        })();
+        this._participantsInFlight.set(groupJid, p);
+        try {
+            return await p;
+        } finally {
+            if (this._participantsInFlight.get(groupJid) === p) {
+                this._participantsInFlight.delete(groupJid);
+            }
+        }
     }
 
     async sendReaction(remoteJid, messageKey, emoji) {
@@ -811,7 +1061,7 @@ class WhatsAppService {
             if (!this.isConnected()) throw new Error('WhatsApp terputus saat mengantre kirim.');
             const result = await this.sock.sendMessage(groupJid, payload, sendOpts);
             return { messageId: result?.key?.id || null, rawMessage: result || null };
-        }, { priority: options?.priority || 'normal' });
+        }, { priority: options?.priority || 'normal', timeoutMs: this.textSendTimeoutMs });
     }
 
     async sendGroupImage(groupJid, imageBuffer, caption = '', mentions = [], options = {}) {
@@ -838,7 +1088,7 @@ class WhatsAppService {
             if (!this.isConnected()) throw new Error('WhatsApp terputus saat mengantre kirim.');
             const result = await this.sock.sendMessage(groupJid, payload, sendOpts);
             return { messageId: result?.key?.id || null, rawMessage: result || null };
-        }, { priority: options?.priority || 'normal' });
+        }, { priority: options?.priority || 'normal', timeoutMs: this.imageSendTimeoutMs });
     }
 
     async sendDirectMessage(phoneOrJid, text, options = {}) {
@@ -875,7 +1125,7 @@ class WhatsAppService {
                 caption: String(caption || '')
             });
             return { messageId: result?.key?.id || null, jid };
-        }, { priority: options?.priority || 'normal' });
+        }, { priority: options?.priority || 'normal', timeoutMs: this.imageSendTimeoutMs });
     }
 
     async ping() {
@@ -890,24 +1140,30 @@ class WhatsAppService {
             };
         }
         const t0 = Date.now();
+        let timer = null;
         try {
             const wsOpen = !this.sock?.ws || this.sock.ws.isOpen !== false;
             if (wsOpen && typeof this.sock?.sendPresenceUpdate === 'function') {
                 await Promise.race([
                     this.sock.sendPresenceUpdate('available'),
-                    new Promise((_, reject) =>
-                        setTimeout(() => reject(new Error('Batas waktu ping WA habis (6d)')), 6000)
-                    )
+                    new Promise((_, reject) => {
+                        timer = setTimeout(() => reject(new Error('Batas waktu ping WA habis (6d)')), 6000);
+                        if (typeof timer.unref === 'function') timer.unref();
+                    })
                 ]);
             }
+            const latencyMs = Math.max(1, Date.now() - t0);
+            this.lastPingLatencyMs = latencyMs;
+            this.lastPingAt = checkedAt;
             return {
                 ok: wsOpen,
                 connected: true,
-                latencyMs: Math.max(1, Date.now() - t0),
+                latencyMs,
                 checkedAt,
                 me: this.me
             };
         } catch (err) {
+            this.lastPingAt = checkedAt;
             return {
                 ok: false,
                 connected: this.isConnected(),
@@ -915,6 +1171,8 @@ class WhatsAppService {
                 checkedAt,
                 reason: err.message
             };
+        } finally {
+            if (timer) clearTimeout(timer);
         }
     }
 }

@@ -18,9 +18,89 @@ const MAX_PAGES = 5;
 const MAX_ROWS_PER_SECTION = 28;
 const DEFAULT_MAX_PAGE_HEIGHT_PX = 1480;
 const PNG_CACHE_MAX = 20;
+const PNG_CACHE_MAX_BYTES = 12 * 1024 * 1024;
 
 const FONT_DIR = path.join(__dirname, '../assets/fonts');
 const FONT_FILENAMES = ['Geist-Regular.ttf', 'Geist-SemiBold.ttf', 'Geist-Bold.ttf', 'GeistMono-Bold.ttf'];
+const LOGO_CANDIDATE_PATHS = [
+    path.join(__dirname, '../assets/brand-logo-icon.png'),
+    path.join(__dirname, '../../frontend/public/brand-logo-icon.png')
+];
+
+let cachedBrandLogoUri = null;
+function loadBrandLogoDataUri() {
+    if (cachedBrandLogoUri !== null) return cachedBrandLogoUri;
+    for (const candidate of LOGO_CANDIDATE_PATHS) {
+        try {
+            if (fs.existsSync(candidate)) {
+                const bytes = fs.readFileSync(candidate);
+                cachedBrandLogoUri = `data:image/png;base64,${bytes.toString('base64')}`;
+                return cachedBrandLogoUri;
+            }
+        } catch {
+            // Try next fallback candidate
+        }
+    }
+    cachedBrandLogoUri = '';
+    return cachedBrandLogoUri;
+}
+
+function detectCaseCategoryTag(nomorPerkara) {
+    const s = String(nomorPerkara || '');
+    if (/Pid\.Sus-Anak/i.test(s)) return { label: 'ANAK', bg: '#fce7f3', border: '#fbcfe8', color: '#9d174d' };
+    if (/Pid\.Sus-PRK|Pid\.Prk/i.test(s)) return { label: 'PERIKANAN', bg: '#e0f2fe', border: '#bae6fd', color: '#0369a1' };
+    if (/Pid/i.test(s)) return { label: 'PIDANA', bg: '#fee2e2', border: '#fecaca', color: '#b91c1c' };
+    if (/Pdt\.P/i.test(s)) return { label: 'PERMOHONAN', bg: '#ede9fe', border: '#ddd6fe', color: '#6d28d9' };
+    if (/Pdt/i.test(s)) return { label: 'PERDATA', bg: '#dcfce7', border: '#bbf7d0', color: '#15803d' };
+    return null;
+}
+
+function canonicalStaffKey(name) {
+    let cleaned = String(name || '')
+        .normalize('NFKC')
+        .toLowerCase()
+        .replace(/\s+/g, ' ')
+        .trim();
+    if (!cleaned) return '';
+    let prev = '';
+    while (cleaned !== prev) {
+        prev = cleaned;
+        cleaned = cleaned.replace(
+            /,?\s*\b(?:s\.?h\.?i?|m\.?h\.?i?|s\.?kom\.?|m\.?kom\.?|s\.?e\.?|m\.?m\.?|s\.?sos\.?|m\.?si\.?|m\.?kn\.?|c\.?m\.?c\.?|a\.?md\.?(?:\s*[a-z]{1,4}\.?)?|a\.?b\.?|s\.?i\.?p\.?|s\.?psi\.?|s\.?ap\.?|s\.?ag\.?|m\.?ag\.?|s\.?pd\.?|m\.?pd\.?|s\.?t\.?|m\.?t\.?|s\.?h\.?|m\.?h\.?)\b\.?\s*$/gi,
+            ''
+        );
+    }
+    return cleaned
+        .replace(/\b(h\.|hj\.|dr\.|drs\.|dra\.|ir\.|prof\.)\s*/gi, '')
+        .replace(/[.,]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
+function computeStaffWorkloadFromSections(sections = []) {
+    const counts = new Map();
+    const seenPerStaff = new Map();
+    for (const sec of sections) {
+        if (!sec || !Array.isArray(sec.rows)) continue;
+        if (['schedule', 'weekly_recap', 'case_detail', 'bht_upcoming', 'bht_completed', 'inzage_monitoring', 'inzage_completed'].includes(sec.kind)) continue;
+        for (const row of sec.rows) {
+            const caseKey = String(row?.nomor_perkara || '');
+            const ppList = Array.isArray(row?.staff?.panitera) ? row.staff.panitera.filter(Boolean) : [];
+            const jsList = Array.isArray(row?.staff?.jurusita) ? row.staff.jurusita.filter(Boolean) : [];
+            const staffList = ppList.length > 0 ? ppList : jsList;
+            for (const raw of staffList) {
+                const short = formatPersonShortName(raw);
+                if (!short) continue;
+                const key = canonicalStaffKey(raw) || short.toLowerCase();
+                if (!seenPerStaff.has(key)) seenPerStaff.set(key, new Set());
+                if (caseKey && seenPerStaff.get(key).has(caseKey)) continue;
+                if (caseKey) seenPerStaff.get(key).add(caseKey);
+                counts.set(key, { name: counts.get(key)?.name || short, count: (counts.get(key)?.count || 0) + 1 });
+            }
+        }
+    }
+    return Array.from(counts.values()).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'id'));
+}
 
 let resvgModule = null;
 let cachedFontBuffers = null;
@@ -28,6 +108,35 @@ let resvgInitPromise = null;
 let lastRendererError = null;
 const pngRenderCache = new Map();
 const pngPagesCache = new Map();
+let totalCacheBytes = 0;
+const rendererStats = {
+    cacheHits: 0,
+    cacheMisses: 0,
+    renderCount: 0,
+    totalRenderMs: 0
+};
+
+function _entryBytes(val) {
+    if (!val) return 0;
+    if (Array.isArray(val)) return val.reduce((s, item) => s + (item?.buffer?.length || 0), 0);
+    return val?.buffer?.length || 0;
+}
+
+function _stripSvgFromEntry(entry) {
+    if (!entry || typeof entry !== 'object') return entry;
+    const { svg: _drop, ...rest } = entry;
+    return rest;
+}
+
+function _evictOldestBytes() {
+    while (totalCacheBytes > PNG_CACHE_MAX_BYTES && (pngRenderCache.size > 0 || pngPagesCache.size > 0)) {
+        const targetMap = pngPagesCache.size >= pngRenderCache.size ? pngPagesCache : pngRenderCache;
+        const oldestKey = targetMap.keys().next().value;
+        if (oldestKey === undefined) break;
+        totalCacheBytes = Math.max(0, totalCacheBytes - _entryBytes(targetMap.get(oldestKey)));
+        targetMap.delete(oldestKey);
+    }
+}
 
 function _lruGet(map, key) {
     if (!map.has(key)) return null;
@@ -38,12 +147,19 @@ function _lruGet(map, key) {
 }
 
 function _lruSet(map, key, val, max = PNG_CACHE_MAX) {
-    if (map.has(key)) map.delete(key);
-    map.set(key, val);
+    if (map.has(key)) {
+        totalCacheBytes = Math.max(0, totalCacheBytes - _entryBytes(map.get(key)));
+        map.delete(key);
+    }
+    const cleanVal = Array.isArray(val) ? val.map(_stripSvgFromEntry) : _stripSvgFromEntry(val);
+    map.set(key, cleanVal);
+    totalCacheBytes += _entryBytes(cleanVal);
     while (map.size > max) {
         const oldest = map.keys().next().value;
+        totalCacheBytes = Math.max(0, totalCacheBytes - _entryBytes(map.get(oldest)));
         map.delete(oldest);
     }
+    _evictOldestBytes();
 }
 
 function _makeRenderKey(kind, payload, opts = {}) {
@@ -52,13 +168,34 @@ function _makeRenderKey(kind, payload, opts = {}) {
     hash.update('|');
     hash.update(JSON.stringify(opts || {}));
     hash.update('|');
-    hash.update(JSON.stringify(payload || {}));
+    // #16 Stabilize cache key across wall-clock minutes when SIPP timestamp hasn't changed
+    let stablePayload = payload || {};
+    if (stablePayload && typeof stablePayload === 'object' && stablePayload.sippCheckedAt) {
+        const { checkedAt: _ignoreClock, ...rest } = stablePayload;
+        stablePayload = rest;
+    }
+    hash.update(JSON.stringify(stablePayload));
     return hash.digest('hex');
+}
+
+function getRendererMetrics() {
+    const totalReq = rendererStats.cacheHits + rendererStats.cacheMisses;
+    return {
+        cacheHits: rendererStats.cacheHits,
+        cacheMisses: rendererStats.cacheMisses,
+        cacheHitRate: totalReq > 0 ? Math.round((rendererStats.cacheHits / totalReq) * 100) : 0,
+        renderCount: rendererStats.renderCount,
+        avgRenderMs: rendererStats.renderCount > 0 ? Math.round(rendererStats.totalRenderMs / rendererStats.renderCount) : 0,
+        cacheBytes: totalCacheBytes,
+        cacheEntries: pngRenderCache.size + pngPagesCache.size,
+        maxCacheBytes: PNG_CACHE_MAX_BYTES
+    };
 }
 
 function clearCardRenderCache() {
     pngRenderCache.clear();
     pngPagesCache.clear();
+    totalCacheBytes = 0;
 }
 
 function escapeHtml(value) {
@@ -224,9 +361,9 @@ function isBhtDeadlineTodayOrOverdue(row = {}, targetDate = '') {
             (row.stage === 'post_bht_upload' && hasDays && Number(rawDays) === 0)
         );
     const deadlineDate =
-        row.stage === 'post_bht_upload' && arsipDueDate
-            ? arsipDueDate
-            : (dueDate || arsipDueDate || '');
+        (cleanTarget && dueDate === cleanTarget) ? dueDate
+            : (cleanTarget && arsipDueDate === cleanTarget) ? arsipDueDate
+                : (row.stage === 'post_bht_upload' && arsipDueDate ? arsipDueDate : (dueDate || arsipDueDate || ''));
     return { isOverdue, isDueToday, deadlineDate };
 }
 
@@ -346,6 +483,7 @@ function buildImageAlertCaption({
     caseNumber = '',
     missingLabels = [],
     progressNote = '',
+    breakdownLabel = '',
     findingCount = 0,
     caseCount = 0,
     mentions = [],
@@ -427,10 +565,12 @@ function buildImageAlertCaption({
     } else if (Number(findingCount) > 0) {
         const progMatch = /(\d+)\s+dari\s+\d+\s+temuan\s+sudah/i.exec(String(progressNote || ''));
         const progSuffix = progMatch ? ` (${progMatch[1]} selesai sejak pagi)` : '';
+        const cleanBreakdown = String(breakdownLabel || '').trim();
+        const subjectText = cleanBreakdown ? `*${cleanBreakdown}*` : `*${caseCount} perkara*`;
         lines.push(
             isFollowUp
-                ? `Masih tersisa *${caseCount} perkara* (*${findingCount} poin*) belum update SIPP${progSuffix}.`
-                : `*${caseCount} perkara* (*${findingCount} poin*) belum update SIPP — rincian pada gambar.`
+                ? `Masih tersisa ${subjectText} (*${findingCount} poin*) belum update SIPP${progSuffix}.`
+                : `${subjectText} (*${findingCount} poin*) belum update SIPP — rincian pada gambar.`
         );
     } else {
         lines.push('Semua entri SIPP hari ini lengkap (0 temuan).');
@@ -491,7 +631,7 @@ function paginateCardPayload(
     } = {}
 ) {
     const sections = Array.isArray(cardPayload.sections) ? cardPayload.sections : [];
-    const trailingKinds = new Set(['bht_upcoming', 'inzage_monitoring', 'weekly_recap', 'case_detail']);
+    const trailingKinds = new Set(['bht_upcoming', 'bht_completed', 'inzage_monitoring', 'inzage_completed', 'weekly_recap', 'case_detail']);
     const tableSections = sections.filter(s => s && !trailingKinds.has(s.kind) && Array.isArray(s.rows) && s.rows.length > 0);
     const trailingSections = sections.filter(s => s && trailingKinds.has(s.kind) && Array.isArray(s.rows) && s.rows.length > 0);
 
@@ -798,8 +938,17 @@ function resolveCardStamp(sectionKind, row = {}, targetDate = '') {
     }
     if (sectionKind === 'bht') {
         const bhtMeta = isBhtDeadlineTodayOrOverdue(row, targetDate);
+        if (row.stage === 'post_bht_upload') {
+            if (Number(row.daysSinceBht) > 3) {
+                return { text: 'BHT DIINPUT · ARSIP LEWAT', tone: 'danger' };
+            }
+            if (bhtMeta.isDueToday) {
+                return { text: 'BHT DIINPUT · BATAS ARSIP', tone: 'danger' };
+            }
+            return { text: 'BHT DIINPUT · SISA TUGAS', tone: 'warn' };
+        }
         if (bhtMeta.isOverdue) {
-            return { text: `LEWAT BHT ${Math.abs(Number(row.daysUntilBht || 0))}H`, tone: 'danger' };
+            return { text: `BELUM BHT · LEWAT ${Math.abs(Number(row.daysUntilBht || 0))}H`, tone: 'danger' };
         }
         if (row.stage === 'bht_due_today') {
             return { text: 'BHT HARI INI', tone: 'danger' };
@@ -844,30 +993,34 @@ function buildSvgSection(section, x, topY, width, nextClipId, compactMode = fals
         return b.isOverdue || b.isDueToday;
     });
     const isUrgentSection = isDetention || hasUrgentBht;
-    const borderCol = isUrgentSection ? '#fca5a5' : '#cbd5e1';
-    const headBg = isUrgentSection ? '#fef2f2' : '#f1f5f9';
-    const headFg = isUrgentSection ? '#991b1b' : '#0f172a';
+    const isCompletedSection = section.kind === 'bht_completed' || section.kind === 'inzage_completed';
+    const isHearingSection = section.kind === 'hearings' || section.kind === 'schedule';
+    const borderCol = isCompletedSection ? '#a7f3d0' : isUrgentSection ? '#fca5a5' : isHearingSection ? '#bfdbfe' : '#cbd5e1';
+    const headBg = isCompletedSection ? '#ecfdf5' : isUrgentSection ? '#fef2f2' : isHearingSection ? '#eff6ff' : '#f1f5f9';
+    const headFg = isCompletedSection ? '#065f46' : isUrgentSection ? '#991b1b' : isHearingSection ? '#1e3a8a' : '#0f172a';
     const countLabel = section.totalCount != null
         ? section.totalCount
         : (section.kind === 'weekly_recap' ? (rows[0]?.ranking?.length || 0) : rows.length);
-    const countUnit = section.kind === 'schedule' ? 'sidang' : section.kind === 'weekly_recap' ? 'petugas' : 'perkara';
+    const countUnit = section.kind === 'schedule' ? 'sidang' : section.kind === 'weekly_recap' ? 'petugas' : isCompletedSection ? 'tuntas' : 'perkara';
 
     const secTitle = cleanSvgText(section.title || 'Ringkasan').toUpperCase();
     parts.push(`<rect x="${x}" y="${curY}" width="${width}" height="36" fill="${headBg}"/>`);
+    parts.push(`<rect x="${x}" y="${curY}" width="4" height="36" fill="${isCompletedSection ? '#10b981' : isUrgentSection ? '#dc2626' : isHearingSection ? '#2563eb' : '#475569'}"/>`);
     parts.push(`<line x1="${x}" y1="${curY + 36}" x2="${x + width}" y2="${curY + 36}" stroke="${borderCol}" stroke-width="1"/>`);
-    parts.push(`<text x="${x + 14}" y="${curY + 23}" font-family="Geist" font-size="12.5" font-weight="700" fill="${headFg}">${escapeHtml(secTitle)}</text>`);
+    parts.push(`<text x="${x + 16}" y="${curY + 23}" font-family="Geist" font-size="12.5" font-weight="700" fill="${headFg}">${escapeHtml(secTitle)}</text>`);
+    const pillPalette = isCompletedSection
+        ? { bg: '#d1fae5', border: '#6ee7b7', color: '#047857' }
+        : isUrgentSection
+            ? { bg: '#fee2e2', border: '#fca5a5', color: '#b91c1c' }
+            : { bg: '#dbeafe', border: '#bfdbfe', color: '#1d4ed8' };
     const cntPill = svgPill(0, 0, `${countLabel} ${countUnit}`, {
-        bg: isUrgentSection ? '#fee2e2' : '#dbeafe',
-        border: isUrgentSection ? '#fca5a5' : '#bfdbfe',
-        color: isUrgentSection ? '#b91c1c' : '#1d4ed8',
+        ...pillPalette,
         fontSize: 10.5,
         height: 21
     });
     parts.push(
         svgPill(x + width - cntPill.width - 14, curY + 7.5, `${countLabel} ${countUnit}`, {
-            bg: isUrgentSection ? '#fee2e2' : '#dbeafe',
-            border: isUrgentSection ? '#fca5a5' : '#bfdbfe',
-            color: isUrgentSection ? '#b91c1c' : '#1d4ed8',
+            ...pillPalette,
             fontSize: 10.5,
             height: 21
         }).svg
@@ -882,17 +1035,26 @@ function buildSvgSection(section, x, topY, width, nextClipId, compactMode = fals
         };
     };
 
-    // Pill sections (bht_upcoming / inzage_monitoring — only shown on dedicated scopes)
-    if (section.kind === 'bht_upcoming' || section.kind === 'inzage_monitoring') {
+    // Pill sections (bht_upcoming / bht_completed / inzage_monitoring / inzage_completed)
+    if (section.kind === 'bht_upcoming' || section.kind === 'bht_completed' || section.kind === 'inzage_monitoring' || section.kind === 'inzage_completed') {
         let px = x + 12;
         let py = curY + 12;
         const maxX = x + width - 12;
         for (const it of rows.slice(0, 12)) {
-            const ppTxt = it.ppName ? ` · PP: ${it.ppName}` : '';
-            const label = section.kind === 'bht_upcoming'
-                ? `${it.nomor_perkara} · ${it.minutasi ? 'Minutasi OK' : 'Belum minutasi'} · BHT ${it.dueDate || ''} (${Number(it.daysUntilBht || 0)}h lagi)${ppTxt}`
-                : `${it.nomor_perkara} · ${it.appealLevel || 'Banding'} · ${it.statusText || 'Masa Inzage'}${ppTxt}`;
-            const isDone = section.kind === 'inzage_monitoring' && it.stage === 'inzage_done';
+            const ppTxt = it.ppName ? ` · PP: ${formatPersonShortName(it.ppName)}` : '';
+            let label = '';
+            if (section.kind === 'bht_upcoming') {
+                label = `${it.nomor_perkara} · ${it.minutasi ? 'Minutasi OK' : 'Belum minutasi'} · BHT ${it.dueDate || ''} (${Number(it.daysUntilBht || 0)}h lagi)${ppTxt}`;
+            } else if (section.kind === 'bht_completed') {
+                const bhtTxt = it.tanggalBht ? `BHT ${formatCardIsoDate(it.tanggalBht)}` : 'BHT Diinput';
+                const arsipTxt = it.tanggalArsip ? ` · Arsip ${formatCardIsoDate(it.tanggalArsip)}` : (it.hasArsip ? ' · Arsip OK' : '');
+                label = `OK · ${it.nomor_perkara} · ${bhtTxt}${arsipTxt}${ppTxt}`;
+            } else if (section.kind === 'inzage_completed') {
+                label = `OK · ${it.nomor_perkara} · ${it.appealLevel || 'Banding'} · ${it.statusText || 'Sudah Inzage'}${ppTxt}`;
+            } else {
+                label = `${it.nomor_perkara} · ${it.appealLevel || 'Banding'} · ${it.statusText || 'Masa Inzage'}${ppTxt}`;
+            }
+            const isDone = section.kind === 'bht_completed' || section.kind === 'inzage_completed' || (section.kind === 'inzage_monitoring' && it.stage === 'inzage_done');
             const pillOpts = isDone
                 ? { bg: '#ecfdf5', border: '#a7f3d0', color: '#065f46', fontSize: 10.5, height: 22, weight: 600, padX: 8 }
                 : { bg: '#eff6ff', border: '#bfdbfe', color: '#1e3a8a', fontSize: 10.5, height: 22, weight: 600, padX: 8 };
@@ -903,6 +1065,11 @@ function buildSvgSection(section, x, topY, width, nextClipId, compactMode = fals
             }
             parts.push(svgPill(px, py, label, pillOpts).svg);
             px += p.width + 6;
+        }
+        if (rows.length > 12) {
+            py += 28;
+            parts.push(`<text x="${x + 14}" y="${py + 12}" font-family="Geist" font-size="10.5" fill="#475569">+${rows.length - 12} perkara lainnya di dashboard</text>`);
+            py -= 6;
         }
         return wrapSection(parts.join(''), py + 34 - topY);
     }
@@ -1051,7 +1218,7 @@ function buildSvgSection(section, x, topY, width, nextClipId, compactMode = fals
         const map = new Map();
         for (const row of visibleRows) {
             const owner = resolvePrimaryGroupOwner(row);
-            const gKey = `${owner.role}:${owner.name.toLowerCase()}`;
+            const gKey = `${owner.role}:${canonicalStaffKey(owner.name) || owner.name.toLowerCase()}`;
             if (!map.has(gKey)) {
                 map.set(gKey, { role: owner.role, name: owner.name, rows: [] });
             }
@@ -1122,13 +1289,15 @@ function buildSvgSection(section, x, topY, width, nextClipId, compactMode = fals
                 bg: stampBg, border: stampBorder, color: stampColor, fontSize: 9.5, height: 20, weight: 700, padX: 8
             }).svg);
 
-            // #18: Highlight core case number (56/Pid.Sus bold navy), mute suffix (/2026/PN Ntn)
+            // #18: Highlight core case number (56/Pid.Sus bold navy), mute suffix (/2026/PN Ntn) + #4 case type badge
             const caseParts = splitCaseNumberParts(row.nomor_perkara || '-');
             const coreFontSize = compactMode ? 13.5 : 14.5;
             const restFontSize = 11;
             const caseX = x + innerPadX + 4;
             const caseY = cy + 14.5;
+            let caseRightEst = caseX + Math.round(measureTextPx(caseParts.core, coreFontSize, true) * 1.02);
             if (caseParts.rest) {
+                caseRightEst += Math.round(measureTextPx(caseParts.rest, restFontSize, true) * 0.96);
                 rowParts.push(
                     `<text x="${caseX}" y="${caseY}" font-family="Geist Mono"><tspan font-size="${coreFontSize}" font-weight="700" fill="#1e3a8a">${escapeHtml(caseParts.core)}</tspan><tspan font-size="${restFontSize}" font-weight="400" fill="#64748b">${escapeHtml(caseParts.rest)}</tspan></text>`
                 );
@@ -1136,6 +1305,18 @@ function buildSvgSection(section, x, topY, width, nextClipId, compactMode = fals
                 rowParts.push(
                     `<text x="${caseX}" y="${caseY}" font-family="Geist Mono" font-size="${coreFontSize}" font-weight="700" fill="#1e3a8a">${escapeHtml(caseParts.core)}</text>`
                 );
+            }
+            const catTag = section.kind !== 'schedule' ? detectCaseCategoryTag(row.nomor_perkara) : null;
+            if (catTag) {
+                const tagPill = svgPill(0, 0, catTag.label, {
+                    bg: catTag.bg, border: catTag.border, color: catTag.color, fontSize: 8.8, height: 17, weight: 700, padX: 6
+                });
+                const tagX = caseRightEst + 8;
+                if (tagX + tagPill.width < stampX - 8) {
+                    rowParts.push(svgPill(tagX, cy + 1.5, catTag.label, {
+                        bg: catTag.bg, border: catTag.border, color: catTag.color, fontSize: 8.8, height: 17, weight: 700, padX: 6
+                    }).svg);
+                }
             }
             cy += compactMode ? 20 : 23;
 
@@ -1150,6 +1331,9 @@ function buildSvgSection(section, x, topY, width, nextClipId, compactMode = fals
                 }
                 if (row.ruangan && !compactMode) metaBits.push(formatCardRoomName(row.ruangan));
             } else {
+                if (section.kind === 'bht' && row.stage === 'post_bht_upload' && row.tanggalBht) {
+                    metaBits.push(`BHT ${formatCardIsoDate(row.tanggalBht)} OK`);
+                }
                 if (row.putusDate) metaBits.push(`Putus ${formatCardIsoDate(row.putusDate)}`);
                 else if (row.tanggal_putusan) metaBits.push(`Putus ${formatCardIsoDate(row.tanggal_putusan)}`);
                 else if (row.permohonanDate) metaBits.push(`${row.appealLevel || 'Banding'} ${formatCardIsoDate(row.permohonanDate)}`);
@@ -1193,12 +1377,65 @@ function buildSvgSection(section, x, topY, width, nextClipId, compactMode = fals
                 cy += agLines.slice(0, 2).length * 15.5 + 6;
             }
 
+            // #5 & #6: Compact inline vector checklist strip (hearings) + human countdown chip (zero missing font glyphs)
+            if (!compactMode && section.kind === 'hearings' && Array.isArray(row.evidenceChips) && row.evidenceChips.length > 0) {
+                const shownChips = row.evidenceChips.slice(0, 5);
+                let cx = x + innerPadX + 4;
+                const cyIcon = cy + 6.5;
+                let renderedChecklist = 0;
+                for (const ch of shownChips) {
+                    const lbl = cleanSvgText(ch?.label || '');
+                    if (!lbl) continue;
+                    const textW = Math.round(measureTextPx(lbl, 10.2, false) * 1.03);
+                    const chipW = 15 + textW;
+                    if (cx + chipW > x + innerPadX + innerW - 4 && renderedChecklist > 0) {
+                        cx = x + innerPadX + 4;
+                        cy += 18;
+                    }
+                    const ok = Boolean(ch.ok);
+                    const dotColor = ok ? '#059669' : '#dc2626';
+                    const txtColor = ok ? '#047857' : '#b91c1c';
+                    const iconY = cy + 6.5;
+                    rowParts.push(`<circle cx="${cx + 5.5}" cy="${iconY}" r="5.5" fill="${dotColor}"/>`);
+                    if (ok) {
+                        rowParts.push(`<polyline points="${cx + 3.1},${iconY} ${cx + 4.9},${iconY + 2} ${cx + 8.1},${iconY - 2}" fill="none" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>`);
+                    } else {
+                        rowParts.push(`<path d="M${cx + 3.6},${iconY - 1.9} L${cx + 7.4},${iconY + 1.9} M${cx + 7.4},${iconY - 1.9} L${cx + 3.6},${iconY + 1.9}" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round"/>`);
+                    }
+                    rowParts.push(`<text x="${cx + 14}" y="${cy + 10.2}" font-family="Geist" font-size="10.2" font-weight="700" fill="${txtColor}">${escapeHtml(lbl)}</text>`);
+                    cx += chipW + 10;
+                    renderedChecklist += 1;
+                }
+                if (row.deadlineCountdown) {
+                    const cdText = cleanSvgText(row.deadlineCountdown);
+                    const cdW = Math.round(measureTextPx(cdText, 9.6, false) * 1.04) + 12;
+                    if (cx + cdW > x + innerPadX + innerW - 4 && renderedChecklist > 0) {
+                        cx = x + innerPadX + 4;
+                        cy += 18;
+                    }
+                    rowParts.push(svgPill(cx, cy - 1.5, cdText, {
+                        bg: '#eff6ff', border: '#bfdbfe', color: '#1d4ed8', fontSize: 9.4, height: 17, weight: 700, padX: 6
+                    }).svg);
+                }
+                if (renderedChecklist > 0 || row.deadlineCountdown) {
+                    cy += 19;
+                }
+            } else if (!compactMode && row.deadlineCountdown && !(section.kind === 'bht' && bhtMeta && (bhtMeta.isOverdue || bhtMeta.isDueToday))) {
+                const cdPill = svgPill(x + innerPadX + 4, cy, row.deadlineCountdown, {
+                    bg: '#eff6ff', border: '#bfdbfe', color: '#1e40af', fontSize: 9.8, height: 18, weight: 700, padX: 7
+                });
+                rowParts.push(cdPill.svg);
+                cy += 23;
+            }
+
             // BHT Red Deadline Highlight Pill (when due today or overdue)
-            if (section.kind === 'bht' && bhtMeta && (bhtMeta.isOverdue || bhtMeta.isDueToday)) {
+            if (section.kind === 'bht' && bhtMeta && (bhtMeta.isOverdue || bhtMeta.isDueToday || (row.stage === 'post_bht_upload' && Number(row.daysSinceBht) > 3))) {
                 const datePart = bhtMeta.deadlineDate ? ` · ${formatCardIsoDate(bhtMeta.deadlineDate)}` : '';
-                const dlText = bhtMeta.isOverdue
-                    ? `LEWAT TENGGAT${datePart}`
-                    : `DEADLINE HARI INI${datePart}`;
+                const dlText = row.stage === 'post_bht_upload'
+                    ? (Number(row.daysSinceBht) > 3 ? `ARSIP LEWAT${datePart}` : `BATAS ARSIP HARI INI${datePart}`)
+                    : (bhtMeta.isOverdue
+                        ? `LEWAT TENGGAT${datePart}`
+                        : `DEADLINE HARI INI${datePart}`);
                 const dlPill = svgPill(x + innerPadX + 4, cy, dlText, {
                     bg: '#fee2e2', border: '#f87171', color: '#991b1b', fontSize: 10.5, height: 22, weight: 700, padX: 9
                 });
@@ -1310,11 +1547,15 @@ function buildSiCepuCardSvg(cardPayload = {}) {
     const snoozedItems = Array.isArray(cardPayload.snoozedItems) ? cardPayload.snoozedItems : [];
     const personalSummaryStrip = cleanSvgText(cardPayload.personalSummaryStrip || '');
     const ppSummaryBanner = cleanSvgText(cardPayload.ppSummaryBanner || '');
+    const prevWorkdayBanner = cleanSvgText(cardPayload.prevWorkdayBanner || '');
     const tomorrowPreview = cleanSvgText(cardPayload.tomorrowPreview || '');
     const allClearDetail = cleanSvgText(cardPayload.allClearDetail || '');
+    const nextAutoCheckLabel = cleanSvgText(cardPayload.nextAutoCheckLabel || '');
+    const logoDataUri = loadBrandLogoDataUri();
+    const hasLogo = Boolean(logoDataUri);
 
-    const heroH = 86;
-    const footerH = 34;
+    const heroH = 92;
+    const footerH = 36;
     const compactMode = Boolean(cardPayload.compactMode);
 
     const metaBitsHero = [];
@@ -1334,9 +1575,38 @@ function buildSiCepuCardSvg(cardPayload = {}) {
     const heroMetaLine = metaBitsHero.join('  ·  ');
 
     const bodyParts = [];
-    let bodyY = PAD + heroH + 14;
+    let bodyY = PAD + heroH + 12;
     const contentX = SX + 14;
     const contentW = SW - 28;
+
+    // #2: 1-row informative summary strip (Sidang / BHT & Inzage / Temuan)
+    const summaryStrip = Array.isArray(cardPayload.summaryStrip) ? cardPayload.summaryStrip.filter(Boolean) : [];
+    if (summaryStrip.length > 0) {
+        const stripH = 30;
+        bodyParts.push(`<rect x="${contentX}" y="${bodyY}" width="${contentW}" height="${stripH}" rx="8" fill="#f8fafc" stroke="#dbeafe" stroke-width="1"/>`);
+        const spans = [];
+        summaryStrip.slice(0, 4).forEach((item, idx) => {
+            if (idx > 0) spans.push(`<tspan fill="#94a3b8">   |   </tspan>`);
+            const valColor = item.tone === 'danger' ? '#b91c1c' : item.tone === 'ok' ? '#047857' : item.tone === 'warn' ? '#92400e' : '#1e3a8a';
+            spans.push(`<tspan font-weight="500" fill="#475569">${escapeHtml(cleanSvgText(item.label))}: </tspan><tspan font-weight="700" fill="${valColor}">${escapeHtml(cleanSvgText(item.value))}</tspan>`);
+        });
+        bodyParts.push(`<text x="${contentX + contentW / 2}" y="${bodyY + 19}" text-anchor="middle" font-family="Geist" font-size="11">${spans.join('')}</text>`);
+        bodyY += stripH + 8;
+    }
+
+    // #3: Compact per-staff active workload strip
+    const explicitWorkload = Array.isArray(cardPayload.staffWorkload) ? cardPayload.staffWorkload : null;
+    const staffWorkload = explicitWorkload ?? (findingCount > 0 ? computeStaffWorkloadFromSections(sections) : []);
+    if (staffWorkload.length > 0 && findingCount > 0) {
+        const topStaff = staffWorkload.slice(0, 4).map(s => `${cleanSvgText(s.name)} (${Number(s.count || 0)})`);
+        if (staffWorkload.length > 4) topStaff.push(`+${staffWorkload.length - 4} lainnya`);
+        const wlText = `Beban Aktif: ${topStaff.join(' · ')}`;
+        const wlLines = wrapSvgText(wlText, contentW - 24, 10.6, false);
+        const wlH = Math.max(24, wlLines.length * 14 + 10);
+        bodyParts.push(`<rect x="${contentX}" y="${bodyY}" width="${contentW}" height="${wlH}" rx="7" fill="#f1f5f9" stroke="#e2e8f0"/>`);
+        bodyParts.push(svgTextLines(wlLines.slice(0, 2), contentX + 12, bodyY + 15.5, 14, { fontSize: 10.6, weight: 600, fill: '#334155' }));
+        bodyY += wlH + 10;
+    }
 
     if (staleBanner) {
         const sLines = wrapSvgText(staleBanner, contentW - 28, 11.5, false);
@@ -1416,6 +1686,14 @@ function buildSiCepuCardSvg(cardPayload = {}) {
         bodyY += bh + 12;
     }
 
+    if (prevWorkdayBanner) {
+        const pvLines = wrapSvgText(prevWorkdayBanner, contentW - 24, 10.8, false);
+        const bh = Math.max(26, pvLines.length * 14 + 12);
+        bodyParts.push(`<rect x="${contentX}" y="${bodyY}" width="${contentW}" height="${bh}" rx="8" fill="#fffbeb" stroke="#fde68a"/>`);
+        bodyParts.push(svgTextLines(pvLines, contentX + 12, bodyY + 16.5, 14, { fontSize: 10.8, weight: 700, fill: '#92400e' }));
+        bodyY += bh + 10;
+    }
+
     if (tomorrowPreview) {
         const tLines = wrapSvgText(tomorrowPreview, contentW - 24, 11, false);
         const bh = Math.max(28, tLines.length * 15 + 12);
@@ -1452,13 +1730,19 @@ function buildSiCepuCardSvg(cardPayload = {}) {
         })
         .join('');
 
-    const footerRight = dashboardUrl || '';
-    const footerRightColor = '#1d4ed8';
-    const footerRightFam = 'Geist Mono';
+    const footerRight = dashboardUrl || 'NatunaSakti';
+    const footerRightColor = dashboardUrl ? '#1d4ed8' : '#475569';
+    const footerRightFam = dashboardUrl ? 'Geist Mono' : 'Geist';
 
+    const nextAutoBit = nextAutoCheckLabel ? `Cek berikutnya: ${nextAutoCheckLabel} · ` : '';
     const footerLeftText = findingCount > 0
-        ? `Reply gambar: "sudah" atau "sudah <no>" untuk cek ulang SIPP${totalPages > 1 ? ` · Hal ${pageNumber}/${totalPages}` : ''}`
-        : `NatunaSakti · Bukti Entri SIPP${totalPages > 1 ? ` · Halaman ${pageNumber}/${totalPages}` : ''}`;
+        ? `${nextAutoBit}Reply gambar: "sudah" atau "sudah <no>" untuk cek ulang SIPP${totalPages > 1 ? ` · Hal ${pageNumber}/${totalPages}` : ''}`
+        : `${nextAutoBit}NatunaSakti · Bukti Entri SIPP${totalPages > 1 ? ` · Hal ${pageNumber}/${totalPages}` : ''}`;
+
+    const heroTextX = hasLogo ? SX + 88 : SX + 18;
+    const logoSvg = hasLogo
+        ? `<rect x="${SX + 16}" y="${shellTop + 15}" width="58" height="58" rx="12" fill="rgba(255,255,255,0.10)" stroke="rgba(125,211,252,0.34)" stroke-width="1"/><image x="${SX + 19}" y="${shellTop + 18}" width="52" height="52" href="${logoDataUri}" preserveAspectRatio="xMidYMid meet"/>`
+        : '';
 
     return `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${totalH}" viewBox="0 0 ${W} ${totalH}">
@@ -1475,13 +1759,14 @@ function buildSiCepuCardSvg(cardPayload = {}) {
   <rect width="${W}" height="${totalH}" fill="#eef3fa"/>
   <g clip-path="url(#scShellClip)">
     <rect x="${SX}" y="${shellTop}" width="${SW}" height="${shellH}" fill="#ffffff"/>
-    <!-- Sleek Single-Banner Hero (No Duplicate KPI Strip) -->
+    <!-- Branded Single-Banner Hero with Official NatunaSakti Logo -->
     <rect x="${SX}" y="${shellTop}" width="${SW}" height="${heroH}" fill="url(#scHeroGrad)"/>
     <rect x="${SX}" y="${shellTop + heroH - 3}" width="${SW}" height="3" fill="#38bdf8"/>
-    <text x="${SX + 18}" y="${shellTop + 21}" font-family="Geist" font-size="9.5" font-weight="700" letter-spacing="0.7" fill="#7dd3fc">PN NATUNA KELAS II · SI CEPU</text>
-    <text x="${SX + 18}" y="${shellTop + 44}" font-family="Geist" font-size="18.5" font-weight="700" fill="#ffffff">${escapeHtml(title)}</text>
-    <text x="${SX + 18}" y="${shellTop + 62}" font-family="Geist" font-size="11.5" fill="#cbd5e1">${escapeHtml(subtitle)}</text>
-    ${heroMetaLine ? `<text x="${SX + 18}" y="${shellTop + 77}" font-family="Geist Mono" font-size="10.5" font-weight="700" fill="#bae6fd">${escapeHtml(heroMetaLine)}</text>` : ''}
+    ${logoSvg}
+    <text x="${heroTextX}" y="${shellTop + 23}" font-family="Geist" font-size="9.5" font-weight="700" letter-spacing="0.7" fill="#7dd3fc">PN NATUNA KELAS II · NATUNASAKTI · SI CEPU</text>
+    <text x="${heroTextX}" y="${shellTop + 47}" font-family="Geist" font-size="18.5" font-weight="700" fill="#ffffff">${escapeHtml(title)}</text>
+    <text x="${heroTextX}" y="${shellTop + 65}" font-family="Geist" font-size="11.5" fill="#cbd5e1">${escapeHtml(subtitle)}</text>
+    ${heroMetaLine ? `<text x="${heroTextX}" y="${shellTop + 81}" font-family="Geist Mono" font-size="10.5" font-weight="700" fill="#bae6fd">${escapeHtml(heroMetaLine)}</text>` : ''}
     ${heroBadgesSvg}
 
     <!-- Content -->
@@ -1557,7 +1842,8 @@ function getRendererStatus() {
         engine: 'resvg-wasm',
         fontsLoaded: existingFonts.length,
         fontFiles: existingFonts,
-        error: lastRendererError
+        error: lastRendererError,
+        metrics: getRendererMetrics()
     };
 }
 
@@ -1566,6 +1852,7 @@ async function closeRendererBrowser() {
 }
 
 async function renderSvgPayloadToPng(payload, { width = 760, deviceScaleFactor = 2 } = {}) {
+    const t0 = Date.now();
     const { Resvg, fontBuffers } = await initResvgRuntime();
     const svg = buildSiCepuCardSvg(payload);
     const targetWidth = Math.max(760, Math.round(Number(width || 760) * Math.min(2, Math.max(1, Number(deviceScaleFactor || 2)))));
@@ -1584,6 +1871,8 @@ async function renderSvgPayloadToPng(payload, { width = 760, deviceScaleFactor =
     const rendered = resvg.render();
     try {
         const buffer = Buffer.from(rendered.asPng());
+        rendererStats.renderCount += 1;
+        rendererStats.totalRenderMs += Math.max(1, Date.now() - t0);
         return {
             buffer,
             width: Number(rendered.width || targetWidth),
@@ -1606,7 +1895,11 @@ async function warmUpCardRenderer() {
 async function renderSiCepuCardPng(cardPayload, { width = 760, deviceScaleFactor = 2 } = {}) {
     const key = _makeRenderKey('single', cardPayload, { width, deviceScaleFactor });
     const cached = _lruGet(pngRenderCache, key);
-    if (cached) return { ...cached, cacheHit: true };
+    if (cached) {
+        rendererStats.cacheHits += 1;
+        return { ...cached, cacheHit: true };
+    }
+    rendererStats.cacheMisses += 1;
     const rendered = await renderSvgPayloadToPng(cardPayload, { width, deviceScaleFactor });
     _lruSet(pngRenderCache, key, rendered);
     return rendered;
@@ -1614,15 +1907,23 @@ async function renderSiCepuCardPng(cardPayload, { width = 760, deviceScaleFactor
 
 async function renderSiCepuCardPages(
     cardPayload,
-    { width = 760, deviceScaleFactor = 2, maxRowsPerPage = null, maxPages = MAX_PAGES } = {}
+    { width = 760, deviceScaleFactor = null, maxRowsPerPage = null, maxPages = MAX_PAGES } = {}
 ) {
-    const key = _makeRenderKey('pages', cardPayload, { width, deviceScaleFactor, maxRowsPerPage, maxPages });
-    const cached = _lruGet(pngPagesCache, key);
-    if (cached) return { pages: cached.map(p => ({ ...p, cacheHit: true })), cacheHit: true };
     const pagePayloads = paginateCardPayload(cardPayload, { maxRowsPerPage, maxPages });
+    // #18 Adaptive scale: 2x crisp on 1-2 pages, 1.5x faster/smaller on >2 page reports
+    const effectiveScale = deviceScaleFactor != null
+        ? Number(deviceScaleFactor)
+        : (pagePayloads.length > 2 ? 1.5 : 2);
+    const key = _makeRenderKey('pages', cardPayload, { width, deviceScaleFactor: effectiveScale, maxRowsPerPage, maxPages });
+    const cached = _lruGet(pngPagesCache, key);
+    if (cached) {
+        rendererStats.cacheHits += 1;
+        return { pages: cached.map(p => ({ ...p, cacheHit: true })), cacheHit: true };
+    }
+    rendererStats.cacheMisses += 1;
     const pages = [];
     for (const payload of pagePayloads) {
-        const rendered = await renderSvgPayloadToPng(payload, { width, deviceScaleFactor });
+        const rendered = await renderSvgPayloadToPng(payload, { width, deviceScaleFactor: effectiveScale });
         pages.push(rendered);
     }
     _lruSet(pngPagesCache, key, pages);
@@ -1641,6 +1942,7 @@ module.exports = {
     formatPersonShortName,
     splitCaseNumberParts,
     getRendererStatus,
+    getRendererMetrics,
     warmUpCardRenderer,
     clearCardRenderCache,
     paginateCardPayload,

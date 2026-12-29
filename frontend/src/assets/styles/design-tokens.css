@@ -13,6 +13,25 @@ body {
   color: var(--text);
 }
 
+:where(button, a, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--p3-cyan, var(--accent));
+  outline-offset: 2px;
+}
+
+button:not(:disabled):active {
+  transform: scale(0.985);
+}
+
+html.ns-reduced-motion button:not(:disabled):active {
+  transform: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  button:not(:disabled):active {
+    transform: none;
+  }
+}
+
 html[data-mode="dark"] {
   color-scheme: dark;
   scrollbar-color: rgba(148, 197, 255, 0.28) #070E1A;
@@ -135,13 +154,13 @@ html[data-mode="light"] {
   --p3-clear-grad: linear-gradient(125deg, #059669 0%, #0284c7 100%);
   --p3-danger-grad: linear-gradient(125deg, #dc2626 0%, #be123c 100%);
   --p3-ease: cubic-bezier(0.16, 1, 0.3, 1);
-  --cfa-stroke: rgba(29, 78, 216, 0.26);
-  --cfa-accent: rgba(3, 105, 161, 0.42);
-  --cfa-grid: rgba(29, 78, 216, 0.11);
-  --cfa-fill: rgba(29, 78, 216, 0.055);
-  --cfa-glow: rgba(14, 165, 233, 0.14);
-  --cfa-glow-mid: rgba(29, 78, 216, 0.055);
-  --cfa-opacity: 0.85;
+  --cfa-stroke: rgba(29, 78, 216, 0.30);
+  --cfa-accent: rgba(3, 105, 161, 0.48);
+  --cfa-grid: rgba(29, 78, 216, 0.13);
+  --cfa-fill: rgba(29, 78, 216, 0.065);
+  --cfa-glow: rgba(14, 165, 233, 0.16);
+  --cfa-glow-mid: rgba(29, 78, 216, 0.065);
+  --cfa-opacity: 0.90;
 }
 
 ::selection {
@@ -255,9 +274,20 @@ body::-webkit-scrollbar-thumb:hover,
   pointer-events: none;
 }
 
-@keyframes ns-caustic-drift {
-  from { transform: translate3d(-2%, 0, 0); }
-  to { transform: translate3d(3%, 1.5%, 0); }
+/* Pause all ambient SVG motion when tab is hidden or during theme View Transition (zero lag) */
+html.ns-tab-hidden .ns-svg-ambient,
+html.ns-tab-hidden .ns-svg-ambient-loop,
+html.ns-vt-theme .ns-svg-ambient,
+html.ns-vt-theme .ns-svg-ambient-loop,
+html.ns-vt-theme .sync-heading::after,
+html.ns-tab-hidden .sync-heading::after {
+  animation-play-state: paused !important;
+}
+
+@media (max-width: 768px) {
+  .ns-svg-ambient-loop {
+    animation: none !important;
+  }
 }
 
 /* ============ Sidebar (Desktop Collapsible 248px <-> 68px icon rail; Mobile Drawer) ============ */
@@ -951,7 +981,9 @@ html.ns-reduced-motion .ns-pop-leave-active {
   .ns-nav-item.is-active::after,
   .ns-telemetry-fill::after,
   .ns-radar-scan-active::before,
-  .ns-angled-stamp {
+  .ns-angled-stamp,
+  .ns-svg-ambient,
+  .ns-svg-ambient-loop {
     animation: none !important;
   }
 }
@@ -1159,7 +1191,9 @@ html.ns-reduced-motion .ns-radar-scan-active::before,
 html.ns-reduced-motion .ns-angled-stamp,
 html.ns-reduced-motion .ns-title-kinetic,
 html.ns-reduced-motion .ns-eyebrow-kinetic,
-html.ns-reduced-motion .ns-shard-arrow {
+html.ns-reduced-motion .ns-shard-arrow,
+html.ns-reduced-motion .ns-svg-ambient,
+html.ns-reduced-motion .ns-svg-ambient-loop {
   animation: none !important;
 }
 

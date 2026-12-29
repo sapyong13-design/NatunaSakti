@@ -38,11 +38,13 @@ const {
     computeStaffComplianceStats
 } = require('../lib/sicepuAudit');
 const {
+    MAX_PAGES,
     buildImageAlertCaption,
     compactHearingFindingsForCard,
     formatPersonCompact,
     formatPersonShortName,
     getRendererStatus,
+    getRendererMetrics,
     renderSiCepuCardPng,
     renderSiCepuCardPages
 } = require('../lib/sicepuCardRenderer');
@@ -138,6 +140,7 @@ function mapHearingToCardRow(h) {
         agenda: h.agenda || '',
         severity: hasCrit ? 'error' : 'warning',
         ageStamp: hasUrgent ? 'URGENT < 6 JAM' : hasCrit ? 'BELUM UPDATE' : 'PERLU CEK',
+        deadlineCountdown: hasUrgent ? 'URGENT < 6 jam' : '',
         evidenceChips: buildEvidenceChips(h.completed || [], findings),
         findings,
         staff: extractCardStaffNames(h.staffSummary, h.staff)
@@ -254,11 +257,32 @@ function mapBhtToCardRow(item) {
         tanggalBht: item.tanggal_bht || '',
         stage: item.stage,
         daysUntilBht: item.daysUntilBht,
+        daysSinceBht: item.daysSinceBht,
         ruleLabel: item.ruleLabel || '',
         dueDate: item.bhtDueDate || '',
         arsipDueDate: item.arsipDueDate || '',
         tasks: Array.isArray(item.tasks) ? item.tasks : [],
         staff: extractCardStaffNames(item.staffSummary, item.staff)
+    };
+}
+
+function mapBhtCompletedToCardRow(item) {
+    return {
+        nomor_perkara: item.nomor_perkara,
+        tanggalBht: item.tanggal_bht || '',
+        tanggalArsip: item.tanggal_masuk_arsip || '',
+        hasArsip: Boolean(item.hasArsip),
+        fullyComplete: item.fullyComplete !== false,
+        ppName: extractPrimaryPpName(item.staffSummary, item.staff)
+    };
+}
+
+function mapInzageCompletedToCardRow(item) {
+    return {
+        nomor_perkara: item.nomor_perkara,
+        appealLevel: item.appealLevel || 'Banding',
+        statusText: item.statusText || (item.notifyDate ? `Pemberitahuan ${formatShortIndoDate(item.notifyDate)}` : 'Sudah Inzage'),
+        ppName: extractPrimaryPpName(item.staffSummary, item.staff)
     };
 }
 
@@ -391,6 +415,7 @@ class SiCepuService {
         this.commandCooldowns = new Map();
         this.consecutiveSippFailures = 0;
         this.lastAdminAlertAt = new Map();
+        this.activeHealthAlerts = new Set();
         this.dmSentDailyKeys = new Set();
         this.groupMembershipError = null;
         this.waDisconnectedSinceMs = null;
@@ -401,6 +426,16 @@ class SiCepuService {
         this.mediaCircuitOpenUntilMs = 0;
         this._allClearDebounceTimer = null;
         this._prewarmedSlotKeys = new Set();
+        this._configCache = null;
+        this._configVersion = 0;
+        this._contactsCache = null;
+        this._contactsVersion = 0;
+        this._snapshotEvalCache = new Map();
+        this._auditEvalCache = null;
+        this._lastCheckByKey = new Map();
+        this._senderRateWindows = new Map();
+        this._commandsHandledDay = '';
+        this._commandsHandledToday = 0;
         this._ensureSchema();
         this._wireLidStore();
     }
@@ -702,10 +737,22 @@ class SiCepuService {
             throw new Error('PIN Admin saat ini salah.');
         }
         this.db.prepare('DELETE FROM sicepu_config WHERE key = ?').run(ADMIN_PIN_KEY);
+        this._configCache = null;
+        this._configVersion += 1;
         return this.getAdminPinStatus();
     }
 
     getConfig() {
+        if (this._configCache) {
+            return {
+                ...this._configCache,
+                custom_holidays: (this._configCache.custom_holidays || []).map(h => ({ ...h })),
+                rules: { ...this._configCache.rules },
+                audit_rules: { ...this._configCache.audit_rules },
+                slots: (this._configCache.slots || []).map(s => ({ ...s })),
+                tag_roles: [...(this._configCache.tag_roles || [])]
+            };
+        }
         const rows = this.db.prepare('SELECT key, value FROM sicepu_config WHERE key <> ?').all(ADMIN_PIN_KEY);
         const stored = {};
         for (const row of rows) {
@@ -715,7 +762,7 @@ class SiCepuService {
                 stored[row.key] = row.value;
             }
         }
-        return {
+        const resolved = {
             ...DEFAULT_CONFIG,
             include_audit_in_alarm: false,
             ...stored,
@@ -724,6 +771,10 @@ class SiCepuService {
                 : DEFAULT_CONFIG.hearing_grace_minutes,
             dm_escalation_enabled: Boolean(stored.dm_escalation_enabled),
             smart_quote_bump_morning: Boolean(stored.smart_quote_bump_morning),
+            auto_replace_old_alert: Boolean(stored.auto_replace_old_alert),
+            single_image_summary: Boolean(stored.single_image_summary),
+            quiet_verify_reaction: Boolean(stored.quiet_verify_reaction),
+            dm_registered_only: stored.dm_registered_only !== undefined ? Boolean(stored.dm_registered_only) : DEFAULT_CONFIG.dm_registered_only,
             paused_until_date: isValidIsoDate(stored.paused_until_date) ? stored.paused_until_date : '',
             pause_reason: String(stored.pause_reason || '').trim(),
             wa_offline_webhook_url: String(stored.wa_offline_webhook_url || '').trim(),
@@ -745,11 +796,23 @@ class SiCepuService {
             alarm_deadline_scope: VALID_ALARM_DEADLINE_SCOPES.has(stored.alarm_deadline_scope)
                 ? stored.alarm_deadline_scope
                 : DEFAULT_CONFIG.alarm_deadline_scope,
+            catchup_window_minutes: Number.isFinite(Number(stored.catchup_window_minutes))
+                ? Math.max(0, Math.min(480, Math.round(Number(stored.catchup_window_minutes))))
+                : DEFAULT_CONFIG.catchup_window_minutes,
             admin_it_phone: String(stored.admin_it_phone || '').trim(),
             rules: { ...DEFAULT_RULES, ...(stored.rules || {}) },
             audit_rules: { ...DEFAULT_AUDIT_RULES, ...(stored.audit_rules || {}) },
             slots: Array.isArray(stored.slots) ? stored.slots : DEFAULT_SLOTS.map(s => ({ ...s })),
             tag_roles: Array.isArray(stored.tag_roles) ? stored.tag_roles : [...DEFAULT_CONFIG.tag_roles]
+        };
+        this._configCache = resolved;
+        return {
+            ...resolved,
+            custom_holidays: resolved.custom_holidays.map(h => ({ ...h })),
+            rules: { ...resolved.rules },
+            audit_rules: { ...resolved.audit_rules },
+            slots: resolved.slots.map(s => ({ ...s })),
+            tag_roles: [...resolved.tag_roles]
         };
     }
 
@@ -764,10 +827,15 @@ class SiCepuService {
             'only_after_hearing_time',
             'send_clean_summary',
             'include_audit_in_alarm',
+            'include_prev_summary_in_morning',
             'notify_all_clear',
             'bot_commands_enabled',
             'dm_escalation_enabled',
             'smart_quote_bump_morning',
+            'auto_replace_old_alert',
+            'single_image_summary',
+            'quiet_verify_reaction',
+            'dm_registered_only',
             'weekly_recap_positive_metrics_enabled'
         ];
         for (const field of booleanFields) {
@@ -858,6 +926,14 @@ class SiCepuService {
                 throw new Error('Filter tenggat BHT/Inzage tidak valid (pilih due_today_only, due_and_overdue, atau all).');
             }
             next.alarm_deadline_scope = patch.alarm_deadline_scope;
+        }
+
+        if (patch.catchup_window_minutes !== undefined) {
+            const cw = Number(patch.catchup_window_minutes);
+            if (!Number.isInteger(cw) || cw < 0 || cw > 480) {
+                throw new Error('Batas toleransi susulan harus bilangan bulat 0–480 menit.');
+            }
+            next.catchup_window_minutes = cw;
         }
 
         if (patch.dashboard_url !== undefined) {
@@ -977,13 +1053,29 @@ class SiCepuService {
             }
         });
         tx();
+        this._configCache = null;
+        this._configVersion += 1;
+        this._snapshotEvalCache.clear();
+        this._auditEvalCache = null;
         return this.getConfig();
     }
 
     listContacts() {
-        return this.db
+        if (this._contactsCache) {
+            return this._contactsCache.map(c => ({ ...c }));
+        }
+        const rows = this.db
             .prepare('SELECT id, role, sipp_name, sipp_nip, phone, active, updated_at FROM sicepu_contacts ORDER BY role ASC, sipp_name ASC')
             .all();
+        this._contactsCache = rows;
+        return rows.map(c => ({ ...c }));
+    }
+
+    _invalidateContactsCache() {
+        this._contactsCache = null;
+        this._contactsVersion += 1;
+        this._snapshotEvalCache.clear();
+        this._auditEvalCache = null;
     }
 
     upsertContact({ role = 'panitera', sipp_name, sipp_nip = null, phone = '', active = true } = {}) {
@@ -1011,6 +1103,7 @@ class SiCepuService {
                     updated_at = excluded.updated_at`
             )
             .run(cleanRole, cleanName, cleanNip, cleanPhone, active ? 1 : 0, nowIso);
+        this._invalidateContactsCache();
         return this.db
             .prepare('SELECT id, role, sipp_name, sipp_nip, phone, active, updated_at FROM sicepu_contacts WHERE role = ? AND sipp_name = ?')
             .get(cleanRole, cleanName);
@@ -1045,6 +1138,7 @@ class SiCepuService {
             )
             .run(role, sippName, sippNip, phone, active, nowIso, existing.id);
 
+        this._invalidateContactsCache();
         return this.db
             .prepare('SELECT id, role, sipp_name, sipp_nip, phone, active, updated_at FROM sicepu_contacts WHERE id = ?')
             .get(existing.id);
@@ -1052,6 +1146,7 @@ class SiCepuService {
 
     deleteContact(id) {
         const result = this.db.prepare('DELETE FROM sicepu_contacts WHERE id = ?').run(Number(id));
+        if (result.changes > 0) this._invalidateContactsCache();
         return { deleted: result.changes > 0 };
     }
 
@@ -1092,6 +1187,7 @@ class SiCepuService {
         });
         tx();
 
+        this._invalidateContactsCache();
         return { updatedCount: prepared.length, contacts: this.listContacts() };
     }
 
@@ -1132,7 +1228,33 @@ class SiCepuService {
         });
         tx();
         this.lastPrunedDay = today;
+        this._pruneInMemoryCaches(now);
         return { skipped: false, snapshotsDeleted, logsDeleted, snoozesDeleted, statsDeleted, outboxDeleted, botMsgsDeleted };
+    }
+
+    _pruneInMemoryCaches(now = new Date()) {
+        const nowMs = now instanceof Date ? now.getTime() : Number(now || Date.now());
+        const today = todayJakarta(new Date(nowMs));
+        for (const [k, ts] of this.commandCooldowns.entries()) {
+            if (nowMs - Number(ts || 0) > 5 * 60000) this.commandCooldowns.delete(k);
+        }
+        for (const [k, item] of this.pendingRegistrations.entries()) {
+            if (!item || Number(item.expiresAt || 0) <= nowMs) this.pendingRegistrations.delete(k);
+        }
+        for (const [k, ts] of this.lastAdminAlertAt.entries()) {
+            if (nowMs - Number(ts || 0) > 48 * 3600000) this.lastAdminAlertAt.delete(k);
+        }
+        for (const k of this.dmSentDailyKeys) {
+            if (!String(k).startsWith(`${today}:`)) this.dmSentDailyKeys.delete(k);
+        }
+        for (const [k, hits] of this._senderRateWindows.entries()) {
+            const fresh = (hits || []).filter(t => nowMs - t < 120000);
+            if (fresh.length === 0) this._senderRateWindows.delete(k);
+            else this._senderRateWindows.set(k, fresh);
+        }
+        for (const [k, entry] of this._lastCheckByKey.entries()) {
+            if (nowMs - Number(entry?.atMs || 0) > 60000) this._lastCheckByKey.delete(k);
+        }
     }
 
     runWeeklyHousekeeping(now = new Date()) {
@@ -1439,6 +1561,113 @@ class SiCepuService {
         return result;
     }
 
+    _computeScheduleRuntimeStatus(now = new Date(), config = this.getConfig()) {
+        const today = todayJakarta(now);
+        const nowHHMM = currentTimeJakarta(now);
+        const toMin = val => {
+            const m = /^(\d{2}):(\d{2})$/.exec(String(val || ''));
+            return m ? Number(m[1]) * 60 + Number(m[2]) : NaN;
+        };
+        const formatCountdown = mins => {
+            if (!Number.isFinite(mins) || mins <= 0) return 'sebentar lagi';
+            const d = Math.floor(mins / 1440);
+            const h = Math.floor((mins % 1440) / 60);
+            const m = mins % 60;
+            const bits = [];
+            if (d > 0) bits.push(`${d} hari`);
+            if (h > 0) bits.push(`${h} jam`);
+            if (m > 0 && d === 0) bits.push(`${m} mnt`);
+            return bits.length ? `dalam ${bits.join(' ')}` : 'sebentar lagi';
+        };
+        const nowMin = toMin(nowHHMM);
+        const effectiveCatchUp = Number.isFinite(Number(config.catchup_window_minutes))
+            ? Math.max(0, Math.min(480, Math.round(Number(config.catchup_window_minutes))))
+            : 30;
+        const enabledSlots = (Array.isArray(config.slots) ? config.slots : [])
+            .filter(s => s && s.enabled && Number.isFinite(toMin(s.time)))
+            .sort((a, b) => String(a.time || '').localeCompare(String(b.time || '')));
+
+        const todayLogsBySlot = new Map();
+        try {
+            const rows = this.db
+                .prepare(
+                    `SELECT slot_id, status FROM sicepu_alert_logs
+                     WHERE target_date = ? AND trigger_type = 'scheduled' AND status IN ('sent', 'clean_skipped')`
+                )
+                .all(today);
+            for (const r of rows) todayLogsBySlot.set(r.slot_id, r.status);
+        } catch {
+            // ignore in minimal fixtures
+        }
+
+        const isTodayWorkday = this.isEffectiveWorkday(today, config);
+        const isTodayPaused = Boolean(config.paused_until_date && today <= config.paused_until_date);
+        const todayWeekday = new Date(`${today}T12:00:00Z`).getUTCDay();
+
+        const missedSlotsToday = [];
+        if (isTodayWorkday && !isTodayPaused && Number.isFinite(nowMin)) {
+            for (const slot of enabledSlots) {
+                if (Array.isArray(slot.days) && slot.days.length > 0 && !slot.days.includes(todayWeekday)) continue;
+                if (slot.scope === 'weekly_recap' && todayWeekday !== 5) continue;
+                const slotMin = toMin(slot.time);
+                if (nowMin > slotMin + effectiveCatchUp && !todayLogsBySlot.has(slot.id)) {
+                    missedSlotsToday.push({
+                        id: slot.id,
+                        time: slot.time,
+                        label: slot.label || slot.id,
+                        scope: slot.scope,
+                        passedMinutes: nowMin - slotMin
+                    });
+                }
+            }
+        }
+
+        let nextAutoAction = null;
+        if (config.enabled && config.auto_send_enabled && enabledSlots.length > 0 && Number.isFinite(nowMin)) {
+            for (let offset = 0; offset <= 14; offset += 1) {
+                const candidateDate = offset === 0 ? today : shiftIsoDate(today, offset);
+                if (!this.isEffectiveWorkday(candidateDate, config)) continue;
+                if (config.paused_until_date && candidateDate <= config.paused_until_date) continue;
+                const weekday = new Date(`${candidateDate}T12:00:00Z`).getUTCDay();
+                for (const slot of enabledSlots) {
+                    if (Array.isArray(slot.days) && slot.days.length > 0 && !slot.days.includes(weekday)) continue;
+                    if (slot.scope === 'weekly_recap' && weekday !== 5) continue;
+                    const slotMin = toMin(slot.time);
+                    if (offset === 0) {
+                        if (todayLogsBySlot.has(slot.id)) continue;
+                        if (slotMin <= nowMin) continue;
+                    }
+                    const minutesUntil = offset * 1440 + (slotMin - nowMin);
+                    const formattedDate = formatShortIndoDate(candidateDate);
+                    const countdownText = formatCountdown(minutesUntil);
+                    const isToday = offset === 0;
+                    const dayWord = isToday ? 'Hari ini' : offset === 1 ? 'Besok' : formattedDate;
+                    nextAutoAction = {
+                        date: candidateDate,
+                        time: slot.time,
+                        slotId: slot.id,
+                        slotLabel: slot.label || slot.id,
+                        scope: slot.scope,
+                        isToday,
+                        formattedDate,
+                        minutesUntil,
+                        countdownText,
+                        shortLabel: isToday ? `${slot.time} WIB` : `${dayWord} ${slot.time} WIB`,
+                        summaryText: `${dayWord}, ${slot.time} WIB (${countdownText})`
+                    };
+                    break;
+                }
+                if (nextAutoAction) break;
+            }
+        }
+
+        return {
+            catchupWindowMinutes: effectiveCatchUp,
+            nextAutoAction,
+            missedSlotsToday
+        };
+    }
+
     getBotSchedulePlan({ month = null, date = null, now = new Date() } = {}) {
         const today = todayJakarta(now);
         const validMonthParam = /^\d{4}-\d{2}$/.test(String(month || ''));
@@ -1608,6 +1837,16 @@ class SiCepuService {
         deadlines.hiddenFutureCount = hiddenDeadlinesCount;
         deadlines.hiddenDeadlinesCount = hiddenDeadlinesCount;
         deadlines.alarmDeadlineScope = alarmDeadlineScope;
+        const prevDeadlinesPlan = prevWorkday
+            ? this._buildDeadlinesForDate(rawSelectedAudit, prevWorkday, {
+                today: selectedDate,
+                scopeMode: alarmDeadlineScope
+            })
+            : { pendingCount: 0, completedCount: 0 };
+        const selectedBhtCompletedCount = (rawSelectedAudit.bhtCompleted || []).filter(
+            b => b && (b.bhtDueDate === selectedDate || b.tanggal_bht === selectedDate || b.tanggal_masuk_arsip === selectedDate)
+        ).length;
+        deadlines.bhtCompletedCount = selectedBhtCompletedCount;
 
         const deadlineParts = [];
         if (deadlines.detention.count > 0) deadlineParts.push(`${deadlines.detention.count} Tahanan`);
@@ -1634,6 +1873,14 @@ class SiCepuService {
         }
 
         const timeline = [];
+        const runtimeStatus = this._computeScheduleRuntimeStatus(now, config);
+        const nowHHMMPlan = currentTimeJakarta(now);
+        const toMinPlan = val => {
+            const m = /^(\d{2}):(\d{2})$/.exec(String(val || ''));
+            return m ? Number(m[1]) * 60 + Number(m[2]) : NaN;
+        };
+        const nowMinPlan = toMinPlan(nowHHMMPlan);
+        const effectiveCatchUpPlan = runtimeStatus.catchupWindowMinutes;
         const sortedSlots = [...activeSlots].sort((a, b) => String(a.time || '').localeCompare(String(b.time || '')));
         const offLabelText = selHoliday
             ? `${selHoliday.tipe === 'cuti' ? 'Cuti Bersama' : selHoliday.tipe === 'custom' ? 'Libur Lokal' : 'Libur Nasional'}: ${selHoliday.nama}`
@@ -1644,6 +1891,18 @@ class SiCepuService {
                 continue;
             }
             const actual = sentLogsBySlot.get(slot.id);
+            const slotMinPlan = toMinPlan(slot.time);
+            const isMissedToday = Boolean(
+                selectedDate === today &&
+                !actual &&
+                slot.enabled &&
+                selIsWorkday &&
+                !selIsPaused &&
+                Number.isFinite(nowMinPlan) &&
+                Number.isFinite(slotMinPlan) &&
+                nowMinPlan > slotMinPlan + effectiveCatchUpPlan &&
+                !(slot.scope === 'weekly_recap' && selWeekday !== 5)
+            );
             let status = 'skip_clean';
             let statusLabel = 'Senyap';
             let tone = 'muted';
@@ -1682,6 +1941,13 @@ class SiCepuService {
                 statusLabel = 'Dijeda';
                 tone = 'warn';
                 reason = `Mode jeda aktif (${config.pause_reason || 'sementara'}).`;
+            } else if (isMissedToday) {
+                status = 'missed';
+                statusLabel = 'Terlewat';
+                tone = 'warn';
+                reason = autoReady
+                    ? `Jam ${slot.time} sudah lewat >${effectiveCatchUpPlan} mnt (tidak dikirim otomatis agar tidak spam). Klik Kirim Sekarang bila ingin susulan.`
+                    : `Jam ${slot.time} sudah lewat hari ini (Mode Pantau aktif). Klik Kirim Sekarang untuk kirim manual.`;
             } else if (!autoReady) {
                 status = 'skip_disabled';
                 statusLabel = 'Mode Pantau';
@@ -1734,7 +2000,7 @@ class SiCepuService {
                         status = 'conditional';
                         statusLabel = 'Siaga H-1';
                         tone = 'warn';
-                        reason = `Cek sisa temuan sidang H-1 kerja (${formatShortIndoDate(prevWorkday)}, ${prevWorkdayHearingsCount} sidang); kirim hanya jika belum lengkap.`;
+                        reason = `Cek sisa H-1 kerja (${formatShortIndoDate(prevWorkday)}: ${prevWorkdayHearingsCount} sidang · ${prevDeadlinesPlan.pendingCount} BHT/Inzage); kirim hanya jika belum lengkap.`;
                         break;
                     case 'sidang_and_bht':
                         if (hCount > 0 || dCount > 0) {
@@ -1783,6 +2049,7 @@ class SiCepuService {
                 statusLabel,
                 tone,
                 reason,
+                isMissedToday,
                 canPreview: Boolean(selIsWorkday && slot.enabled),
                 previewMode: 'slot'
             });
@@ -1834,6 +2101,9 @@ class SiCepuService {
             botEnabled: Boolean(config.enabled),
             groupConfigured: Boolean(config.group_jid),
             alarmDeadlineScope,
+            catchupWindowMinutes: runtimeStatus.catchupWindowMinutes,
+            nextAutoAction: runtimeStatus.nextAutoAction,
+            missedSlotsToday: runtimeStatus.missedSlotsToday,
             auditCheckedAt,
             days,
             selectedDay: {
@@ -2198,6 +2468,24 @@ class SiCepuService {
         let cancelled = 0;
         for (const item of pending) {
             try {
+                // #12 Smart outbox replay: cancel stale queued reminders if today's findings are already clear
+                const scopeForItem = item.scope || null;
+                if (['today', 'sidang_and_bht', 'bht_morning'].includes(scopeForItem || 'sidang_and_bht')) {
+                    const previewCheck = this.previewAlert({
+                        targetDate: item.target_date,
+                        slotId: item.slot_id,
+                        scope: scopeForItem,
+                        now
+                    });
+                    if (Number(previewCheck?.findingCount || 0) === 0) {
+                        this.db.prepare(`UPDATE sicepu_outbox SET status = 'cancelled_already_clear', error = ? WHERE id = ?`).run(
+                            'Sudah tuntas sebelum WA tersambung kembali',
+                            item.id
+                        );
+                        cancelled += 1;
+                        continue;
+                    }
+                }
                 const outcome = await this.sendAlert({
                     targetDate: item.target_date,
                     slotId: item.slot_id,
@@ -2277,7 +2565,7 @@ class SiCepuService {
                 this.logger.warn('[SiCepu-FastCheck] Fallback ke runCheck:', err.message);
             }
         }
-        await this.runCheck({ dates: [today], trigger: 'command', now });
+        await this.runCheck({ dates: [today], trigger: 'command', force: true, now });
         return { mode: 'full_check' };
     }
 
@@ -2469,10 +2757,11 @@ class SiCepuService {
         });
         tx();
 
+        this._invalidateContactsCache();
         return { totalRead: rows.length, inserted, updated, contacts: this.listContacts() };
     }
 
-    async runCheck({ dates = null, trigger = 'manual', now = new Date() } = {}) {
+    async runCheck({ dates = null, trigger = 'manual', force = false, now = new Date() } = {}) {
         const today = todayJakarta(now);
         const prev = previousWorkday(today, this._isHolidayFn());
         const targetDates = Array.isArray(dates) && dates.length
@@ -2481,6 +2770,15 @@ class SiCepuService {
 
         if (targetDates.length === 0) {
             throw new Error('Tanggal pemeriksaan Si Cepu tidak valid.');
+        }
+
+        // #14 Short 10s freshness cache so simultaneous !cepu / sudah commands don't spawn duplicate Python SIPP queries
+        const checkKey = [...targetDates].sort().join(',');
+        if (!force && trigger === 'command') {
+            const recent = this._lastCheckByKey.get(checkKey);
+            if (recent && (Date.now() - recent.atMs) < 10000) {
+                return { ...recent.result, coalesced: true };
+            }
         }
 
         if (this.checkInFlight) {
@@ -2627,6 +2925,13 @@ class SiCepuService {
                 tx();
 
                 this.consecutiveSippFailures = 0;
+                if (this.activeHealthAlerts.has('sipp_fail')) {
+                    this.notifyAdminRecovered(
+                        'sipp_fail',
+                        '✅ *[Si Cepu · Pulih]*\nPembacaan database SIPP kembali normal.',
+                        { now }
+                    ).catch(() => {});
+                }
 
                 try {
                     const freshContacts = this.listContacts();
@@ -2646,7 +2951,11 @@ class SiCepuService {
                     allClearOutcome = await this.maybeSendAllClear(now);
                 }
 
-                return { trigger, checkedAt, dates: targetDates, results, auditSummary, allClearOutcome };
+                const finalResult = { trigger, checkedAt, dates: targetDates, results, auditSummary, allClearOutcome };
+                this._lastCheckByKey.set(checkKey, { atMs: Date.now(), result: finalResult });
+                this._snapshotEvalCache.clear();
+                this._auditEvalCache = null;
+                return finalResult;
             } catch (error) {
                 this.consecutiveSippFailures += 1;
                 if (this.consecutiveSippFailures >= 3) {
@@ -2694,6 +3003,7 @@ class SiCepuService {
             return { skipped: true, reason: 'rate_limited' };
         }
         this.lastAdminAlertAt.set(key, nowMs);
+        this.activeHealthAlerts.add(key);
         try {
             const res = await this.whatsappService.sendDirectMessage(adminPhone, String(message || ''));
             return { sent: true, messageId: res?.messageId || null, phone: adminPhone };
@@ -2701,6 +3011,13 @@ class SiCepuService {
             this.logger.warn('[SiCepu-Health] Gagal kirim DM ke Admin IT:', err.message);
             return { sent: false, error: err.message };
         }
+    }
+
+    async notifyAdminRecovered(key, message, { now = new Date() } = {}) {
+        if (!this.activeHealthAlerts.has(key)) return { skipped: true, reason: 'not_active_alert' };
+        this.activeHealthAlerts.delete(key);
+        this.lastAdminAlertAt.delete(key);
+        return this.notifyAdminHealth(`recovered:${key}`, message, { now, minIntervalMs: 0, allowOnOffDay: true });
     }
 
     async handleWhatsAppConnectionEvent(event = {}, now = new Date()) {
@@ -3023,17 +3340,25 @@ class SiCepuService {
     }
 
     _evaluateAuditSnapshot(config, contacts, now = new Date()) {
-        const row = this.db
-            .prepare('SELECT target_date, checked_at, payload_json, error FROM sicepu_audit_snapshots WHERE id = 1')
+        const today = todayJakarta(now);
+        const meta = this.db
+            .prepare('SELECT target_date, checked_at, error, LENGTH(payload_json) AS payload_len FROM sicepu_audit_snapshots WHERE id = 1')
             .get();
-        if (!row) {
+        if (!meta) {
             const empty = evaluateComprehensiveAudit({ groups: {} }, config.audit_rules, {
-                today: todayJakarta(now),
+                today,
                 currentTime: currentTimeJakarta(now),
                 isHolidayFn: this._isHolidayFn(config)
             });
             return { hasSnapshot: false, checkedAt: null, error: null, ...empty };
         }
+        const cacheKey = `${meta.checked_at}|${meta.error || ''}|${meta.payload_len || 0}|${today}|v${this._configVersion}|c${this._contactsVersion}`;
+        if (this._auditEvalCache && this._auditEvalCache.key === cacheKey) {
+            return this._auditEvalCache.value;
+        }
+        const row = this.db
+            .prepare('SELECT target_date, checked_at, payload_json, error FROM sicepu_audit_snapshots WHERE id = 1')
+            .get();
         let raw = { groups: {} };
         try {
             raw = JSON.parse(row.payload_json || '{"groups":{}}');
@@ -3041,13 +3366,14 @@ class SiCepuService {
             raw = { groups: {} };
         }
         const evaluated = evaluateComprehensiveAudit(raw, config.audit_rules, {
-            today: todayJakarta(now),
+            today,
             currentTime: currentTimeJakarta(now),
             isHolidayFn: this._isHolidayFn(config)
         });
         const caseMap = this._lookupLocalCaseIds([
             ...evaluated.byCase.map(c => c.nomor_perkara),
             ...(evaluated.bhtReminders || []).map(r => r.nomor_perkara),
+            ...(evaluated.bhtCompleted || []).map(r => r.nomor_perkara),
             ...(evaluated.bhtUpcoming || []).map(u => u.nomor_perkara),
             ...(evaluated.inzageReminders || []).map(z => z.nomor_perkara),
             ...(evaluated.inzageMonitoring || []).map(z => z.nomor_perkara),
@@ -3075,13 +3401,14 @@ class SiCepuService {
             items: enrichList(group.items)
         }));
         const bhtReminders = enrichList(evaluated.bhtReminders);
+        const bhtCompleted = enrichList(evaluated.bhtCompleted);
         const bhtUpcoming = enrichList(evaluated.bhtUpcoming);
         const inzageReminders = enrichList(evaluated.inzageReminders);
         const inzageMonitoring = enrichList(evaluated.inzageMonitoring);
         const detentionReminders = enrichList(evaluated.detentionReminders);
         const minutasiReminders = enrichList(evaluated.minutasiReminders);
         const appealReminders = enrichList(evaluated.appealReminders);
-        return {
+        const value = {
             hasSnapshot: true,
             targetDate: row.target_date,
             checkedAt: row.checked_at,
@@ -3091,6 +3418,7 @@ class SiCepuService {
             byCase,
             byRule,
             bhtReminders,
+            bhtCompleted,
             bhtUpcoming,
             inzageReminders,
             inzageMonitoring,
@@ -3098,14 +3426,17 @@ class SiCepuService {
             minutasiReminders,
             appealReminders
         };
+        this._auditEvalCache = { key: cacheKey, value };
+        return value;
     }
 
     _evaluateDateSnapshot(targetDate, config, contacts, now = new Date()) {
-        const row = this.db
-            .prepare('SELECT target_date, checked_at, payload_json, error FROM sicepu_snapshots WHERE target_date = ?')
+        const today = todayJakarta(now);
+        const meta = this.db
+            .prepare('SELECT target_date, checked_at, error, LENGTH(payload_json) AS payload_len FROM sicepu_snapshots WHERE target_date = ?')
             .get(targetDate);
 
-        if (!row) {
+        if (!meta) {
             return {
                 targetDate,
                 checkedAt: null,
@@ -3113,7 +3444,7 @@ class SiCepuService {
                 hasSnapshot: false,
                 hearings: [],
                 summary: evaluateHearingsSnapshot([], config.rules, {
-                    today: todayJakarta(now),
+                    today,
                     currentTime: currentTimeJakarta(now),
                     onlyAfterHearingTime: config.only_after_hearing_time,
                     hearingGraceMinutes: Number(config.hearing_grace_minutes ?? 30)
@@ -3121,6 +3452,15 @@ class SiCepuService {
             };
         }
 
+        const timeBucket = config.only_after_hearing_time ? currentTimeJakarta(now) : 'static';
+        const cacheKey = `${targetDate}|${meta.checked_at}|${meta.error || ''}|${meta.payload_len || 0}|${today}|${timeBucket}|v${this._configVersion}|c${this._contactsVersion}`;
+        if (this._snapshotEvalCache.has(cacheKey)) {
+            return this._snapshotEvalCache.get(cacheKey);
+        }
+
+        const row = this.db
+            .prepare('SELECT target_date, checked_at, payload_json, error FROM sicepu_snapshots WHERE target_date = ?')
+            .get(targetDate);
         let payload = { hearings: [] };
         try {
             payload = JSON.parse(row.payload_json || '{"hearings":[]}');
@@ -3129,7 +3469,7 @@ class SiCepuService {
         }
         const rawHearings = Array.isArray(payload.hearings) ? payload.hearings : [];
         const evaluated = evaluateHearingsSnapshot(rawHearings, config.rules, {
-            today: todayJakarta(now),
+            today,
             currentTime: currentTimeJakarta(now),
             onlyAfterHearingTime: config.only_after_hearing_time,
             hearingGraceMinutes: Number(config.hearing_grace_minutes ?? 30)
@@ -3143,7 +3483,7 @@ class SiCepuService {
             staffSummary: this._enrichStaffSummary(item.staff, matchPhone)
         }));
 
-        return {
+        const value = {
             targetDate,
             checkedAt: row.checked_at,
             error: row.error || null,
@@ -3151,6 +3491,11 @@ class SiCepuService {
             hearings: enriched,
             summary: evaluated.summary
         };
+        this._snapshotEvalCache.set(cacheKey, value);
+        while (this._snapshotEvalCache.size > 12) {
+            this._snapshotEvalCache.delete(this._snapshotEvalCache.keys().next().value);
+        }
+        return value;
     }
 
     getOverview(targetDate = null, now = new Date()) {
@@ -3168,25 +3513,23 @@ class SiCepuService {
         const alarmDeadlineScope = VALID_ALARM_DEADLINE_SCOPES.has(config.alarm_deadline_scope)
             ? config.alarm_deadline_scope
             : 'due_today_only';
-        const { auditEval: dailyAudit, hiddenCount: dailyHiddenCount } = this._filterAuditForAlarmScope(audit, {
-            targetDate: today,
+        const dailyDeadlines = this._buildDeadlinesForDate(audit, today, {
+            today,
             scopeMode: alarmDeadlineScope
         });
-        const dailyDeadlines = {
-            scopeMode: alarmDeadlineScope,
-            hiddenCount: dailyHiddenCount,
-            bhtReminders: dailyAudit?.bhtReminders || [],
-            inzageReminders: dailyAudit?.inzageReminders || [],
-            detentionReminders: dailyAudit?.detentionReminders || [],
-            minutasiReminders: dailyAudit?.minutasiReminders || [],
-            appealReminders: dailyAudit?.appealReminders || [],
-            totalCount:
-                (dailyAudit?.bhtReminders?.length || 0) +
-                (dailyAudit?.inzageReminders?.length || 0) +
-                (dailyAudit?.detentionReminders?.length || 0) +
-                (dailyAudit?.minutasiReminders?.length || 0) +
-                (dailyAudit?.appealReminders?.length || 0)
-        };
+        const prevDeadlines = this._buildDeadlinesForDate(audit, prev, {
+            today,
+            scopeMode: alarmDeadlineScope
+        });
+        const selectedDateDeadlines =
+            selectedDate === today
+                ? dailyDeadlines
+                : selectedDate === prev
+                    ? prevDeadlines
+                    : this._buildDeadlinesForDate(audit, selectedDate, {
+                        today,
+                        scopeMode: alarmDeadlineScope
+                    });
 
         const auditRawRow = this.db.prepare('SELECT payload_json FROM sicepu_audit_snapshots WHERE id = 1').get();
         let rawAudit = { groups: {} };
@@ -3200,9 +3543,15 @@ class SiCepuService {
         const staffCompliance = computeStaffComplianceStats(rawAudit, audit, contacts);
 
         const recentLogs = this.listLogs(30);
+        const runtimeStatus = this._computeScheduleRuntimeStatus(now, config);
         const waStatus = this.whatsappService
             ? this.whatsappService.getStatus()
             : { status: 'idle', connected: false, hasSession: false, qrDataUrl: null, me: null, lastError: null };
+
+        const coveredUntilYear = Math.max(2026, ...(holidayList.years || [2026]));
+        const curYearNum = Number(String(today).slice(0, 4));
+        const curMonthNum = Number(String(today).slice(5, 7));
+        const needsNextYearUpdate = curYearNum > coveredUntilYear || (curYearNum === coveredUntilYear && curMonthNum >= 12);
 
         return {
             selectedDate,
@@ -3210,15 +3559,21 @@ class SiCepuService {
             prevWorkday: prev,
             isTodayWorkday: this.isEffectiveWorkday(today, config),
             todayHoliday: this.getHolidayInfo(today, config),
+            catchupWindowMinutes: runtimeStatus.catchupWindowMinutes,
+            nextAutoAction: runtimeStatus.nextAutoAction,
+            missedSlotsToday: runtimeStatus.missedSlotsToday,
             holidaySummary: {
                 total: holidayList.counts.total,
                 customCount: holidayList.counts.custom,
-                nextHoliday: holidayList.nextHoliday
+                nextHoliday: holidayList.nextHoliday,
+                coveredUntilYear,
+                needsNextYearUpdate
             },
             currentTimeWib: currentTimeJakarta(now),
             snapshot,
             audit,
             dailyDeadlines,
+            selectedDateDeadlines,
             auditCategories: AUDIT_CATEGORIES,
             auditRuleMeta: AUDIT_RULE_META,
             staffCompliance,
@@ -3226,15 +3581,29 @@ class SiCepuService {
             datesSummary: {
                 today: {
                     targetDate: today,
+                    formattedDate: formatShortIndoDate(today),
                     hasSnapshot: todayEval.hasSnapshot,
                     checkedAt: todayEval.checkedAt,
-                    ...todayEval.summary
+                    ...todayEval.summary,
+                    bhtPendingCount: dailyDeadlines.bhtPendingCount,
+                    bhtCompletedCount: dailyDeadlines.bhtCompletedCount,
+                    bhtTotalCount: dailyDeadlines.bhtTotalCount,
+                    deadlinePendingCount: dailyDeadlines.pendingCount,
+                    deadlineCompletedCount: dailyDeadlines.completedCount,
+                    deadlineTotalCount: dailyDeadlines.pendingCount + dailyDeadlines.completedCount
                 },
                 prevWorkday: {
                     targetDate: prev,
+                    formattedDate: formatShortIndoDate(prev),
                     hasSnapshot: prevEval.hasSnapshot,
                     checkedAt: prevEval.checkedAt,
-                    ...prevEval.summary
+                    ...prevEval.summary,
+                    bhtPendingCount: prevDeadlines.bhtPendingCount,
+                    bhtCompletedCount: prevDeadlines.bhtCompletedCount,
+                    bhtTotalCount: prevDeadlines.bhtTotalCount,
+                    deadlinePendingCount: prevDeadlines.pendingCount,
+                    deadlineCompletedCount: prevDeadlines.completedCount,
+                    deadlineTotalCount: prevDeadlines.pendingCount + prevDeadlines.completedCount
                 }
             },
             config,
@@ -3243,6 +3612,7 @@ class SiCepuService {
             groupMembershipError: this.groupMembershipError || null,
             pausedToday: Boolean(config.paused_until_date && today <= config.paused_until_date),
             rendererStatus: getRendererStatus(),
+            botMetrics: this._buildBotMetrics(today, waStatus),
             recentLogs,
             snoozes: this.listSnoozes(today),
             safetyNotice: this._buildSafetyNotice(now, config),
@@ -3277,6 +3647,12 @@ class SiCepuService {
         } else if (waStatus.hasSession && !waStatus.connected && waStatus.status === 'disconnected') {
             waAlertReason = 'Bot WhatsApp sedang terputus dari server.';
         }
+        const pausedToday = Boolean(config.paused_until_date && today <= config.paused_until_date);
+        const botHealth = waAlert
+            ? 'alert'
+            : (waStatus.connected && config.group_jid && config.auto_send_enabled && !pausedToday)
+                ? 'healthy'
+                : 'standby';
         return {
             today,
             todayFindingsCases: todayEval.summary?.caseWithFindings || 0,
@@ -3286,8 +3662,11 @@ class SiCepuService {
             waStatus: waStatus.status || 'idle',
             waAlert,
             waAlertReason,
+            autoSendEnabled: Boolean(config.auto_send_enabled),
+            groupConfigured: Boolean(config.group_jid),
+            botHealth,
             groupMembershipError: this.groupMembershipError || null,
-            pausedToday: Boolean(config.paused_until_date && today <= config.paused_until_date),
+            pausedToday,
             autoSendEnabled: Boolean(config.auto_send_enabled)
         };
     }
@@ -3500,6 +3879,89 @@ class SiCepuService {
         };
     }
 
+    _buildDeadlinesForDate(audit, targetDate, { today, scopeMode = 'due_today_only' } = {}) {
+        const refToday = isValidIsoDate(today) ? today : todayJakarta();
+        const cleanTarget = isValidIsoDate(targetDate) ? targetDate : refToday;
+        const isToday = cleanTarget === refToday;
+        const matchesDate = value => Boolean(value && String(value).slice(0, 10) === cleanTarget);
+
+        const bhtCompleted = (audit?.bhtCompleted || []).filter(
+            item =>
+                item &&
+                (matchesDate(item.bhtDueDate) ||
+                    matchesDate(item.tanggal_bht) ||
+                    matchesDate(item.arsipDueDate) ||
+                    matchesDate(item.tanggal_masuk_arsip))
+        );
+        const inzageCompleted = (audit?.inzageMonitoring || []).filter(
+            item => item && (matchesDate(item.notifyDate) || matchesDate(item.execDate))
+        );
+
+        let bhtReminders = [];
+        let inzageReminders = [];
+        let detentionReminders = [];
+        let minutasiReminders = [];
+        let appealReminders = [];
+        let hiddenCount = 0;
+
+        if (isToday) {
+            const filtered = this._filterAuditForAlarmScope(audit, {
+                targetDate: refToday,
+                scopeMode
+            });
+            const scoped = filtered.auditEval;
+            hiddenCount = filtered.hiddenCount;
+            bhtReminders = scoped?.bhtReminders || [];
+            inzageReminders = scoped?.inzageReminders || [];
+            detentionReminders = scoped?.detentionReminders || [];
+            minutasiReminders = scoped?.minutasiReminders || [];
+            appealReminders = scoped?.appealReminders || [];
+        } else {
+            bhtReminders = (audit?.bhtReminders || []).filter(
+                item =>
+                    item &&
+                    (matchesDate(item.bhtDueDate) ||
+                        matchesDate(item.arsipDueDate) ||
+                        matchesDate(item.tanggal_bht))
+            );
+            inzageReminders = (audit?.inzageReminders || []).filter(
+                item => item && matchesDate(item.inzageDueDate)
+            );
+        }
+
+        const pendingCount =
+            bhtReminders.length +
+            inzageReminders.length +
+            detentionReminders.length +
+            minutasiReminders.length +
+            appealReminders.length;
+        const completedCount = bhtCompleted.length + inzageCompleted.length;
+        const bhtPendingCount = bhtReminders.length;
+        const bhtCompletedCount = bhtCompleted.length;
+        const bhtTotalCount = bhtPendingCount + bhtCompletedCount;
+
+        return {
+            targetDate: cleanTarget,
+            isToday,
+            scopeMode: isToday ? scopeMode : 'exact_date',
+            hiddenCount,
+            bhtReminders,
+            bhtCompleted,
+            inzageReminders,
+            inzageCompleted,
+            detentionReminders,
+            minutasiReminders,
+            appealReminders,
+            pendingCount,
+            completedCount,
+            bhtPendingCount,
+            bhtCompletedCount,
+            bhtTotalCount,
+            // Keep totalCount === pendingCount for backward compatibility with existing callers/tests.
+            totalCount: pendingCount
+        };
+    }
+
     _filterSnoozedData({ evalData = null, auditEval = null, snoozedMap = new Map() } = {}) {
         if (!snoozedMap || snoozedMap.size === 0) {
             return { evalData, auditEval, snoozedItems: [] };
@@ -3692,7 +4154,7 @@ class SiCepuService {
         const sigs = [];
         for (const sec of cardPayload?.sections || []) {
             if (!sec || !Array.isArray(sec.rows)) continue;
-            if (['bht_upcoming', 'inzage_monitoring', 'weekly_recap', 'case_detail'].includes(sec.kind)) continue;
+            if (['bht_upcoming', 'bht_completed', 'inzage_monitoring', 'inzage_completed', 'weekly_recap', 'case_detail'].includes(sec.kind)) continue;
             for (const row of sec.rows) {
                 if (row?.nomor_perkara) cases.add(row.nomor_perkara);
                 const detailKey = Array.isArray(row?.findings)
@@ -3723,6 +4185,7 @@ class SiCepuService {
         now = new Date()
     }) {
         const scope = resolved.scope;
+        const configForPreview = this.getConfig();
         const sections = [];
         const actionableHearings = (evalData?.hearings || []).filter(
             h => !h.upcoming && Array.isArray(h.findings) && h.findings.length > 0
@@ -3757,6 +4220,20 @@ class SiCepuService {
             if (minRows.length > 0) sections.push({ kind: 'minutasi', title: 'Pengingat Minutasi (H-2 / H-1 / Lewat)', rows: minRows });
             if (appRows.length > 0) sections.push({ kind: 'appeals', title: 'Upaya Hukum (Banding / Kasasi / PK)', rows: appRows });
             if (delRows.length > 0) sections.push({ kind: 'delegations', title: 'Delegasi Masuk & Eksekusi', rows: delRows });
+            if (!focusSection) {
+                const todayIso = todayJakarta(now);
+                const prevIso = previousWorkday(todayIso, this._isHolidayFn(configForPreview));
+                const recentDone = (auditEval?.bhtCompleted || []).filter(
+                    b => b && (b.tanggal_bht === todayIso || b.bhtDueDate === todayIso || b.tanggal_bht === prevIso || b.bhtDueDate === prevIso)
+                );
+                if (recentDone.length > 0) {
+                    sections.push({
+                        kind: 'bht_completed',
+                        title: 'BHT Sudah Diinput (Hari Ini / Kemarin)',
+                        rows: recentDone.map(mapBhtCompletedToCardRow)
+                    });
+                }
+            }
         };
 
         if (scope === 'inzage') {
@@ -3822,10 +4299,31 @@ class SiCepuService {
             if (auditRows.length > 0) {
                 sections.push({ kind: 'audit', title: 'Audit EIS Kritis', rows: auditRows });
             }
+        } else if (scope === 'prev_workday') {
+            const hRows = actionableHearings.map(mapHearingToCardRow);
+            if (hRows.length > 0) {
+                sections.push({ kind: 'hearings', title: 'Sidang Kemarin (H-1)', rows: hRows });
+            }
+            const bhtRows = (auditEval?.bhtReminders || []).map(mapBhtToCardRow);
+            if (bhtRows.length > 0) {
+                sections.push({ kind: 'bht', title: 'BHT & Arsip Kemarin (H-1)', rows: bhtRows });
+            }
+            const inzRows = (auditEval?.inzageReminders || []).map(mapInzageToCardRow);
+            if (inzRows.length > 0) {
+                sections.push({ kind: 'inzage', title: 'Inzage Kemarin (H-1)', rows: inzRows });
+            }
+            const bhtDoneRows = (auditEval?.bhtCompleted || []).map(mapBhtCompletedToCardRow);
+            if (bhtDoneRows.length > 0) {
+                sections.push({ kind: 'bht_completed', title: 'BHT Sudah Diinput Kemarin', rows: bhtDoneRows });
+            }
+            const inzDoneRows = (auditEval?.inzageCompleted || []).map(mapInzageCompletedToCardRow);
+            if (inzDoneRows.length > 0) {
+                sections.push({ kind: 'inzage_completed', title: 'Inzage Selesai Kemarin', rows: inzDoneRows });
+            }
         } else {
             const hRows = actionableHearings.map(mapHearingToCardRow);
             if (hRows.length > 0) {
-                const label = scope === 'prev_workday' ? 'Sidang H-1 Kerja' : 'Sidang Tanggal Dipilih';
+                const label = 'Sidang Tanggal Dipilih';
                 sections.push({ kind: 'hearings', title: label, rows: hRows });
             }
         }
@@ -3849,7 +4347,7 @@ class SiCepuService {
         if (isFollowUp && morningCaseSet.size > 0) {
             for (const sec of sections) {
                 if (!sec || !Array.isArray(sec.rows)) continue;
-                if (['bht_upcoming', 'inzage_monitoring', 'weekly_recap', 'case_detail'].includes(sec.kind)) continue;
+                if (['bht_upcoming', 'bht_completed', 'inzage_monitoring', 'inzage_completed', 'weekly_recap', 'case_detail'].includes(sec.kind)) continue;
                 for (const row of sec.rows) {
                     if (!row?.nomor_perkara) continue;
                     row.followUpOrigin = morningCaseSet.has(row.nomor_perkara) ? 'sejak_pagi' : 'baru';
@@ -3859,7 +4357,6 @@ class SiCepuService {
         const resolvedSinceMorning = isFollowUp
             ? this._computeResolvedSinceMorning({ targetDate: resolved.targetDate, activeCases })
             : [];
-        const configForPreview = this.getConfig();
         const tomorrowPreview = (resolved.scope === 'sidang_and_bht' && isFollowUp && configForPreview.alarm_deadline_scope === 'all')
             ? this._computeTomorrowPreview(auditEval)
             : '';
@@ -3868,6 +4365,68 @@ class SiCepuService {
         const staleBanner = isFollowUp && /Belum ada pengurangan temuan/i.test(progressNote || '')
             ? 'BELUM ADA UPDATE SEJAK PENGINGAT PAGI'
             : '';
+
+        const runtimeForCard = this._computeScheduleRuntimeStatus(now, configForPreview);
+        const nextAutoCheckLabel = runtimeForCard.nextAutoAction?.shortLabel || '';
+
+        let prevWorkdayBanner = '';
+        if (resolved.scope === 'sidang_and_bht' && !isFollowUp && configForPreview.include_prev_summary_in_morning) {
+            const prevIso = previousWorkday(resolved.targetDate, this._isHolidayFn(configForPreview));
+            const contactsForPrev = this.listContacts();
+            const prevSnap = this._evaluateDateSnapshot(prevIso, configForPreview, contactsForPrev, now);
+            const prevAudit = this._evaluateAuditSnapshot(configForPreview, contactsForPrev, now);
+            const prevDl = this._buildDeadlinesForDate(prevAudit, prevIso, { today: resolved.targetDate, scopeMode: configForPreview.alarm_deadline_scope });
+            const prevHBad = Number(prevSnap?.summary?.caseWithFindings || 0);
+            const prevBhtBad = Number(prevDl?.pendingCount || 0);
+            if (prevHBad > 0 || prevBhtBad > 0) {
+                const pBits = [];
+                if (prevHBad > 0) pBits.push(`${prevHBad} sidang`);
+                if (prevBhtBad > 0) pBits.push(`${prevBhtBad} BHT/Inzage`);
+                prevWorkdayBanner = `Sisa Kemarin (${formatShortIndoDate(prevIso)}): ${pBits.join(' · ')} belum beres — ketik !cepu kemarin`;
+            }
+        }
+
+        const breakdownParts = [];
+        if (actionableHearings.length > 0) breakdownParts.push(`${actionableHearings.length} sidang`);
+        const bhtPendingForCap = auditEval?.bhtReminders?.length || 0;
+        if (bhtPendingForCap > 0) breakdownParts.push(`${bhtPendingForCap} BHT/Arsip`);
+        const inzPendingForCap = auditEval?.inzageReminders?.length || 0;
+        if (inzPendingForCap > 0) breakdownParts.push(`${inzPendingForCap} Inzage`);
+        const detPendingForCap = auditEval?.detentionReminders?.length || 0;
+        if (detPendingForCap > 0) breakdownParts.push(`${detPendingForCap} Tahanan`);
+        const breakdownLabel = (scope === 'sidang_and_bht' || scope === 'prev_workday' || scope === 'bht_morning') && breakdownParts.length > 0
+            ? breakdownParts.join(' + ')
+            : '';
+
+        const summaryStrip = [];
+        if (evalData?.summary) {
+            const totalH = Number(evalData.summary.hearingCount || 0);
+            const cleanH = Number(evalData.summary.cleanCount || 0);
+            const badH = Number(evalData.summary.caseWithFindings || 0);
+            if (totalH > 0) {
+                summaryStrip.push({
+                    label: 'Sidang',
+                    value: `${cleanH}/${totalH} Lengkap${badH > 0 ? ` · ${badH} Belum` : ''}`,
+                    tone: badH > 0 ? 'danger' : 'ok'
+                });
+            }
+        }
+        const bhtInzCount =
+            (auditEval?.bhtReminders?.length || 0) +
+            (auditEval?.inzageReminders?.length || 0) +
+            (auditEval?.detentionReminders?.length || 0);
+        if (bhtInzCount > 0 || scope === 'sidang_and_bht' || scope === 'bht_morning') {
+            summaryStrip.push({
+                label: 'BHT & Inzage',
+                value: bhtInzCount > 0 ? `${bhtInzCount} Perkara` : '0',
+                tone: bhtInzCount > 0 ? 'danger' : 'ok'
+            });
+        }
+        summaryStrip.push({
+            label: 'Total',
+            value: alert.findingCount > 0 ? `${alert.findingCount} Temuan` : '0 Temuan (Tuntas)',
+            tone: alert.findingCount > 0 ? 'danger' : 'ok'
+        });
 
         const cardPayload = {
             title: plainTitle,
@@ -3884,7 +4443,10 @@ class SiCepuService {
             staleBanner,
             progressNote: progressNote || '',
             resolvedSinceMorning,
+            prevWorkdayBanner,
             tomorrowPreview,
+            summaryStrip,
+            nextAutoCheckLabel,
             snoozedItems,
             sections
         };
@@ -3896,6 +4458,7 @@ class SiCepuService {
             sippCheckedAt,
             scope: resolved.scope,
             progressNote: progressNote || '',
+            breakdownLabel,
             findingCount: alert.findingCount,
             caseCount: alert.caseCount,
             mentions: alert.mentions,
@@ -4132,6 +4695,7 @@ class SiCepuService {
             if (appRows.length > 0) sections.push({ kind: 'appeals', title: 'Upaya Hukum Kritis', rows: appRows });
 
             const ppCounts = new Map();
+            const ppLabels = new Map();
             const caseSet = new Set();
             let findingTotal = 0;
             for (const sec of sections) {
@@ -4143,11 +4707,13 @@ class SiCepuService {
                             ? row.tasks.length
                             : 1;
                     const owner = (row.staff?.panitera || [])[0] || (row.staff?.jurusita || [])[0] || 'Belum ada PP';
-                    ppCounts.set(owner, (ppCounts.get(owner) || 0) + 1);
+                    const ownerKey = stripAcademicTitles(owner) || owner.toLowerCase();
+                    if (!ppLabels.has(ownerKey)) ppLabels.set(ownerKey, formatPersonShortName(owner));
+                    ppCounts.set(ownerKey, (ppCounts.get(ownerKey) || 0) + 1);
                 }
             }
             const ppSummaryBanner = ppCounts.size > 0
-                ? `Ringkasan per PP: ${Array.from(ppCounts.entries()).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([n, c]) => `${formatPersonShortName(n)} (${c})`).join(' · ')}`
+                ? `Ringkasan per PP: ${Array.from(ppCounts.entries()).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k, c]) => `${ppLabels.get(k) || k} (${c})`).join(' · ')}`
                 : '';
             const headerTitle = resolveEscalationHeader({
                 scope: resolved.scope,
@@ -4606,6 +5172,119 @@ class SiCepuService {
             };
         }
 
+        if (resolved.scope === 'prev_workday') {
+            const rawAuditEval = this._evaluateAuditSnapshot(config, contacts, now);
+            const { evalData, auditEval: unsnoozedAudit, snoozedItems } = this._filterSnoozedData({
+                evalData: rawEvalData,
+                auditEval: rawAuditEval,
+                snoozedMap
+            });
+            const prevDeadlines = this._buildDeadlinesForDate(unsnoozedAudit, resolved.targetDate, {
+                today: todayJakarta(now),
+                scopeMode: alarmDeadlineScope
+            });
+            const prevAuditEval = {
+                ...(unsnoozedAudit || {}),
+                bhtReminders: prevDeadlines.bhtReminders,
+                bhtCompleted: prevDeadlines.bhtCompleted,
+                inzageReminders: prevDeadlines.inzageReminders,
+                inzageCompleted: prevDeadlines.inzageCompleted,
+                detentionReminders: [],
+                minutasiReminders: [],
+                appealReminders: []
+            };
+            const hearingAlert = formatWhatsAppAlert({
+                targetDate: resolved.targetDate,
+                slotLabel: resolved.slotLabel,
+                scope: resolved.scope,
+                slotTime: resolved.slotTime,
+                evaluatedHearings: evalData.hearings,
+                contacts,
+                tagRoles: config.tag_roles,
+                groupBy,
+                format: waFormat,
+                dashboardUrl,
+                omitHeader: true,
+                omitFooter: true
+            });
+            const bhtAlert = formatBhtMorningWhatsAppAlert({
+                today: resolved.targetDate,
+                slotLabel: 'BHT & Inzage Kemarin (H-1)',
+                scope: 'bht_morning',
+                slotTime: resolved.slotTime,
+                auditEval: prevAuditEval,
+                contacts,
+                tagRoles: config.tag_roles,
+                groupBy,
+                format: waFormat,
+                dashboardUrl,
+                omitHeader: true,
+                omitFooter: true
+            });
+            const mentions = Array.from(new Set([...hearingAlert.mentions, ...bhtAlert.mentions]));
+            const taggedNames = Array.from(new Set([...hearingAlert.taggedNames, ...bhtAlert.taggedNames]));
+            const untaggedNames = Array.from(new Set([...hearingAlert.untaggedNames, ...bhtAlert.untaggedNames]));
+            const totalFindings = hearingAlert.findingCount + bhtAlert.findingCount;
+            const totalCases = hearingAlert.caseCount + bhtAlert.caseCount;
+            const headerTitle = resolveEscalationHeader({
+                scope: resolved.scope,
+                slotLabel: resolved.slotLabel,
+                slotTime: resolved.slotTime
+            });
+            const parts = [
+                headerTitle,
+                `📅 ${formatShortIndoDate(resolved.targetDate)} · Sidang, BHT & Inzage Kemarin (H-1)`,
+                `📊 *${hearingAlert.caseCount} Sidang belum lengkap* · *${prevDeadlines.pendingCount} BHT/Inzage belum beres*${prevDeadlines.completedCount > 0 ? ` · *${prevDeadlines.completedCount} tuntas ✓*` : ''}`,
+                ''
+            ];
+            if (hearingAlert.findingCount > 0 || (prevDeadlines.pendingCount === 0 && prevDeadlines.completedCount === 0)) {
+                parts.push(`▸ *SIDANG KEMARIN (H-1)*`);
+                parts.push(hearingAlert.text);
+                parts.push('');
+            }
+            if (prevDeadlines.pendingCount > 0) {
+                parts.push(`▸ *BHT & INZAGE KEMARIN (H-1)*`);
+                parts.push(bhtAlert.text);
+                parts.push('');
+            }
+            if (prevDeadlines.bhtCompleted.length > 0) {
+                parts.push(`✅ *BHT Sudah Diinput Kemarin (${prevDeadlines.bhtCompleted.length}):*`);
+                for (const d of prevDeadlines.bhtCompleted.slice(0, 6)) {
+                    const arsipTxt = d.tanggal_masuk_arsip
+                        ? ` · Arsip ${formatShortIndoDate(d.tanggal_masuk_arsip)}`
+                        : (d.hasArsip ? ' · Sudah Arsip' : '');
+                    parts.push(`• *${d.nomor_perkara}* · BHT ${formatShortIndoDate(d.tanggal_bht)}${arsipTxt} ✓`);
+                }
+                parts.push('');
+            }
+            parts.push(formatDashboardFooter({ dashboardUrl, compact: isCompact }));
+            const mergedPrevAlert = {
+                text: parts.join('\n').trimEnd(),
+                mentions,
+                findingCount: totalFindings,
+                caseCount: totalCases,
+                taggedNames,
+                untaggedNames
+            };
+            const media = this._buildAlertCardPayload({
+                resolved,
+                alert: mergedPrevAlert,
+                evalData,
+                auditEval: prevAuditEval,
+                dashboardUrl,
+                isFollowUp: false,
+                snoozedItems,
+                now
+            });
+            return {
+                hasSnapshot: rawEvalData.hasSnapshot || rawAuditEval.hasSnapshot,
+                checkedAt: rawEvalData.checkedAt || rawAuditEval.checkedAt,
+                format: effectiveFormat,
+                ...mergedPrevAlert,
+                ...media
+            };
+        }
+
         if (resolved.scope !== 'combined') {
             const { evalData, snoozedItems } = this._filterSnoozedData({ evalData: rawEvalData, snoozedMap });
             const hearingAlert = formatWhatsAppAlert({
@@ -4737,13 +5416,14 @@ class SiCepuService {
         };
     }
 
-    async _renderAlertPages(alert) {
+    async _renderAlertPages(alert, { maxPages = null } = {}) {
+        const configMax = maxPages ?? (this.getConfig().single_image_summary ? 1 : MAX_PAGES);
         if (this.imageRenderer === renderSiCepuCardPng) {
-            const { pages } = await renderSiCepuCardPages(alert.cardPayload);
+            const { pages } = await renderSiCepuCardPages(alert.cardPayload, { maxPages: configMax });
             return pages;
         }
         const rendered = await this.imageRenderer(alert.cardPayload);
-        if (Array.isArray(rendered?.pages)) return rendered.pages;
+        if (Array.isArray(rendered?.pages)) return rendered.pages.slice(0, configMax);
         return [
             {
                 buffer: rendered.buffer,
@@ -4753,6 +5433,25 @@ class SiCepuService {
                 totalPages: 1
             }
         ];
+    }
+
+    async _deletePriorDailyAlertMessages(targetDate, groupJid) {
+        if (!groupJid || typeof this.whatsappService?.deleteGroupMessage !== 'function') return 0;
+        const rows = this.db
+            .prepare(
+                `SELECT id, provider_message_id FROM sicepu_alert_logs
+                 WHERE target_date = ? AND group_jid = ? AND status = 'sent'
+                   AND provider_message_id IS NOT NULL
+                   AND slot_id NOT IN ('all_clear', 'test', 'command', 'admin_test')
+                 ORDER BY id DESC`
+            )
+            .all(targetDate, groupJid);
+        let deleted = 0;
+        for (const r of rows) {
+            const res = await this.whatsappService.deleteGroupMessage(groupJid, r.provider_message_id).catch(() => ({ deleted: false }));
+            if (res?.deleted) deleted += 1;
+        }
+        return deleted;
     }
 
     async previewAlertWithMedia({ targetDate = null, slotId = null, scope = null, format = null, now = new Date() } = {}) {
@@ -5339,6 +6038,10 @@ class SiCepuService {
                 providerMessageId: res.rawMessage || res.messageId || null
             });
 
+            if (freshConfig.auto_replace_old_alert && alert.isFollowUp && !smartFollowUpQuoted) {
+                await this._deletePriorDailyAlertMessages(resolved.targetDate, freshConfig.group_jid).catch(() => {});
+            }
+
             if (
                 triggerType === 'scheduled' &&
                 alert.findingCount > 0 &&
@@ -5416,9 +6119,23 @@ class SiCepuService {
         const today = resolved.targetDate || todayJakarta(now);
         if (!this.isEffectiveWorkday(today, config)) return [];
         const evalData = this._evaluateDateSnapshot(today, config, contacts, now);
-        const auditEval = this._evaluateAuditSnapshot(config, contacts, now);
+        const rawAuditEval = this._evaluateAuditSnapshot(config, contacts, now);
         const snoozedMap = this._getSnoozedMap(today);
-        const filtered = this._filterSnoozedData({ evalData, auditEval, snoozedMap });
+        const filtered = this._filterSnoozedData({ evalData, auditEval: rawAuditEval, snoozedMap });
+        const alarmDeadlineScope = VALID_ALARM_DEADLINE_SCOPES.has(config.alarm_deadline_scope)
+            ? config.alarm_deadline_scope
+            : 'due_today_only';
+        const { auditEval: scopedAudit } = this._filterAuditForAlarmScope(filtered.auditEval, {
+            targetDate: today,
+            scopeMode: alarmDeadlineScope
+        });
+        const dmAuditEval = scopedAudit
+            ? {
+                ...scopedAudit,
+                ...(alarmDeadlineScope !== 'all' ? { byCase: [] } : {}),
+                bhtCompleted: filtered.auditEval?.bhtCompleted || []
+            }
+            : filtered.auditEval;
         const allowedRoles = new Set(config.tag_roles || ['panitera']);
         const seenPhones = new Set();
         const outcomes = [];
@@ -5437,7 +6154,7 @@ class SiCepuService {
                 senderPhone: phone,
                 today,
                 evaluatedHearings: filtered.evalData?.hearings || [],
-                auditEval: filtered.auditEval,
+                auditEval: dmAuditEval,
                 format: 'compact',
                 dashboardUrl: config.dashboard_url || ''
             });
@@ -5493,7 +6210,7 @@ class SiCepuService {
         return outcomes;
     }
 
-    async checkScheduledSlots(now = new Date(), { allowCatchUp = false, catchUpMinutes = 30 } = {}) {
+    async checkScheduledSlots(now = new Date(), { allowCatchUp = false, catchUpMinutes = null } = {}) {
         const config = this.getConfig();
         if (!config.enabled || !config.auto_send_enabled) return [];
         const today = todayJakarta(now);
@@ -5501,6 +6218,11 @@ class SiCepuService {
             return [{ skipped: true, reason: 'paused_maintenance', pausedUntil: config.paused_until_date }];
         }
         if (!this.isEffectiveWorkday(today, config)) return [];
+        const effectiveCatchUp = catchUpMinutes != null
+            ? Math.max(0, Math.min(480, Math.round(Number(catchUpMinutes))))
+            : (Number.isFinite(Number(config.catchup_window_minutes))
+                ? Math.max(0, Math.min(480, Math.round(Number(config.catchup_window_minutes))))
+                : 30);
         const hhmm = currentTimeJakarta(now);
         const toMinutes = val => {
             const m = /^(\d{2}):(\d{2})$/.exec(String(val || ''));
@@ -5517,7 +6239,7 @@ class SiCepuService {
             const slotMin = toMinutes(slot.time);
             if (!Number.isFinite(slotMin) || !Number.isFinite(nowMin)) return false;
             if (nowMin === slotMin) return true;
-            if (nowMin > slotMin && nowMin - slotMin <= catchUpMinutes) {
+            if (effectiveCatchUp > 0 && nowMin > slotMin && nowMin - slotMin <= effectiveCatchUp) {
                 const alreadyDone = this.db
                     .prepare(
                         `SELECT id FROM sicepu_alert_logs
@@ -5621,10 +6343,19 @@ class SiCepuService {
 
         const checkedWib = `${currentTimeJakarta(now)} WIB`;
         const activeHearingCount = Number(rawTodayEval.summary?.activeHearingCount || 0);
+        const todayDeadlinesClear = this._buildDeadlinesForDate(filtered.auditEval, today, {
+            today,
+            scopeMode: alarmDeadlineScope
+        });
+        const bhtDoneCount = Number(todayDeadlinesClear.bhtCompletedCount || 0);
+        const clearParts = [];
+        if (activeHearingCount > 0) clearParts.push(`${activeHearingCount} sidang tertib`);
+        if (bhtDoneCount > 0) clearParts.push(`${bhtDoneCount} BHT tuntas ✓`);
+        const summaryClearText = clearParts.length > 0 ? ` (${clearParts.join(' · ')})` : '';
         const detailText = activeHearingCount > 0
-            ? `Seluruh tunggakan harian (${activeHearingCount} perkara bersidang, BHT, Inzage, Tahanan, & Minutasi) telah nihil/tuntas di SIPP (0 temuan).`
-            : 'Seluruh tunggakan harian (BHT, Inzage, Tahanan, & Minutasi) telah nihil/tuntas di SIPP (0 temuan).';
-        const text = `✅ *SI CEPU · Tuntas (${checkedWib})*\nSemua tunggakan SIPP hari ini sudah lengkap (0 temuan). Terima kasih!`;
+            ? `Seluruh tunggakan harian (${activeHearingCount} perkara bersidang${bhtDoneCount > 0 ? `, ${bhtDoneCount} BHT tuntas` : ''}, Inzage, Tahanan, & Minutasi) telah nihil/tuntas di SIPP (0 temuan).`
+            : `Seluruh tunggakan harian (${bhtDoneCount > 0 ? `${bhtDoneCount} BHT tuntas, ` : ''}Inzage, Tahanan, & Minutasi) telah nihil/tuntas di SIPP (0 temuan).`;
+        const text = `✅ *SI CEPU · Tuntas (${checkedWib})*\nSemua tunggakan SIPP hari ini sudah lengkap${summaryClearText} (0 temuan). Terima kasih!`;
         const allClearPayload = {
             title: 'SI CEPU · SEMUA ENTRI TUNTAS',
             subtitle: `${formatShortIndoDate(today)} · Konfirmasi Otomatis`,
@@ -5670,6 +6401,9 @@ class SiCepuService {
                 mentions: [],
                 messageText: res.messageText || text
             });
+            if (config.auto_replace_old_alert) {
+                await this._deletePriorDailyAlertMessages(today, config.group_jid).catch(() => {});
+            }
             return { sent: true, deliveryMode: res.deliveryMode, messageId: res.messageId, log };
         } catch (err) {
             this._insertLog({
@@ -5707,6 +6441,7 @@ class SiCepuService {
         for (const h of prevEvalData?.hearings || []) collect(h.nomor_perkara, h);
         for (const c of auditEval?.byCase || []) collect(c.nomor_perkara, c);
         for (const b of auditEval?.bhtReminders || []) collect(b.nomor_perkara, b);
+        for (const bc of auditEval?.bhtCompleted || []) collect(bc.nomor_perkara, bc);
         for (const u of auditEval?.bhtUpcoming || []) collect(u.nomor_perkara, u);
         for (const z of auditEval?.inzageReminders || []) collect(z.nomor_perkara, z);
         for (const zm of auditEval?.inzageMonitoring || []) collect(zm.nomor_perkara, zm);
@@ -5752,6 +6487,7 @@ class SiCepuService {
         const allHearings = [...todayHearings, ...prevHearings];
         const auditCase = (auditEval.byCase || []).find(matchCase) || null;
         const bhtItem = (auditEval.bhtReminders || []).find(matchCase) || null;
+        const bhtDone = (auditEval.bhtCompleted || []).find(matchCase) || null;
         const bhtWaiting = (auditEval.bhtUpcoming || []).find(matchCase) || null;
         const inzItem = (auditEval.inzageReminders || []).find(matchCase) || null;
         const inzMonitorItem = (auditEval.inzageMonitoring || []).find(matchCase) || null;
@@ -5822,6 +6558,10 @@ class SiCepuService {
         }
         for (const af of auditCase?.findings || []) {
             if (af.actionable === false) continue;
+            // Avoid duplicating missing-arsip finding when post_bht_upload already lists it
+            if (af.ruleId === 'arsip_terlambat' && bhtItem && (bhtItem.tasks || []).some(t => /arsip/i.test(t))) {
+                continue;
+            }
             pushUniqueFinding(`aud:${af.ruleId}:${af.detail}`, {
                 ruleLabel: af.ruleLabel || af.ruleId || 'Audit EIS',
                 severity: af.severity === 'critical' ? 'error' : 'warning',
@@ -5839,6 +6579,18 @@ class SiCepuService {
         for (const c of auditCase?.completed || []) {
             if (c?.label) completedSet.add(c.label);
         }
+        if (bhtDone) {
+            if (bhtDone.tanggal_bht) completedSet.add(`BHT ${formatShortIndoDate(bhtDone.tanggal_bht)} ✓`);
+            if (bhtDone.hasArsip) {
+                completedSet.add(
+                    bhtDone.tanggal_masuk_arsip
+                        ? `Arsip ${formatShortIndoDate(bhtDone.tanggal_masuk_arsip)} ✓`
+                        : 'Sudah Arsip ✓'
+                );
+            }
+        } else if (bhtItem?.stage === 'post_bht_upload' && bhtItem.tanggal_bht) {
+            completedSet.add(`BHT ${formatShortIndoDate(bhtItem.tanggal_bht)} ✓`);
+        }
         if (bhtWaiting) {
             completedSet.add(`Belum Waktunya BHT (jatuh tempo ${bhtWaiting.bhtDueDate}, H-${bhtWaiting.daysUntilBht})`);
         }
@@ -5846,7 +6598,7 @@ class SiCepuService {
             completedSet.add(`Inzage ${inzMonitorItem.appealLevel || 'Upaya Hukum'}: ${inzMonitorItem.statusText}`);
         }
 
-        const firstWithStaff = allHearings[0] || auditCase || bhtItem || inzItem || inzMonitorItem || detItem || minItem || appItems[0] || bhtWaiting || matches[0];
+        const firstWithStaff = allHearings[0] || auditCase || bhtItem || bhtDone || inzItem || inzMonitorItem || detItem || minItem || appItems[0] || bhtWaiting || matches[0];
         const staffCard = extractCardStaffNames(firstWithStaff?.staffSummary, firstWithStaff?.staff);
         const snoozeRow = this._getSnoozedMap(today).get(targetKey);
         const checkedWib = `${currentTimeJakarta(now)} WIB`;
@@ -5915,7 +6667,22 @@ class SiCepuService {
             mentions,
             dashboardUrl: config.dashboard_url || ''
         };
+        const isOnlyPostBhtRemaining = Boolean(
+            isVerify &&
+            bhtItem?.stage === 'post_bht_upload' &&
+            bhtItem.tanggal_bht &&
+            findings.length > 0 &&
+            findings.length === (bhtItem.tasks?.length || 0)
+        );
         let caption = buildImageAlertCaption(captionMeta);
+        if (isVerify && findings.length === 0 && bhtDone) {
+            caption = `✅ *${targetCase}* TUNTAS (${bhtDone.hasArsip ? 'BHT + Arsip lengkap' : 'BHT sudah tercatat'}) · ${checkedWib}.`;
+            if (config.dashboard_url) caption += `\n🔗 ${config.dashboard_url}`;
+        } else if (isOnlyPostBhtRemaining) {
+            const remTxt = findings.map(f => f.detail).slice(0, 2).join(' · ');
+            caption = `⚠️ *${targetCase}*: BHT ${formatShortIndoDate(bhtItem.tanggal_bht)} sudah tercatat ✓, tinggal ${findings.length} langkah lagi: *${remTxt}*.`;
+            if (config.dashboard_url) caption += `\n🔗 ${config.dashboard_url}`;
+        }
         if (sippSyncError) {
             caption += `\n_(Catatan: membaca cache terakhir karena SIPP gagal diakses: ${sippSyncError})_`;
         }
@@ -5923,12 +6690,18 @@ class SiCepuService {
             caption += `\n_(Perkara mirip lainnya: ${matches.slice(1, 4).map(m => m.nomor_perkara).join(', ')})_`;
         }
 
+        const summaryTextLine =
+            findings.length === 0
+                ? (bhtDone
+                    ? `✅ *TUNTAS (${bhtDone.hasArsip ? 'BHT + Arsip lengkap' : 'BHT sudah tercatat'}). *`.replace(' .', '.')
+                    : `✅ *LENGKAP (0 temuan aktif).*`)
+                : (isOnlyPostBhtRemaining
+                    ? `⚠️ BHT *${formatShortIndoDate(bhtItem.tanggal_bht)}* sudah tercatat ✓, tinggal *${findings.length} langkah lagi*:`
+                    : `⚠️ Masih ada *${findings.length} poin temuan*:`);
         const textLines = [
             headerTitle,
             `📂 Perkara: *${targetCase}* (${formatShortIndoDate(today)})`,
-            findings.length === 0
-                ? `✅ *LENGKAP (0 temuan aktif).*`
-                : `⚠️ Masih ada *${findings.length} poin temuan*:`,
+            summaryTextLine,
             ...findings.slice(0, 8).map((f, idx) => `${idx + 1}. [${f.ruleLabel}] ${f.detail}`),
             ...(sippSyncError ? [`_(Dari cache: ${sippSyncError})_`] : [])
         ];
@@ -6105,12 +6878,48 @@ class SiCepuService {
         };
     }
 
+    _buildBotMetrics(today, waStatus = null) {
+        let outboxPendingCount = 0;
+        try {
+            outboxPendingCount = Number(
+                this.db.prepare(`SELECT COUNT(*) AS cnt FROM sicepu_outbox WHERE status = 'pending'`).get()?.cnt || 0
+            );
+        } catch {
+            outboxPendingCount = 0;
+        }
+        const waSt = waStatus || (this.whatsappService ? this.whatsappService.getStatus() : {});
+        return {
+            commandsHandledToday: this._commandsHandledDay === today ? this._commandsHandledToday : 0,
+            outboxPendingCount,
+            waQueueDepth: waSt.queueDepth || { high: 0, bulk: 0, total: 0 },
+            waLastPingMs: waSt.lastPingLatencyMs ?? null,
+            rendererMetrics: typeof getRendererMetrics === 'function' ? getRendererMetrics() : null
+        };
+    }
+
+    _checkSenderRateLimit(senderKey, nowMs, { maxPerMinute = 6 } = {}) {
+        const prev = this._senderRateWindows.get(senderKey) || [];
+        const fresh = prev.filter(ts => nowMs - ts < 60000);
+        if (fresh.length >= maxPerMinute) {
+            this._senderRateWindows.set(senderKey, fresh);
+            return false;
+        }
+        fresh.push(nowMs);
+        this._senderRateWindows.set(senderKey, fresh);
+        return true;
+    }
+
     async handleIncomingCommand({ remoteJid, senderJid, senderAltJid = null, text, messageKey = null, rawMessage = null, isReplyToBot = false, quotedStanzaId = null, mentionedJids = [] } = {}, now = new Date()) {
         const config = this.getConfig();
         if (!config.bot_commands_enabled) return { ignored: true, reason: 'disabled' };
 
         const isGroupChat = Boolean(config.group_jid && remoteJid === config.group_jid);
-        const isDirectChat = Boolean(remoteJid && !String(remoteJid).endsWith('@g.us') && !String(remoteJid).endsWith('@broadcast'));
+        const isDirectChat = Boolean(
+            remoteJid &&
+            !String(remoteJid).endsWith('@g.us') &&
+            !String(remoteJid).endsWith('@broadcast') &&
+            !String(remoteJid).endsWith('@newsletter')
+        );
         if (!isGroupChat && !isDirectChat) return { ignored: true, reason: 'wrong_chat' };
 
         const extractPhoneFromJid = jid => {
@@ -6138,7 +6947,13 @@ class SiCepuService {
                 ? this.listContacts().filter(c => c.active && normalizePhone(c.phone) === senderPhone)
                 : [];
             const isRegistered = registeredContacts.length > 0 || (senderPhone && adminPhone && senderPhone === adminPhone);
-            if (!isRegistered) return { ignored: true, reason: 'unregistered_dm' };
+            if (!isRegistered) {
+                const rawDmCheck = String(text || '').trim().toLowerCase();
+                const isSafePublicDm = /^(!cepu\s+)?(daftar|help|\?)/.test(rawDmCheck);
+                if (config.dm_registered_only !== false || !isSafePublicDm) {
+                    return { ignored: true, reason: 'unregistered_dm' };
+                }
+            }
         }
 
         const PREFIX_RE = /^(!cepu|!cek|!sicepu|\/cepu|\/cek)(?:\s+(.+))?$/i;
@@ -6239,7 +7054,7 @@ class SiCepuService {
         if (!match && isReplyToBot) {
             const isQuickEmoji = /^(?:👍|👍🏻|👍🏼|👍🏽|👍🏾|👍🏿|✅|👌|👌🏻|👌🏼|👌🏽|👌🏾|👌🏿|✔️|☑️)+$/u.test(trimmedText);
             const replyOk = /^(?:sudah|sdh|udh|dah|beres|done|selesai|ok|oke|cek)\s+(\d[\d/.\w\s,-]*)$/i.exec(trimmedText);
-            const replyBareSudah = /^(?:sudah|sdh|udh|dah|beres|done|selesai|clear)(?:\s+semua)?$|^(?:aman\s+semua)$/i.exec(trimmedText);
+            const replyBareSudah = /^(?:sudah|sdh|udh|dah|beres|done|selesai|clear|ok|oke)(?:\s+semua)?$|^(?:aman\s+semua)$/i.exec(trimmedText);
             const replySelf = /^(?:saya|ku|punyaku|milikku)$/i.exec(trimmedText);
             const replyCheck = /^(?:cek|ulangi|update|refresh|status)$/i.exec(trimmedText);
             if (isQuickEmoji) {
@@ -6276,11 +7091,11 @@ class SiCepuService {
         if (!match && isDirectChat) {
             const dmOk = /^(?:sudah|sdh|udh|dah|beres|done|selesai|ok|oke)\s+(\d[\d/.\w\s,-]*)$/i.exec(trimmedText);
             const dmBareSudah = /^(?:sudah|sdh|udh|dah|beres|done|selesai|clear)(?:\s+semua)?$|^(?:aman\s+semua)$/i.exec(trimmedText);
-            const dmWord = /^(cek|saya|ku|punyaku|milikku|kritis|besok|kemarin|bas|putusan|anonim|mis|sync|jeda|lanjut|status|help|\?)$/i.exec(trimmedText);
+            const dmWord = /^(cek|saya|ku|punyaku|milikku|kritis|besok|kemarin|bht|inzage|bas|putusan|anonim|mis|sync|jeda|diam|lanjut|status|help|\?)$/i.exec(trimmedText);
             const dmTunda = /^(?:tunda|snooze)(?:\s+(.+))?$/i.exec(trimmedText);
             const dmBatal = /^(?:batal|unsnooze|buka)\s+(.+)$/i.exec(trimmedText);
             const dmCari = /^(?:cari|pihak)\s+(.+)$/i.exec(trimmedText);
-            const dmJeda = /^(jeda)\s+(.+)$/i.exec(trimmedText);
+            const dmJeda = /^(jeda|diam)\s+(.+)$/i.exec(trimmedText);
             const dmCase = /^\d+(?:\/[\w.\s-]+)?$/.exec(trimmedText);
             if (dmOk) {
                 trimmedText = `!cepu ok ${dmOk[1]}`;
@@ -6325,6 +7140,7 @@ class SiCepuService {
         let sub = rawSub;
         if (['ku', 'punyaku', 'milikku', 'me'].includes(sub)) sub = 'saya';
         else if (sub === 'snooze') sub = 'tunda';
+        else if (sub === 'diam') sub = 'jeda';
         else if (['unsnooze', 'buka'].includes(sub)) sub = 'batal';
         else if (sub === 'pimpinan') sub = 'kritis';
         else if (sub === 'kemarin') sub = 'h-1';
@@ -6357,7 +7173,17 @@ class SiCepuService {
         if (nowMs - lastAt < cooldownMs) {
             return { ignored: true, reason: 'cooldown', command: cmdKey };
         }
+        // #20 Global sliding-window rate limit per sender (max 6 commands/minute, Admin IT exempt)
+        if (!isAdminSender && !this._checkSenderRateLimit(senderKey, nowMs, { maxPerMinute: 6 })) {
+            return { ignored: true, reason: 'rate_limited', command: cmdKey };
+        }
         this.commandCooldowns.set(cooldownKey, nowMs);
+        const todayForCount = todayJakarta(now);
+        if (this._commandsHandledDay !== todayForCount) {
+            this._commandsHandledDay = todayForCount;
+            this._commandsHandledToday = 0;
+        }
+        this._commandsHandledToday += 1;
 
         if (!this.whatsappService?.isConnected()) return { ignored: true, reason: 'wa_offline' };
 
@@ -6433,13 +7259,17 @@ class SiCepuService {
             }
             if (cmdKey === 'help') {
                 const helpText = [
-                    `*SI CEPU — 5 Perintah Utama*`,
-                    `• \`!cepu\` — gambar bukti tunggakan hari ini`,
-                    `• \`!cepu saya\` — tanggungan saya (atau japri DM)`,
-                    `• \`!cepu sudah <no>\` — verifikasi perkara sudah beres`,
+                    `*SI CEPU — Perintah Utama*`,
+                    `• \`!cepu\` — sidang, BHT & inzage hari ini (PNG)`,
+                    `• \`!cepu kemarin\` — sidang, BHT & inzage H-1 (termasuk ✓)`,
+                    `• \`!cepu bht\` — belum BHT, sisa arsip & BHT selesai`,
+                    `• \`!cepu saya\` — tanggungan pribadi saya`,
+                    `• \`!cepu sudah <no>\` — verifikasi ulang perkara di SIPP`,
                     `• \`!cepu <no>\` — cek detail 1 nomor perkara`,
-                    `• \`!cepu tunda <no> <alasan>\` — tunda pengingat (\`!cepu batal <no>\` untuk buka)`,
-                    `💡 _Reply gambar bot dengan \`sudah\` / \`sudah 62\` / 👍._`
+                    `• \`!cepu tunda <no> <alasan>\` · \`!cepu batal <no>\``,
+                    `• Admin DM: \`diam\` (jeda hari ini) · \`lanjut\``,
+                    `💡 _Reply gambar bot: \`ok\` / \`sudah\` / \`sudah 62\` / 👍._`,
+                    `💡 _Chat pribadi (DM) tanpa prefix: \`saya\`, \`bht\`, \`inzage\`, \`kemarin\`, \`sudah\`._`
                 ].join('\n');
                 const res = await sendTextReply(helpText);
                 await react('✅');
@@ -6459,11 +7289,22 @@ class SiCepuService {
                 const sippLabel = auditRow?.checked_at
                     ? formatSnapshotWibLabel(auditRow.checked_at, now)
                     : 'Belum pernah';
+                const statusContacts = this.listContacts();
+                const statusPrev = previousWorkday(today, this._isHolidayFn(config));
+                const statusTodayEval = this._evaluateDateSnapshot(today, config, statusContacts, now);
+                const statusPrevEval = this._evaluateDateSnapshot(statusPrev, config, statusContacts, now);
+                const statusAudit = this._evaluateAuditSnapshot(config, statusContacts, now);
+                const statusScope = VALID_ALARM_DEADLINE_SCOPES.has(config.alarm_deadline_scope) ? config.alarm_deadline_scope : 'due_today_only';
+                const statusTodayDl = this._buildDeadlinesForDate(statusAudit, today, { today, scopeMode: statusScope });
+                const statusPrevDl = this._buildDeadlinesForDate(statusAudit, statusPrev, { today, scopeMode: statusScope });
+                const statusRuntime = this._computeScheduleRuntimeStatus(now, config);
+                const summaryLine = `• Pantauan: Hari Ini *${statusTodayEval.summary?.caseWithFindings || 0} sidang · ${statusTodayDl.pendingCount} BHT/Inzage* | Kemarin *${statusPrevEval.summary?.caseWithFindings || 0} sidang · ${statusPrevDl.pendingCount} BHT/Inzage*`;
                 if (cmdKey === 'status') {
                     const compactStatus = [
                         `🤖 *SI CEPU* · WA *${waSt.connected ? 'Aktif' : 'Offline'}* · PNG *${rendSt.ready ? 'Siap' : 'Teks'}*`,
+                        summaryLine,
                         `• SIPP terakhir: *${sippLabel}*${auditRow?.error ? ' (gangguan)' : ''}`,
-                        `• Slot berikut: ${remainingSlots.length > 0 ? remainingSlots[0] : '_Tidak ada lagi hari ini_'}`
+                        `• Auto berikut: ${statusRuntime.nextAutoAction?.summaryText || (remainingSlots.length > 0 ? remainingSlots[0] : '_Tidak ada lagi hari ini_')}`
                     ].join('\n');
                     const res = await sendTextReply(compactStatus);
                     await react('✅');
@@ -6472,11 +7313,16 @@ class SiCepuService {
                 const uptimeSec = Math.max(0, Math.floor(process.uptime()));
                 const hours = Math.floor(uptimeSec / 3600);
                 const mins = Math.floor((uptimeSec % 3600) / 60);
+                const metrics = this._buildBotMetrics(today, waSt);
+                const rm = metrics.rendererMetrics || {};
                 const statusLines = [
                     `🤖 *SI CEPU — Status Detail & Layanan*`,
+                    summaryLine,
                     `• Uptime Server: *${hours}j ${mins}m*`,
-                    `• WhatsApp: *${waSt.connected ? 'Terhubung' : (waSt.status || 'Offline')}*${waSt.sessionConflict ? ' (Konflik sesi 440/401)' : ''}`,
-                    `• Renderer PNG: *${rendSt.ready ? `WASM Siap (${rendSt.fontsLoaded || 0} font TTF)` : `Fallback Teks${rendSt.error ? ` — ${rendSt.error}` : ''}`}*`,
+                    `• WhatsApp: *${waSt.connected ? 'Terhubung' : (waSt.status || 'Offline')}*${waSt.sessionConflict ? ' (Konflik sesi 440/401)' : ''}${metrics.waLastPingMs != null ? ` · Ping ${metrics.waLastPingMs}ms` : ''}`,
+                    `• Antrean WA: *${metrics.waQueueDepth?.total || 0}* (high ${metrics.waQueueDepth?.high || 0} / bulk ${metrics.waQueueDepth?.bulk || 0}) · Outbox: *${metrics.outboxPendingCount}*`,
+                    `• Renderer PNG: *${rendSt.ready ? `WASM Siap (${rendSt.fontsLoaded || 0} font TTF)` : `Fallback Teks${rendSt.error ? ` — ${rendSt.error}` : ''}`}* · Hit cache ${rm.cacheHitRate ?? 0}% · Avg ${rm.avgRenderMs ?? 0}ms`,
+                    `• Perintah Hari Ini: *${metrics.commandsHandledToday}*`,
                     `• Sinkron SIPP Terakhir: *${auditRow?.checked_at || 'Belum pernah'}*${auditRow?.error ? ` (Error: ${auditRow.error})` : ''}`,
                     `• Gagal SIPP Berturut: *${this.consecutiveSippFailures}×*`,
                     `• Sisa Slot Alarm Hari Ini: ${remainingSlots.length > 0 ? remainingSlots.join(', ') : '_Tidak ada lagi hari ini_'}`
@@ -6736,7 +7582,7 @@ class SiCepuService {
 
             if (isMultiOk) {
                 try {
-                    await this.runCheck({ dates: [today], trigger: 'command', now });
+                    await this.runCheck({ dates: [today], trigger: 'command', force: true, now });
                 } catch (err) {
                     this.logger.warn('[SiCepu-Bot] Refresh SIPP saat multi sudah gagal:', err.message);
                 }
@@ -6826,6 +7672,20 @@ class SiCepuService {
                     return { replied: true, command: 'ok', found: false, messageId: res.messageId };
                 }
                 if (inspection.findingCount === 0) {
+                    if (freshConfig.quiet_verify_reaction) {
+                        await react('✅');
+                        void this.scheduleDebouncedAllClear(now);
+                        return {
+                            replied: true,
+                            command: 'ok',
+                            reactionOnly: true,
+                            found: true,
+                            isDirect: effectiveIsDirect,
+                            nomor_perkara: inspection.nomor_perkara,
+                            findingCount: 0,
+                            deliveryMode: 'reaction'
+                        };
+                    }
                     const cleanMsg = `✅ *${inspection.nomor_perkara}* sudah lengkap di SIPP!`;
                     const res = await sendTextReply(cleanMsg);
                     void react('🎉');
@@ -6874,7 +7734,7 @@ class SiCepuService {
                     return { replied: true, command: 'sudah_saya', matched: false, messageId: res.messageId };
                 }
                 try {
-                    await this.runCheck({ dates: [today], trigger: 'command', now });
+                    await this.runCheck({ dates: [today], trigger: 'command', force: true, now });
                 } catch (err) {
                     this.logger.error('[SiCepu-Bot] Refresh SIPP saat sudah_saya gagal:', err.message);
                 }
@@ -6892,6 +7752,11 @@ class SiCepuService {
                     dashboardUrl: freshConfig.dashboard_url || ''
                 });
                 if (personalAlert.findingCount === 0) {
+                    if (freshConfig.quiet_verify_reaction) {
+                        await react('✅');
+                        void this.scheduleDebouncedAllClear(now);
+                        return { replied: true, command: 'sudah_saya', reactionOnly: true, matched: true, findingCount: 0, deliveryMode: 'reaction' };
+                    }
                     const cleanMsg = `✅ Semua perkara tanggungan *${personalAlert.staffName}* sudah lengkap di SIPP!`;
                     const res = await sendTextReply(cleanMsg);
                     void react('🎉');

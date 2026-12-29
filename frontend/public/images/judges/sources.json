@@ -77,6 +77,13 @@
       "source": "https://pn-natuna.go.id/images/profil/pegawai/hakim/halomoan-freddy-sitinjak.png",
       "sha256": "d09a2c0e17fbd2cab6321e4143856a522db3cd747db7b6c5dbd2060f8da7c71d",
       "bytes": 156346
+    },
+    {
+      "name": "Lodewyk Ivandrie Simanjuntak",
+      "file": "lodewyk-ivandrie-simanjuntak.jpg",
+      "source": "user_uploaded_restored (IKA USU-FH congratulatory flyer)",
+      "sha256": "378518d1dff602cb33a26cd90e39c7934142ed202a062d233ee60b58d0cbd993",
+      "bytes": 511522
     }
   ]
 }

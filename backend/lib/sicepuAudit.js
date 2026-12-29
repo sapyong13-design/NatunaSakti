@@ -331,6 +331,7 @@ function evaluateComprehensiveAudit(rawAudit, enabledRules = DEFAULT_AUDIT_RULES
     const caseDocsMap = new Map();
     const caseCompletedMap = new Map();
     const bhtReminders = [];
+    const bhtCompleted = [];
     const bhtUpcoming = [];
     const inzageReminders = [];
     const inzageMonitoring = [];
@@ -1420,6 +1421,37 @@ function evaluateComprehensiveAudit(rawAudit, enabledRules = DEFAULT_AUDIT_RULES
                         staff
                     });
                 }
+            } else if (row.tanggal_bht) {
+                const bhtDateIso = String(row.tanggal_bht).slice(0, 10);
+                const arsipDateIso = row.tanggal_masuk_arsip ? String(row.tanggal_masuk_arsip).slice(0, 10) : null;
+                const fullyComplete = Boolean(
+                    row.tanggal_minutasi &&
+                    !missingDecisionDoc &&
+                    !missingAnonim &&
+                    !missingArsip &&
+                    !hasSisaPanjar
+                );
+                bhtCompleted.push({
+                    perkara_id: pid,
+                    nomor_perkara: row.nomor_perkara || '-',
+                    stage: 'bht_done',
+                    severity: 'ok',
+                    fullyComplete,
+                    tanggal_putusan: row.tanggal_putusan,
+                    tanggal_minutasi: row.tanggal_minutasi || null,
+                    tanggal_bht: bhtDateIso,
+                    tanggal_masuk_arsip: arsipDateIso,
+                    hasArsip: !missingArsip,
+                    hasDecisionDoc: !missingDecisionDoc,
+                    hasAnonim: !missingAnonim,
+                    hasSisaPanjar,
+                    bhtDueDate: bhtInfo.bhtDueDate,
+                    arsipDueDate: bhtInfo.arsipDueDate,
+                    ruleLabel: bhtInfo.ruleLabel,
+                    baseDate: bhtInfo.baseDate,
+                    baseLabel: bhtInfo.baseLabel,
+                    staff
+                });
             }
         }
 
@@ -2277,6 +2309,11 @@ function evaluateComprehensiveAudit(rawAudit, enabledRules = DEFAULT_AUDIT_RULES
         if (sa !== sb) return sa - sb;
         return String(a.bhtDueDate || '').localeCompare(String(b.bhtDueDate || ''));
     });
+    bhtCompleted.sort((a, b) => {
+        const cmp = String(b.tanggal_bht || '').localeCompare(String(a.tanggal_bht || ''));
+        if (cmp !== 0) return cmp;
+        return String(a.nomor_perkara || '').localeCompare(String(b.nomor_perkara || ''), 'id');
+    });
     bhtUpcoming.sort((a, b) => String(a.bhtDueDate || '').localeCompare(String(b.bhtDueDate || '')));
     inzageReminders.sort((a, b) => {
         if (a.severity !== b.severity) return a.severity === 'critical' ? -1 : 1;
@@ -2304,6 +2341,7 @@ function evaluateComprehensiveAudit(rawAudit, enabledRules = DEFAULT_AUDIT_RULES
         byCase,
         byRule,
         bhtReminders,
+        bhtCompleted,
         bhtUpcoming,
         inzageReminders,
         inzageMonitoring,
@@ -2318,6 +2356,7 @@ function evaluateComprehensiveAudit(rawAudit, enabledRules = DEFAULT_AUDIT_RULES
             actionableFindings,
             retrospectiveFindings,
             bhtReminderCount: bhtReminders.length,
+            bhtCompletedCount: bhtCompleted.length,
             bhtUpcomingCount: bhtUpcoming.length,
             inzageCount: inzageReminders.length,
             inzageMonitoringCount: inzageMonitoring.length,
@@ -2654,7 +2693,12 @@ function formatBhtMorningWhatsAppAlert({
 
     const stageTag = item => {
         if (item.stage === 'bht_due_today') return '[BHT HARI INI]';
-        if (item.stage === 'bht_overdue') return `[LEWAT BHT ${Math.abs(item.daysUntilBht || 0)}h]`;
+        if (item.stage === 'bht_overdue') return `[BELUM BHT · LEWAT ${Math.abs(item.daysUntilBht || 0)}h]`;
+        if (item.stage === 'post_bht_upload') {
+            if (Number(item.daysSinceBht) > 3) return '[BHT DIINPUT · ARSIP LEWAT]';
+            const bhtPart = item.tanggal_bht ? `BHT ${formatShortIndoDate(item.tanggal_bht)} ✓` : 'BHT DIINPUT ✓';
+            return `[${bhtPart} · SISA ARSIP/UNGGAH]`;
+        }
         return '[PASCA-BHT · BELUM UPLOAD/ARSIP]';
     };
 
@@ -2797,6 +2841,20 @@ function formatBhtMorningWhatsAppAlert({
     }
 
     appendUpcomingWaiting(lines);
+    const bhtDoneList = Array.isArray(auditEval?.bhtCompleted) ? auditEval.bhtCompleted : [];
+    if (bhtDoneList.length > 0 && scope === 'bht_morning') {
+        lines.push(`✅ *BHT Sudah Diinput / Tuntas (${bhtDoneList.length}):*`);
+        for (const d of bhtDoneList.slice(0, 6)) {
+            const arsipPart = d.tanggal_masuk_arsip
+                ? ` · Arsip ${formatShortIndoDate(d.tanggal_masuk_arsip)}`
+                : (d.hasArsip ? ' · Sudah Arsip' : '');
+            lines.push(`• *${d.nomor_perkara}* · BHT ${formatShortIndoDate(d.tanggal_bht)}${arsipPart} ✓`);
+        }
+        if (bhtDoneList.length > 6) {
+            lines.push(`  _(+${bhtDoneList.length - 6} lainnya di dashboard)_`);
+        }
+        lines.push('');
+    }
     if (!omitFooter) {
         if (reminders.length > displayed.length) {
             lines.push(`…dan *${reminders.length - displayed.length} perkara BHT lainnya*.`);
@@ -2871,6 +2929,12 @@ function formatPersonalWhatsAppAlert({
         h => !h.upcoming && Array.isArray(h.findings) && h.findings.length > 0 && staffMatchesContacts(h.staff, contactsMatched)
     );
     const myBht = (auditEval?.bhtReminders || []).filter(r => staffMatchesContacts(r.staff, contactsMatched));
+    const myBhtDoneToday = (auditEval?.bhtCompleted || []).filter(
+        d =>
+            d &&
+            staffMatchesContacts(d.staff, contactsMatched) &&
+            (String(d.tanggal_bht || '').slice(0, 10) === today || String(d.bhtDueDate || '').slice(0, 10) === today)
+    );
     const myInzage = (auditEval?.inzageReminders || []).filter(r => staffMatchesContacts(r.staff, contactsMatched));
     const myDetentions = (auditEval?.detentionReminders || []).filter(d => staffMatchesContacts(d.staff, contactsMatched));
     const myMinutasi = (auditEval?.minutasiReminders || []).filter(m => staffMatchesContacts(m.staff, contactsMatched));
@@ -2915,6 +2979,13 @@ function formatPersonalWhatsAppAlert({
             ``,
             `Seluruh perkara tanggungan Anda hari ini (sidang, BHT, Inzage, Penahanan, & audit aktif) sudah tuntas (0 temuan).`
         ];
+        if (myBhtDoneToday.length > 0) {
+            lines.push('');
+            lines.push(`*BHT Tuntas Hari Ini (${myBhtDoneToday.length}):*`);
+            for (const d of myBhtDoneToday.slice(0, 4)) {
+                lines.push(`• *${d.nomor_perkara}* · BHT ${formatShortIndoDate(d.tanggal_bht)}${d.hasArsip ? ' · Arsip ✓' : ' ✓'}`);
+            }
+        }
         if (myBhtWaiting.length > 0) {
             lines.push('');
             lines.push(`*Belum Waktunya BHT (${myBhtWaiting.length}):*`);
@@ -2958,16 +3029,35 @@ function formatPersonalWhatsAppAlert({
 
     if (myBht.length > 0) {
         lines.push(`▸ *BHT & UNGGAH (${myBht.length})*`);
-        myBht.forEach((b, idx) => {
-            const stage =
-                b.stage === 'bht_due_today'
-                    ? '[BHT HARI INI]'
-                    : b.stage === 'bht_overdue'
-                        ? `[LEWAT BHT ${Math.abs(b.daysUntilBht || 0)}h]`
-                        : '[PASCA-BHT]';
+        const bhtTodayItems = myBht.filter(b => b.stage === 'bht_due_today' || b.bhtDueDate === today || b.arsipDueDate === today);
+        const bhtOtherItems = myBht.filter(b => !bhtTodayItems.includes(b));
+        const renderBhtItem = (b, idx) => {
+            let stage = '[PASCA-BHT]';
+            if (b.stage === 'bht_due_today') stage = '[BHT HARI INI]';
+            else if (b.stage === 'bht_overdue') stage = `[BELUM BHT · LEWAT ${Math.abs(b.daysUntilBht || 0)}h]`;
+            else if (b.stage === 'post_bht_upload') {
+                stage = Number(b.daysSinceBht) > 3
+                    ? '[BHT DIINPUT · ARSIP LEWAT]'
+                    : (b.tanggal_bht ? `[BHT ${formatShortIndoDate(b.tanggal_bht)} ✓ · Sisa Tugas]` : '[BHT DIINPUT · Sisa Tugas]');
+            }
             const shortTasks = (b.tasks || []).map(summarizeBhtTaskShort).join(' · ') || 'Cek BHT';
             lines.push(`  ${idx + 1}. ${stage} *${b.nomor_perkara}* → ${shortTasks}`);
-        });
+        };
+        if (bhtTodayItems.length > 0 && bhtOtherItems.length > 0) {
+            lines.push(`  _Tenggat Hari Ini:_`);
+            bhtTodayItems.forEach(renderBhtItem);
+            lines.push(`  _Lewat / Sisa Tugas:_`);
+            bhtOtherItems.forEach(renderBhtItem);
+        } else {
+            myBht.forEach(renderBhtItem);
+        }
+        lines.push('');
+    }
+    if (myBhtDoneToday.length > 0) {
+        lines.push(`✅ *BHT Selesai Hari Ini (${myBhtDoneToday.length}):*`);
+        for (const d of myBhtDoneToday.slice(0, 4)) {
+            lines.push(`• *${d.nomor_perkara}* · BHT ${formatShortIndoDate(d.tanggal_bht)}${d.hasArsip ? ' · Arsip ✓' : ' ✓'}`);
+        }
         lines.push('');
     }
 

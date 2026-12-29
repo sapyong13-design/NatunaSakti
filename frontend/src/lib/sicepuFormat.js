@@ -453,14 +453,17 @@ export function formatLogStatusMeta(log = {}) {
 
 export const BOT_COMMAND_DOCS = [
     { cmd: '!cepu', desc: 'Gambar bukti tunggakan hari ini (Sidang, BHT & Inzage)', primary: true },
+    { cmd: '!cepu kemarin', desc: 'Sidang, BHT & Inzage H-1 kerja (termasuk BHT sudah diinput ✓)', primary: true },
+    { cmd: '!cepu bht', desc: 'Belum BHT, BHT sudah diinput sisa arsip, & BHT selesai', primary: true },
     { cmd: '!cepu saya', desc: 'Gambar bukti khusus tanggungan Anda (atau japri DM)', primary: true },
-    { cmd: '!cepu sudah 62', desc: 'Tarik ulang SIPP & cek bukti perkara (atau reply gambar: sudah / 👍)', primary: true },
+    { cmd: '!cepu sudah 62', desc: 'Tarik ulang SIPP & cek bukti perkara (atau reply: ok / sudah / 👍)', primary: true },
     { cmd: '!cepu 62', desc: 'Cek detail bukti 1 nomor perkara tertentu', primary: true },
     { cmd: '!cepu tunda 62 alasan', desc: 'Tunda pengingat 1–5 hari (!cepu batal 62 untuk membuka)', primary: true }
 ]
 
 export const ADMIN_BOT_COMMAND_DOCS = [
-    { cmd: '!cepu status', desc: 'Cek kesehatan koneksi WA, SIPP & slot berikut' },
+    { cmd: '!cepu status', desc: 'Ringkasan Hari Ini & Kemarin, koneksi WA, SIPP & jadwal auto' },
+    { cmd: 'diam / lanjut (DM)', desc: 'Jeda pengingat otomatis hari ini atau lanjutkan kembali' },
     { cmd: '!cepu libur <tgl> <ket>', desc: 'Tambah/lihat tanggal libur atau cuti mendadak' }
 ]
 
@@ -469,11 +472,11 @@ export const PRIMARY_BOT_COMMAND_DOCS = BOT_COMMAND_DOCS
 export function buildBotCommandsGuideText() {
     const primaryLines = PRIMARY_BOT_COMMAND_DOCS.map(item => `• *${item.cmd}* — ${item.desc}`)
     return [
-        '*Panduan Bot WA Si Cepu — 5 Perintah Utama*',
+        '*Panduan Bot WA Si Cepu — Perintah Utama*',
         '',
         ...primaryLines,
         '',
-        '💡 *Pintasan:* reply gambar bot dengan *sudah* / *sudah 62* / 👍, atau japri langsung ke nomor bot ini tanpa prefix `!cepu`.'
+        '💡 *Pintasan:* reply gambar bot dengan *ok* / *sudah* / *sudah 62* / 👍, atau japri DM tanpa prefix (`saya`, `bht`, `inzage`, `kemarin`, `sudah`).'
     ].join('\n')
 }
 

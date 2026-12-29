@@ -24,8 +24,8 @@ const emit = defineEmits(['close', 'change-scope', 'change-format', 'send', 'sen
 const PREVIEW_SCOPE_OPTIONS = [
     { value: 'sidang_and_bht', label: 'Sidang, BHT & Inzage Hari Ini (Standar)' },
     { value: 'today', label: 'Sidang Hari Ini Saja' },
-    { value: 'bht_morning', label: 'BHT & Inzage Hari Ini' },
-    { value: 'prev_workday', label: 'Sidang H-1 Kerja' },
+    { value: 'bht_morning', label: 'BHT, Arsip & Inzage' },
+    { value: 'prev_workday', label: 'Sidang, BHT & Inzage Kemarin (H-1)' },
     { value: 'audit_all', label: 'Audit Keseluruhan EIS' }
 ]
 

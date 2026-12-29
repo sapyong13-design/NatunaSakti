@@ -22,12 +22,23 @@ const artUrl = `${import.meta.env.BASE_URL}art/victory-clear-banner.png`
         <div class="ns-victory-left">
             <div class="ns-victory-emblem" aria-hidden="true">
                 <svg viewBox="0 0 36 36" width="32" height="32">
+                    <circle
+                        class="ns-victory-ripple"
+                        cx="18"
+                        cy="18"
+                        r="14"
+                        fill="none"
+                        stroke="var(--p3-cyan, #38bdf8)"
+                        stroke-width="1.6"
+                    />
                     <polygon
+                        class="ns-victory-star ns-victory-star-outer"
                         points="18,2 22.2,13.8 34,18 22.2,22.2 18,34 13.8,22.2 2,18 13.8,13.8"
                         fill="var(--p3-cyan, #38bdf8)"
                         opacity="0.92"
                     />
                     <polygon
+                        class="ns-victory-star ns-victory-star-inner"
                         points="18,7 20.6,15.4 29,18 20.6,20.6 18,29 15.4,20.6 7,18 15.4,15.4"
                         fill="#ffffff"
                         opacity="0.9"
@@ -119,6 +130,33 @@ const artUrl = `${import.meta.env.BASE_URL}art/victory-clear-banner.png`
     border: 1px solid color-mix(in srgb, var(--p3-cyan, #38bdf8) 38%, transparent);
 }
 
+.ns-victory-ripple {
+    transform-box: fill-box;
+    transform-origin: center;
+    opacity: 0;
+    animation: ns-victory-ripple-once 580ms 80ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) forwards;
+}
+
+.ns-victory-star {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: ns-victory-star-in 360ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both;
+}
+
+.ns-victory-star-inner {
+    animation-delay: 60ms;
+}
+
+@keyframes ns-victory-ripple-once {
+    0% { transform: scale(0.65); opacity: 0.72; }
+    100% { transform: scale(1.22); opacity: 0; }
+}
+
+@keyframes ns-victory-star-in {
+    from { opacity: 0; transform: scale(0.72) rotate(15deg); }
+    to { opacity: 0.92; transform: scale(1) rotate(0deg); }
+}
+
 .ns-victory-copy {
     display: flex;
     flex-direction: column;
@@ -163,20 +201,26 @@ const artUrl = `${import.meta.env.BASE_URL}art/victory-clear-banner.png`
 
 @media (prefers-reduced-motion: reduce) {
     .ns-victory-banner,
-    .ns-victory-slash {
+    .ns-victory-slash,
+    .ns-victory-ripple,
+    .ns-victory-star {
         animation: none !important;
     }
-    .ns-victory-slash {
+    .ns-victory-slash,
+    .ns-victory-ripple {
         display: none;
     }
 }
 
 html.ns-reduced-motion .ns-victory-banner,
-html.ns-reduced-motion .ns-victory-slash {
+html.ns-reduced-motion .ns-victory-slash,
+html.ns-reduced-motion .ns-victory-ripple,
+html.ns-reduced-motion .ns-victory-star {
     animation: none !important;
 }
 
-html.ns-reduced-motion .ns-victory-slash {
+html.ns-reduced-motion .ns-victory-slash,
+html.ns-reduced-motion .ns-victory-ripple {
     display: none;
 }
 </style>

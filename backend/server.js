@@ -1479,7 +1479,10 @@ if (backgroundEnabled || eisBackgroundEnabled || sicepuEnabled) {
 }
 
 if (sicepuEnabled) {
+    let sicepuAlarmTickRunning = false;
     cron.schedule('* * * * *', async () => {
+        if (sicepuAlarmTickRunning) return;
+        sicepuAlarmTickRunning = true;
         try {
             const now = new Date();
             const today = todayJakarta(now);
@@ -1489,10 +1492,15 @@ if (sicepuEnabled) {
             await sicepuService.prewarmUpcomingSlots(now);
             await sicepuService.checkScheduledSlots(now);
             await sicepuService.maybeSendMondayHealthDigest(now);
-            await sicepuService.checkSyncMonitorHealth({ syncReportsDir: syncReports, fetchMisStatus: fetchMisSyncStatus, now });
-            await sicepuService.suggestUntaggedStaffMatches(now);
+            // #15 Throttle heavier disk/network health checks to every 10 minutes
+            if (now.getMinutes() % 10 === 0) {
+                await sicepuService.checkSyncMonitorHealth({ syncReportsDir: syncReports, fetchMisStatus: fetchMisSyncStatus, now });
+                await sicepuService.suggestUntaggedStaffMatches(now);
+            }
         } catch (error) {
             console.error('[SiCepu-Alarm] Gagal evaluasi jadwal alarm:', error.message);
+        } finally {
+            sicepuAlarmTickRunning = false;
         }
     }, { timezone: 'Asia/Jakarta' });
 

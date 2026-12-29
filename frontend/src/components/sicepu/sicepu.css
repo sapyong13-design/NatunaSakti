@@ -74,8 +74,6 @@
     pointer-events: none;
     z-index: 0;
     border-radius: 0 12px 12px 0;
-    -webkit-mask-image: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.72) 22%, rgba(0, 0, 0, 0.86) 72%, transparent 100%);
-    mask-image: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.72) 22%, rgba(0, 0, 0, 0.86) 72%, transparent 100%);
 }
 
 .sc-header-left {
@@ -3300,6 +3298,8 @@ tr:hover .sc-copy-btn,
     .sc-table,
     .sc-table tbody {
         display: block;
+        width: 100%;
+        min-width: 0;
     }
 
     .sc-table colgroup,
@@ -3313,17 +3313,21 @@ tr:hover .sc-copy-btn,
 
     .sc-table tbody {
         display: grid;
+        grid-template-columns: minmax(0, 1fr);
         gap: 10px;
     }
 
     .sc-table tbody tr {
         display: block;
+        width: 100%;
+        min-width: 0;
+        overflow: hidden;
         padding: 12px 13px;
         border-radius: 10px;
         border: 1px solid var(--border);
         background: var(--bg-2);
         box-shadow: var(--card-shadow, none);
-        transition: transform 140ms ease, border-color 150ms ease;
+        transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), border-color 150ms cubic-bezier(0.16, 1, 0.3, 1);
     }
 
     .sc-table tbody tr:active {
@@ -3332,6 +3336,9 @@ tr:hover .sc-copy-btn,
 
     .sc-table tbody td {
         display: block;
+        width: 100%;
+        min-width: 0;
+        overflow-wrap: anywhere;
         padding: 7px 0;
         border-bottom: 1px solid var(--border-soft, var(--border));
     }
@@ -3382,16 +3389,19 @@ tr:hover .sc-copy-btn,
     .sc-case-head {
         display: flex;
         width: 100%;
-        flex-wrap: nowrap;
+        min-width: 0;
+        flex-wrap: wrap;
         align-items: center;
         gap: 6px;
     }
 
     .sc-case-head .sc-link-btn {
-        font-size: 0.8rem;
+        font-size: 0.82rem;
         min-width: 0;
+        max-width: 100%;
         overflow: hidden;
         text-overflow: ellipsis;
+        white-space: nowrap;
     }
 
     .sc-case-head-meta {
@@ -3403,7 +3413,7 @@ tr:hover .sc-copy-btn,
         background: var(--surface-2);
         border: 1px solid var(--border);
         font-family: var(--font-mono);
-        font-size: 0.75rem;
+        font-size: 0.72rem;
         font-weight: 700;
         color: var(--text-2);
         white-space: nowrap;
@@ -5800,13 +5810,20 @@ html.ns-reduced-motion .sc-wa-handshake-pill {
     }
 
     .sc-deadline-scope-switch {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
         width: 100%;
     }
 
     .sc-deadline-scope-opt {
-        flex: 1 1 auto;
+        flex: none;
+        min-width: 0;
         text-align: center;
-        padding: 0 8px;
+        padding: 0 6px;
+        font-size: 0.74rem;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
     }
 
     .sc-mode-opt {
@@ -5880,7 +5897,39 @@ html.ns-reduced-motion .sc-wa-handshake-pill {
     border-radius: 9px;
     border: 1px solid var(--border-soft, var(--border));
     background: var(--surface-2);
-    transition: border-color 140ms ease, background-color 140ms ease;
+    transition: border-color 140ms cubic-bezier(0.16, 1, 0.3, 1), background-color 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.sc-daily-bht-row.is-urgent-deadline {
+    box-shadow: inset 4px 0 0 #dc2626;
+    border-color: color-mix(in srgb, #dc2626 42%, var(--border));
+    background: color-mix(in srgb, var(--danger-soft) 55%, var(--surface-2));
+    padding-left: 14px;
+}
+
+[data-mode="light"] .sc-daily-bht-row.is-urgent-deadline {
+    border-color: color-mix(in srgb, #dc2626 38%, var(--border));
+    background: color-mix(in srgb, #fee2e2 62%, #ffffff);
+}
+
+.sc-daily-bht-row.is-urgent-deadline:hover {
+    border-color: #dc2626;
+}
+
+.sc-daily-bht-row.is-completed-deadline {
+    box-shadow: inset 4px 0 0 var(--success);
+    border-color: color-mix(in srgb, var(--success) 38%, var(--border));
+    background: color-mix(in srgb, var(--success-soft) 52%, var(--surface-2));
+    padding-left: 14px;
+}
+
+[data-mode="light"] .sc-daily-bht-row.is-completed-deadline {
+    border-color: color-mix(in srgb, #16a34a 34%, var(--border));
+    background: color-mix(in srgb, #dcfce7 58%, #ffffff);
+}
+
+.sc-daily-bht-row.is-completed-deadline:hover {
+    border-color: var(--success);
 }
 
 .sc-daily-bht-row:hover {
@@ -5944,5 +5993,456 @@ html.ns-reduced-motion .sc-wa-handshake-pill {
         max-width: none;
     }
 }
+
+@media (max-width: 640px) {
+    .sc-telemetry-strip {
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        scrollbar-width: none;
+        gap: 5px 6px;
+        padding: 2px 0 6px;
+        -webkit-overflow-scrolling: touch;
+    }
+
+    .sc-telemetry-strip::-webkit-scrollbar {
+        display: none;
+    }
+
+    .sc-telemetry-item {
+        flex: 0 0 auto;
+        height: 28px;
+        padding: 0 9px;
+        gap: 5px;
+        font-size: 0.76rem;
+        white-space: nowrap;
+    }
+
+    .sc-telemetry-meta {
+        flex: 0 0 auto;
+        font-size: 0.72rem;
+        padding-inline-start: 4px;
+    }
+
+    .sc-wa-hint-bar {
+        flex-wrap: nowrap;
+        padding: 6px 10px;
+        gap: 8px;
+        font-size: 0.76rem;
+        line-height: 1.3;
+    }
+
+    .sc-wa-hint-bar > span {
+        min-width: 0;
+    }
+
+    .sc-wa-hint-bar .sc-btn {
+        flex: 0 0 auto;
+        height: 28px;
+        padding: 0 9px;
+        font-size: 0.74rem;
+        white-space: nowrap;
+    }
+
+    .sc-alert-split {
+        padding: 8px 10px;
+        gap: 8px;
+        font-size: 0.78rem;
+        line-height: 1.38;
+    }
+
+    .sc-alert-split .sc-btn {
+        height: 28px;
+        padding: 0 10px;
+        font-size: 0.75rem;
+    }
+}
+
+/* ============ Readiness Strip, Inline Flow & Missed Slot Banner ============ */
+.sc-readiness-strip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px 14px;
+    padding: 8px 12px;
+    border-radius: 10px;
+    border: 1px solid var(--border-soft, var(--border));
+    background: var(--bg-2);
+}
+
+.sc-readiness-lamps {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+
+.sc-readiness-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 26px;
+    min-height: 0;
+    padding: 0 10px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--text-2);
+    font: inherit;
+    font-size: 0.75rem;
+    font-weight: 650;
+    cursor: pointer;
+    transition: border-color 140ms cubic-bezier(0.16, 1, 0.3, 1), background-color 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.sc-readiness-pill .sc-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: var(--text-3);
+}
+
+.sc-readiness-pill.is-ok {
+    border-color: color-mix(in srgb, var(--success) 42%, var(--border));
+    background: color-mix(in srgb, var(--success-soft) 55%, var(--bg-2));
+    color: var(--success);
+}
+
+.sc-readiness-pill.is-ok .sc-dot {
+    background: var(--success);
+}
+
+.sc-readiness-pill.is-warn {
+    border-color: color-mix(in srgb, var(--warn) 42%, var(--border));
+    background: color-mix(in srgb, var(--warn-soft) 55%, var(--bg-2));
+    color: var(--warn);
+}
+
+.sc-readiness-pill.is-warn .sc-dot {
+    background: var(--warn);
+}
+
+.sc-readiness-next {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.78rem;
+    color: var(--text);
+}
+
+.sc-readiness-next strong {
+    font-family: var(--font-mono);
+    font-size: 0.76rem;
+    color: var(--p3-text-accent, var(--accent));
+}
+
+.sc-flow-inline {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+    padding: 8px 12px;
+    border-radius: 8px;
+    background: var(--surface-2);
+    border: 1px solid var(--border-soft, var(--border));
+    font-size: 0.8rem;
+    line-height: 1.4;
+    color: var(--text-2);
+}
+
+.sc-missed-slot-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px 14px;
+    padding: 10px 13px;
+    border-radius: 9px;
+    border: 1px solid color-mix(in srgb, var(--warn) 46%, var(--border));
+    box-shadow: inset 4px 0 0 var(--warn);
+    background: color-mix(in srgb, var(--warn-soft) 62%, var(--bg-2));
+}
+
+.sc-missed-slot-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-size: 0.81rem;
+    line-height: 1.38;
+    color: var(--text);
+    min-width: 0;
+    flex: 1 1 240px;
+}
+
+.sc-missed-slot-copy span {
+    color: var(--text-2);
+    font-size: 0.77rem;
+}
+
+.sc-cmd-summary-tools {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.sc-pl-head-title-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.sc-pl-next-pill {
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+}
+
+.sc-pl-slot-send-btn {
+    height: 26px;
+    min-height: 0;
+    padding: 0 9px;
+    font-size: 0.73rem;
+    white-space: nowrap;
+}
+
+/* ============ Yesterday (H-1 Kerja) Bar, Setup Wizard, Bulk Import ============ */
+.sc-pill-count.is-danger {
+    background: var(--danger);
+    color: #fff;
+}
+
+.sc-pill-count.is-ok {
+    background: var(--success-soft);
+    color: var(--success);
+}
+
+.sc-yesterday-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    padding: 8px 12px;
+    border-radius: 9px;
+    border: 1px solid var(--border-soft, var(--border));
+    background: var(--bg-2);
+    font-size: 0.82rem;
+    transition: border-color 150ms cubic-bezier(0.16, 1, 0.3, 1), background-color 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.sc-yesterday-bar.is-danger {
+    box-shadow: inset 4px 0 0 var(--danger);
+    border-color: color-mix(in srgb, var(--danger) 38%, var(--border));
+    background: color-mix(in srgb, var(--danger-soft) 52%, var(--bg-2));
+}
+
+.sc-yesterday-bar.is-ok {
+    box-shadow: inset 4px 0 0 var(--success);
+    border-color: color-mix(in srgb, var(--success) 34%, var(--border));
+    background: color-mix(in srgb, var(--success-soft) 45%, var(--bg-2));
+}
+
+.sc-yesterday-bar.is-viewing-prev {
+    box-shadow: inset 4px 0 0 var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+    background: color-mix(in srgb, var(--accent-soft) 58%, var(--bg-2));
+}
+
+.sc-yesterday-copy {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+    min-width: 0;
+}
+
+.sc-yesterday-label {
+    font-size: 0.74rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    color: var(--text-2);
+}
+
+.sc-yesterday-sub {
+    color: var(--text-2);
+    font-size: 0.79rem;
+}
+
+.sc-setup-wizard {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 8px;
+    padding: 8px 12px;
+    border-radius: 10px;
+    border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--border));
+    background: color-mix(in srgb, var(--accent-soft) 38%, var(--bg-2));
+    font-size: 0.78rem;
+}
+
+.sc-wizard-title {
+    font-weight: 700;
+    color: var(--text-2);
+    margin-right: 2px;
+}
+
+.sc-wizard-step {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 26px;
+    min-height: 0;
+    padding: 0 10px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--bg-2);
+    color: var(--text-2);
+    font: inherit;
+    font-size: 0.75rem;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.sc-wizard-step.is-next {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: #fff;
+}
+
+.sc-wizard-step.is-done {
+    border-color: color-mix(in srgb, var(--success) 42%, var(--border));
+    background: var(--success-soft);
+    color: var(--success);
+}
+
+.sc-wizard-sep {
+    color: var(--text-3);
+    font-weight: 600;
+}
+
+.sc-pin-remember {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 0.76rem;
+    font-weight: 600;
+    color: var(--text-2);
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.sc-group-suggest-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 8px 11px;
+    border-radius: 8px;
+    border: 1px solid color-mix(in srgb, var(--success) 40%, var(--border));
+    background: color-mix(in srgb, var(--success-soft) 50%, var(--bg-2));
+    font-size: 0.8rem;
+}
+
+.sc-bulk-textarea {
+    width: 100%;
+    height: auto;
+    min-height: 88px;
+    padding: 8px 10px;
+    font-family: var(--font-mono);
+    font-size: 0.8rem;
+    resize: vertical;
+}
+
+@media (max-width: 640px) {
+    .sc-yesterday-bar {
+        padding: 7px 10px;
+        font-size: 0.77rem;
+    }
+
+    .sc-yesterday-bar .sc-btn {
+        height: 28px;
+        padding: 0 9px;
+        font-size: 0.74rem;
+    }
+}
+
+/* ============ Staff Portrait Avatars (Si Cepu) ============ */
+.sc-staff-avatar {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    border-radius: 999px;
+    overflow: hidden;
+    border: 1.5px solid color-mix(in srgb, var(--border) 85%, var(--accent));
+    background: color-mix(in srgb, var(--accent-soft) 72%, var(--surface-2));
+    color: var(--accent-text, var(--accent));
+    font-weight: 700;
+    line-height: 1;
+    user-select: none;
+}
+
+.sc-staff-avatar.is-xs {
+    width: 20px;
+    height: 20px;
+    font-size: 0.56rem;
+}
+
+.sc-staff-avatar.is-sm {
+    width: 26px;
+    height: 26px;
+    font-size: 0.66rem;
+}
+
+.sc-staff-avatar.is-md {
+    width: 32px;
+    height: 32px;
+    font-size: 0.72rem;
+}
+
+.sc-staff-avatar img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: center 18%;
+    display: block;
+}
+
+.sc-staff-avatar-initials {
+    letter-spacing: 0.01em;
+}
+
+.sc-staff-with-avatar {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.sc-daily-bht-staff-wrap {
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 6px;
+    min-width: 0;
+}
+
+.sc-bht-avatar-stack {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+}
+
+.sc-bht-avatar-stack .sc-staff-avatar + .sc-staff-avatar {
+    margin-left: -6px;
+}
+
+.sc-bht-avatar-stack .sc-staff-avatar {
+    border-color: var(--bg-2, #fff);
+}
+
 
 

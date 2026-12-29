@@ -4,9 +4,11 @@ import Icon from '../Icon.vue'
 import TacticalEmptyArt from '../art/TacticalEmptyArt.vue'
 import VictoryClearBanner from '../art/VictoryClearBanner.vue'
 import AnimatedNumber from './AnimatedNumber.vue'
+import SiCepuStaffAvatar from './SiCepuStaffAvatar.vue'
 import { useCopyText } from '../../composables/useCopyText'
 import { useToast } from '../../composables/useToast'
 import { previewSiCepuCaseImage } from '../../lib/sicepuApi'
+import { resolveOfficialFullName } from '../../lib/judgePhotos'
 import {
     buildSingleCaseWaSummary,
     docTagClass,
@@ -599,8 +601,9 @@ function groupCaseFindings(findings = []) {
                                 <div class="sc-staff-col">
                                     <div v-for="p in item.staffSummary?.panitera || []" :key="`bht-pp-${p.name}`" class="sc-staff-row">
                                         <span class="sc-role-pill is-pp" title="Panitera Pengganti">PP</span>
-                                        <span class="sc-staff-name" :title="formatPersonName(p.name)">
-                                            <span class="sc-staff-main">{{ splitPersonNameAndTitles(p.name).main }}</span><span v-if="splitPersonNameAndTitles(p.name).titles" class="sc-staff-titles">, {{ splitPersonNameAndTitles(p.name).titles }}</span>
+                                        <SiCepuStaffAvatar :name="p.name" role="panitera" size="xs" />
+                                        <span class="sc-staff-name" :title="resolveOfficialFullName(p.name, 'panitera')">
+                                            <span class="sc-staff-main">{{ splitPersonNameAndTitles(resolveOfficialFullName(p.name, 'panitera')).main }}</span><span v-if="splitPersonNameAndTitles(resolveOfficialFullName(p.name, 'panitera')).titles" class="sc-staff-titles">, {{ splitPersonNameAndTitles(resolveOfficialFullName(p.name, 'panitera')).titles }}</span>
                                         </span>
                                         <button
                                             v-if="p.tagReady === false"
@@ -614,8 +617,9 @@ function groupCaseFindings(findings = []) {
                                     </div>
                                     <div v-for="j in item.staffSummary?.jurusita || []" :key="`bht-js-${j.name}`" class="sc-staff-row">
                                         <span class="sc-role-pill is-js" title="Jurusita">JS</span>
-                                        <span class="sc-staff-name" :title="formatPersonName(j.name)">
-                                            <span class="sc-staff-main">{{ splitPersonNameAndTitles(j.name).main }}</span><span v-if="splitPersonNameAndTitles(j.name).titles" class="sc-staff-titles">, {{ splitPersonNameAndTitles(j.name).titles }}</span>
+                                        <SiCepuStaffAvatar :name="j.name" role="jurusita" size="xs" />
+                                        <span class="sc-staff-name" :title="resolveOfficialFullName(j.name, 'jurusita')">
+                                            <span class="sc-staff-main">{{ splitPersonNameAndTitles(resolveOfficialFullName(j.name, 'jurusita')).main }}</span><span v-if="splitPersonNameAndTitles(resolveOfficialFullName(j.name, 'jurusita')).titles" class="sc-staff-titles">, {{ splitPersonNameAndTitles(resolveOfficialFullName(j.name, 'jurusita')).titles }}</span>
                                         </span>
                                         <button
                                             v-if="j.tagReady === false"
@@ -789,8 +793,9 @@ function groupCaseFindings(findings = []) {
                                 <div class="sc-staff-col">
                                     <div v-for="p in item.staffSummary?.panitera || []" :key="`inz-pp-${p.name}`" class="sc-staff-row">
                                         <span class="sc-role-pill is-pp" title="Panitera Pengganti">PP</span>
-                                        <span class="sc-staff-name" :title="formatPersonName(p.name)">
-                                            <span class="sc-staff-main">{{ splitPersonNameAndTitles(p.name).main }}</span><span v-if="splitPersonNameAndTitles(p.name).titles" class="sc-staff-titles">, {{ splitPersonNameAndTitles(p.name).titles }}</span>
+                                        <SiCepuStaffAvatar :name="p.name" role="panitera" size="xs" />
+                                        <span class="sc-staff-name" :title="resolveOfficialFullName(p.name, 'panitera')">
+                                            <span class="sc-staff-main">{{ splitPersonNameAndTitles(resolveOfficialFullName(p.name, 'panitera')).main }}</span><span v-if="splitPersonNameAndTitles(resolveOfficialFullName(p.name, 'panitera')).titles" class="sc-staff-titles">, {{ splitPersonNameAndTitles(resolveOfficialFullName(p.name, 'panitera')).titles }}</span>
                                         </span>
                                         <button
                                             v-if="p.tagReady === false"
@@ -804,8 +809,9 @@ function groupCaseFindings(findings = []) {
                                     </div>
                                     <div v-for="j in item.staffSummary?.jurusita || []" :key="`inz-js-${j.name}`" class="sc-staff-row">
                                         <span class="sc-role-pill is-js" title="Jurusita">JS</span>
-                                        <span class="sc-staff-name" :title="formatPersonName(j.name)">
-                                            <span class="sc-staff-main">{{ splitPersonNameAndTitles(j.name).main }}</span><span v-if="splitPersonNameAndTitles(j.name).titles" class="sc-staff-titles">, {{ splitPersonNameAndTitles(j.name).titles }}</span>
+                                        <SiCepuStaffAvatar :name="j.name" role="jurusita" size="xs" />
+                                        <span class="sc-staff-name" :title="resolveOfficialFullName(j.name, 'jurusita')">
+                                            <span class="sc-staff-main">{{ splitPersonNameAndTitles(resolveOfficialFullName(j.name, 'jurusita')).main }}</span><span v-if="splitPersonNameAndTitles(resolveOfficialFullName(j.name, 'jurusita')).titles" class="sc-staff-titles">, {{ splitPersonNameAndTitles(resolveOfficialFullName(j.name, 'jurusita')).titles }}</span>
                                         </span>
                                         <button
                                             v-if="j.tagReady === false"
@@ -1179,14 +1185,15 @@ function groupCaseFindings(findings = []) {
                             <div class="sc-staff-col">
                                 <div v-for="p in entry.staffSummary?.panitera || []" :key="`pp-${p.name}`" class="sc-staff-row">
                                     <span class="sc-role-pill is-pp" title="Panitera Pengganti">PP</span>
+                                    <SiCepuStaffAvatar :name="p.name" role="panitera" size="xs" />
                                     <button
                                         type="button"
                                         class="sc-staff-name sc-staff-name-btn"
                                         :class="{ 'is-filtered': auditStaffFilter === formatPersonName(p.name) }"
-                                        :title="`Filter perkara ${formatPersonName(p.name)}`"
+                                        :title="`Filter perkara ${resolveOfficialFullName(p.name, 'panitera')}`"
                                         @click.stop="toggleAuditStaffFilter(p.name)"
                                     >
-                                        <span class="sc-staff-main">{{ splitPersonNameAndTitles(p.name).main }}</span><span v-if="splitPersonNameAndTitles(p.name).titles" class="sc-staff-titles">, {{ splitPersonNameAndTitles(p.name).titles }}</span>
+                                        <span class="sc-staff-main">{{ splitPersonNameAndTitles(resolveOfficialFullName(p.name, 'panitera')).main }}</span><span v-if="splitPersonNameAndTitles(resolveOfficialFullName(p.name, 'panitera')).titles" class="sc-staff-titles">, {{ splitPersonNameAndTitles(resolveOfficialFullName(p.name, 'panitera')).titles }}</span>
                                     </button>
                                     <button
                                         v-if="p.tagReady === false"
@@ -1200,14 +1207,15 @@ function groupCaseFindings(findings = []) {
                                 </div>
                                 <div v-for="j in entry.staffSummary?.jurusita || []" :key="`js-${j.name}`" class="sc-staff-row">
                                     <span class="sc-role-pill is-js" title="Jurusita">JS</span>
+                                    <SiCepuStaffAvatar :name="j.name" role="jurusita" size="xs" />
                                     <button
                                         type="button"
                                         class="sc-staff-name sc-staff-name-btn"
                                         :class="{ 'is-filtered': auditStaffFilter === formatPersonName(j.name) }"
-                                        :title="`Filter perkara ${formatPersonName(j.name)}`"
+                                        :title="`Filter perkara ${resolveOfficialFullName(j.name, 'jurusita')}`"
                                         @click.stop="toggleAuditStaffFilter(j.name)"
                                     >
-                                        <span class="sc-staff-main">{{ splitPersonNameAndTitles(j.name).main }}</span><span v-if="splitPersonNameAndTitles(j.name).titles" class="sc-staff-titles">, {{ splitPersonNameAndTitles(j.name).titles }}</span>
+                                        <span class="sc-staff-main">{{ splitPersonNameAndTitles(resolveOfficialFullName(j.name, 'jurusita')).main }}</span><span v-if="splitPersonNameAndTitles(resolveOfficialFullName(j.name, 'jurusita')).titles" class="sc-staff-titles">, {{ splitPersonNameAndTitles(resolveOfficialFullName(j.name, 'jurusita')).titles }}</span>
                                     </button>
                                     <button
                                         v-if="j.tagReady === false"

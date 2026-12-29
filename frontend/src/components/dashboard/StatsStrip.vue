@@ -75,11 +75,14 @@ defineProps({
         flex-wrap: wrap;
         align-items: center;
         justify-content: center;
-        gap: 6px;
-        padding-top: 7px;
+        gap: 5px 8px;
+        padding-top: 8px;
         border-top: 1px solid var(--border-soft, var(--border));
-        font-size: 0.75rem;
+        font-size: 0.76rem;
         color: var(--text-3);
+        font-variant-numeric: tabular-nums;
+    }
+    .ns-c-strip-value {
         font-variant-numeric: tabular-nums;
     }
     .ns-strip-mobile-breakdown strong {
