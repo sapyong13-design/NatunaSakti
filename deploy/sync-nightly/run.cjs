@@ -2,7 +2,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { sjaReport, misReport, misEvents, extractMisErrors, isTransientSjaMessage, isTransientSjaNetworkError } = require('./report.cjs');
-const { EIS_CORE_SYNC_TABLES, checkFreeDisk, validateSjaPackage, determineSjaStageStatus, countXmlTablesReadOnly, extractXmlTableNamesReadOnly, buildTempSubsetXml, prioritizeRetryTables } = require('./preflight.cjs');
+const { EIS_CORE_SYNC_TABLES, checkFreeDisk, validateSjaPackage, determineSjaStageStatus, countXmlTablesReadOnly, extractXmlTableNamesReadOnly, buildTempSubsetXml, prioritizeRetryTables, pruneStaleSubsetXml } = require('./preflight.cjs');
+const { X509Certificate } = require('node:crypto');
 const logTail = require('./logTail.cjs');
 const startMisLoopback = require('./mis-loopback.cjs');
 const sequence = require('./sequence.cjs');
@@ -37,7 +38,12 @@ function execute(command, args, cwd, env, output, limit, onChild = null) {
         const log = fs.openSync(output, 'a', 0o600);
         let localChild = null;
         try {
-            const child = spawn('/usr/bin/timeout', ['-k', '15s', limit, command, ...args], { cwd, env, stdio: ['ignore', log, log] });
+            const child = spawn('/usr/bin/timeout', ['-k', '15s', limit, command, ...args], {
+                cwd,
+                env,
+                detached: process.platform !== 'win32',
+                stdio: ['ignore', log, log]
+            });
             localChild = child;
             activeChildren.add(child);
             if (typeof onChild === 'function') onChild(child);
@@ -140,7 +146,20 @@ async function observe(start, log, update, { stallTimeoutMs = 5 * 60 * 1000 } = 
         try { record(tail()); } catch (failure) { error = failure; }
         if (stallTimeoutMs > 0 && !stalled && localChild && Date.now() - lastActivityAt >= stallTimeoutMs) {
             stalled = true;
-            try { localChild.kill('SIGTERM'); } catch {}
+            const targetChild = localChild;
+            try {
+                if (process.platform !== 'win32' && targetChild.pid) {
+                    process.kill(-targetChild.pid, 'SIGTERM');
+                    const esc = setTimeout(() => {
+                        try { process.kill(-targetChild.pid, 'SIGKILL'); } catch {}
+                    }, 5000);
+                    esc.unref?.();
+                } else {
+                    targetChild.kill('SIGTERM');
+                }
+            } catch {
+                try { targetChild.kill('SIGTERM'); } catch {}
+            }
         }
     }, 250);
     try {
@@ -164,6 +183,22 @@ async function main() {
     const misDir = path.join(root, 'mis');
     fs.accessSync(path.join(misDir, 'auto-sinkron.mjs'));
     for (const filename of [settings.misKey, settings.misCert]) fs.accessSync(filename, fs.constants.R_OK);
+    try {
+        const certPem = fs.readFileSync(settings.misCert);
+        const x509 = new X509Certificate(certPem);
+        const expiresMs = Date.parse(x509.validTo);
+        if (Number.isFinite(expiresMs)) {
+            const daysLeft = (expiresMs - Date.now()) / 86400000;
+            if (daysLeft <= 0) {
+                throw new Error(`Sertifikat TLS loopback MIS sudah kedaluwarsa (${x509.validTo}). Perbarui sertifikat sebelum menjalankan sinkron.`);
+            }
+            if (daysLeft < 30) {
+                console.warn(`[PERINGATAN] Sertifikat TLS loopback MIS akan kedaluwarsa dalam ${Math.ceil(daysLeft)} hari (${x509.validTo}).`);
+            }
+        }
+    } catch (certErr) {
+        if (/kedaluwarsa/.test(certErr?.message || '')) throw certErr;
+    }
     const env = { ...process.env, TZ: 'Asia/Jakarta' };
     delete env.FORCE_COLOR;
     delete env.NODE_TLS_REJECT_UNAUTHORIZED;
@@ -563,6 +598,7 @@ function pruneOldRuns(reportDir, privateRoot, { maxAgeDays = 30, keepMin = 100 }
             }
         }
         if (fs.existsSync(privateRoot)) {
+            pruneStaleSubsetXml(privateRoot);
             const privDirs = fs.readdirSync(privateRoot, { withFileTypes: true })
                 .filter(e => e.isDirectory())
                 .map(e => ({ full: path.join(privateRoot, e.name), mtimeMs: fs.statSync(path.join(privateRoot, e.name)).mtimeMs }))

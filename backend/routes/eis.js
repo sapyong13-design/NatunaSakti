@@ -72,7 +72,8 @@ module.exports = function createEisRouter(db, official, { misReader = fetchMisSy
     });
 
     router.get('/mis-status', async (req, res) => {
-        res.json(await misReader());
+        const force = req.query.force === '1' || req.query.force === 'true';
+        res.json(force ? await misReader({ force: true }) : await misReader());
     });
 
     router.get('/score', (req, res) => {

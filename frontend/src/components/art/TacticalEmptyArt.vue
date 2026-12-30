@@ -115,6 +115,12 @@ onBeforeUnmount(() => {
     place-items: center;
 }
 
+[data-mode="light"] .ns-empty-art-frame {
+    background: linear-gradient(145deg, #0f2547 0%, #1d4ed8 100%);
+    border-color: color-mix(in srgb, #1d4ed8 28%, var(--border));
+    box-shadow: 0 10px 22px -12px rgba(15, 37, 71, 0.36);
+}
+
 .ns-tactical-empty.is-compact .ns-empty-art-frame {
     width: 64px;
     height: 64px;

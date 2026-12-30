@@ -53,7 +53,7 @@ const createSiCepuRouter = require('./routes/sicepu');
 const { isHoliday } = require('./lib/holidays');
 const { todayJakarta, currentTimeJakarta } = require('./lib/sicepuRules');
 const { warmUpCardRenderer } = require('./lib/sicepuCardRenderer');
-const { fetchMisSyncStatus } = require('./services/misSyncStatus');
+const { fetchMisSyncStatus, clearMisSessionCache } = require('./services/misSyncStatus');
 
 const app = express();
 const PORT = Number(process.env.NATUNASAKTI_PORT || 3000);
@@ -239,6 +239,9 @@ app.use('/api/sync-monitor', require('./routes/syncMonitor')(syncReports, manual
     allowedOrigins,
     verifyAdminPin: pin => sicepuService.verifyAdminPin(pin),
     getAdminPinStatus: () => sicepuService.getAdminPinStatus(),
+    jobsDir: process.env.SIPP_SYNC_WINDOWS_JOBS || null,
+    misDir: process.env.SIPP_SYNC_WINDOWS_MIS || null,
+    fetchMisStatus: fetchMisSyncStatus,
     onMisResetComplete: (id, report) => sicepuService.notifyMisResetResult({ report, fetchMisStatus: fetchMisSyncStatus }),
     onRunComplete: async (id, report) => {
         if (report?.trigger === 'cron' && sicepuEnabled) {
@@ -247,9 +250,14 @@ app.use('/api/sync-monitor', require('./routes/syncMonitor')(syncReports, manual
         const refreshedWeb = (report?.stages || []).some(
             s => s.key === 'web' && (s.status === 'ok' || s.status === 'partial')
         );
-        const refreshedTarget = refreshedWeb || (report?.stages || []).some(
+        const refreshedMis = (report?.stages || []).some(
             s => s.key === 'mis' && (s.status === 'ok' || s.status === 'partial')
         );
+        if (refreshedMis) {
+            clearMisSessionCache();
+            void fetchMisSyncStatus({ force: true }).catch(() => {});
+        }
+        const refreshedTarget = refreshedWeb || refreshedMis;
         if (refreshedWeb && backgroundEnabled) void runFullSync().catch(() => {});
         if (refreshedTarget) {
             if (eisBackgroundEnabled) void refreshMonthlyEis({ force: true });

@@ -501,7 +501,8 @@ html.ns-reduced-motion .ns-sub-swap-leave-active {
     position: absolute;
     top: calc(100% + 8px);
     right: 0;
-    width: 234px;
+    width: min(234px, calc(100vw - 24px));
+    max-width: calc(100vw - 24px);
     padding: 14px;
     border-radius: 12px;
     background: var(--bg-2);
@@ -714,10 +715,21 @@ html.ns-reduced-motion .ns-sub-swap-leave-active {
         padding: 6px 12px;
         min-height: 50px;
         gap: 8px;
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
+        background: color-mix(in srgb, var(--bg-2, #ffffff) 98%, transparent);
+    }
+
+    [data-mode="dark"] .ns-topbar-c {
+        background: rgba(10, 20, 38, 0.98);
     }
 
     .ns-hamburger {
-        display: none;
+        display: inline-flex;
+        flex-shrink: 0;
+        width: 36px;
+        height: 36px;
+        border-radius: 9px;
     }
 
     .ns-mobile-emblem {

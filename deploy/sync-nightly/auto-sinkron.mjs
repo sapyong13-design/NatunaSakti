@@ -4,10 +4,12 @@ import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const configPath = path.join(__dirname, 'config.json');
+const args = process.argv.slice(2);
+const configArg = args.find((a) => a.startsWith('--config='))?.slice(9) || null;
+const configPath = configArg ? path.resolve(configArg) : path.join(__dirname, 'config.json');
+const stateDir = configArg ? path.dirname(configPath) : __dirname;
 const config = fs.existsSync(configPath) ? JSON.parse(fs.readFileSync(configPath, 'utf8')) : {};
 
-const args = process.argv.slice(2);
 const flags = {
   dryRun: args.includes('--dry-run'),
   noReset: args.includes('--no-reset'),
@@ -93,7 +95,7 @@ const C = useColor
       brightYellow: '', brightCyan: '', brightRed: '',
     };
 
-const logsDir = path.join(__dirname, 'logs');
+const logsDir = path.join(stateDir, 'logs');
 fs.mkdirSync(logsDir, { recursive: true });
 pruneOldLogs(logsDir, { maxAgeDays: 30, keepMin: 30 });
 const runStamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
@@ -161,7 +163,7 @@ function parseCount(cell) {
   return count;
 }
 
-const resumePath = path.join(__dirname, 'reset-resume.json');
+const resumePath = path.join(stateDir, 'reset-resume.json');
 
 function loadResumeMap() {
   try {
@@ -222,6 +224,133 @@ function drawBox(titleLines) {
   log(`${C.cyan}└${'─'.repeat(width)}┘${C.reset}`);
 }
 
+const misCookies = new Map();
+let misSinkToken = null;
+let misActiveYear = null;
+let misSessionReady = false;
+let misSessionGeneration = 0;
+let misSessionPromise = null;
+
+function mergeSetCookies(headers) {
+  const list = typeof headers.getSetCookie === 'function'
+    ? headers.getSetCookie()
+    : (headers.get('set-cookie') ? [headers.get('set-cookie')] : []);
+  for (const raw of list) {
+    const pair = String(raw || '').split(';', 1)[0].trim();
+    const eq = pair.indexOf('=');
+    if (eq <= 0) continue;
+    const name = pair.slice(0, eq).trim();
+    const value = pair.slice(eq + 1).trim();
+    if (!name) continue;
+    if (value) misCookies.set(name, value);
+    else misCookies.delete(name);
+  }
+}
+
+function cookieHeader() {
+  return Array.from(misCookies.entries()).map(([k, v]) => `${k}=${v}`).join('; ');
+}
+
+function extractSinkToken(html) {
+  const match = String(html || '').match(/['"]X-Sink-Token['"]\s*:\s*['"]([A-Za-z0-9_-]{8,128})['"]/i);
+  return match ? match[1] : null;
+}
+
+function extractActiveMisYear(html) {
+  const text = String(html || '');
+  const activeOpt = text.match(/class=["'][^"']*year-option[^"']*active[^"']*["'][^>]*data-year=["'](\d{4})["']/i)
+    || text.match(/data-year=["'](\d{4})["'][^>]*class=["'][^"']*year-option[^"']*active[^"']*["']/i)
+    || text.match(/id=["']yearDisplay["'][^>]*>\s*(\d{4})\s*</i);
+  return activeOpt ? Number(activeOpt[1]) : null;
+}
+
+function isSessionExpiredPayload(rawText, parsed = null) {
+  const trimmed = String(rawText || '').trim();
+  if (/^(?:<!doctype|<html\b)/i.test(trimmed)) return true;
+  if (parsed && typeof parsed === 'object' && (parsed.st === 0 || parsed.st === '0')) {
+    if (/sesi halaman berakhir|muat ulang halaman sinkronisasi|silakan login|belum login/i.test(String(parsed.msg || ''))) {
+      return true;
+    }
+  }
+  if (/sesi halaman berakhir|muat ulang halaman sinkronisasi/i.test(trimmed)) return true;
+  return false;
+}
+
+function isTimestampWithinMs(str, maxAgeMs) {
+  const m = /^(\d{2})\/(\d{2})\/(\d{4})\s+(\d{2}):(\d{2}):(\d{2})$/.exec(String(str || '').trim());
+  if (!m) return false;
+  const iso = `${m[3]}-${m[2]}-${m[1]}T${m[4]}:${m[5]}:${m[6]}+07:00`;
+  const ts = Date.parse(iso);
+  return Number.isFinite(ts) && (Date.now() - ts) >= 0 && (Date.now() - ts) <= maxAgeMs;
+}
+
+async function checkMisBrowserLock() {
+  const maxChecks = flags.dryRun ? 1 : 3;
+  for (let i = 0; i < maxChecks; i++) {
+    try {
+      await ensureMisSession(false, 10000);
+      const headers = { Accept: 'application/json' };
+      const cookies = cookieHeader();
+      if (cookies) headers.Cookie = cookies;
+      const res = await fetch(`${flags.url}/index.php/sinkronisasi/get_sinkronisasi_json`, {
+        method: 'GET',
+        headers,
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!res.ok) return false;
+      const json = await res.json();
+      const busy = json?.status == 1;
+      if (!busy) return false;
+      if (flags.dryRun) {
+        log(`${C.yellow}⚠ Browser MIS sedang menjalankan sinkronisasi (status=1).${C.reset}`);
+        return true;
+      }
+      log(`${C.yellow}⚠ Browser MIS sedang menjalankan sinkronisasi; menunggu 10 dtk (${i + 1}/${maxChecks})...${C.reset}`);
+      await sleep(10000);
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+async function ensureMisSession(forceRefresh = false, timeoutOverride = 30000) {
+  if (misSessionReady && !forceRefresh) return;
+  const genBefore = misSessionGeneration;
+  if (misSessionPromise) {
+    await misSessionPromise;
+    if (!forceRefresh || misSessionGeneration > genBefore) return;
+  }
+  const runHandshake = async () => {
+    const headers = { Accept: 'text/html' };
+    const existingCookie = cookieHeader();
+    if (existingCookie) headers.Cookie = existingCookie;
+    const res = await fetch(`${flags.url}/sinkronisasi`, {
+      method: 'GET',
+      redirect: 'follow',
+      headers,
+      signal: AbortSignal.timeout(Math.max(10000, timeoutOverride || 30000)),
+    });
+    mergeSetCookies(res.headers);
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status} saat membuka halaman sinkronisasi MIS`);
+    }
+    const html = await res.text();
+    const token = extractSinkToken(html);
+    if (token) misSinkToken = token;
+    const yr = extractActiveMisYear(html);
+    if (yr) misActiveYear = yr;
+    misSessionReady = true;
+    misSessionGeneration += 1;
+  };
+  misSessionPromise = runHandshake();
+  try {
+    await misSessionPromise;
+  } finally {
+    misSessionPromise = null;
+  }
+}
+
 async function postAjax(endpoint, formObj, retries = 0, timeoutOverride = null) {
   const url = `${flags.url}/Sinkronisasi/${endpoint}`;
   const body = new URLSearchParams();
@@ -232,21 +361,38 @@ async function postAjax(endpoint, formObj, retries = 0, timeoutOverride = null) 
   }
 
   let lastErr;
+  let refreshedSession = false;
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
+      await ensureMisSession(false, Math.min(30000, timeoutOverride || requestTimeoutMs));
+      const headers = {
+        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+        'X-Requested-With': 'XMLHttpRequest',
+        'Referer': `${flags.url}/sinkronisasi`,
+      };
+      const cookies = cookieHeader();
+      if (cookies) headers.Cookie = cookies;
+      if (misSinkToken) headers['X-Sink-Token'] = misSinkToken;
       const res = await fetch(url, {
         method: 'POST',
         redirect: 'error',
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-          'X-Requested-With': 'XMLHttpRequest',
-          'Referer': `${flags.url}/sinkronisasi`,
-        },
+        headers,
         body: body.toString(),
         signal: AbortSignal.timeout(timeoutOverride || requestTimeoutMs),
       });
+      mergeSetCookies(res.headers);
+      const rawText = await res.text();
+      let parsed = null;
+      try { parsed = JSON.parse(rawText); } catch {}
+      if ((res.status === 403 || isSessionExpiredPayload(rawText, parsed)) && !refreshedSession) {
+        refreshedSession = true;
+        await ensureMisSession(true, 30000);
+        attempt -= 1;
+        continue;
+      }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      return await res.json();
+      if (parsed === null) throw new Error('Respons MIS bukan JSON yang valid.');
+      return parsed;
     } catch (err) {
       lastErr = err;
       if (attempt < retries) {
@@ -608,6 +754,11 @@ async function main() {
 
   log(`\n${C.cyan}▸ Mengambil status tabel dari MIS...${C.reset}`);
   const before = await fetchStatusMap();
+  const [currentJktYear] = misCalendar.format(new Date()).split('-').map(Number);
+  if (misActiveYear && misActiveYear !== currentJktYear) {
+    log(`  ${C.yellow}⚠ Tahun aktif di MIS adalah ${misActiveYear} (tahun berjalan ${currentJktYear}). Periksa switchtahun di web MIS jika perlu.${C.reset}`);
+  }
+  await checkMisBrowserLock();
 
   const skipSet = new Set(flags.includeAll ? [] : (config.skipTables || []));
   const onlySet = flags.only ? new Set(flags.only) : null;
@@ -617,8 +768,14 @@ async function main() {
     if (flags.eisCore && !EIS_CORE_TABLES.has(r.tabel)) return false;
     return true;
   };
+  const skipFreshNotif = (r) =>
+    flags.eisCore &&
+    !onlySet?.has(notificationTable) &&
+    r.tabel === notificationTable &&
+    r.lokal === r.badilum &&
+    isTimestampWithinMs(r.selesai, 60 * 60 * 1000);
   const matched = before.rows.filter((r) => r.lokal === r.badilum);
-  const candidates = before.rows.filter((r) => inScope(r) && (onlySet ? true : (r.tabel === notificationTable || r.lokal !== r.badilum)));
+  const candidates = before.rows.filter((r) => inScope(r) && !skipFreshNotif(r) && (onlySet ? true : (r.tabel === notificationTable || r.lokal !== r.badilum)));
   const targets = candidates.filter((r) => !skipSet.has(r.tabel));
   const skipped = candidates.filter((r) => skipSet.has(r.tabel));
   const countSyncOnly = targets.filter((t) => t.tabel !== notificationTable && t.lokal > t.badilum).length;

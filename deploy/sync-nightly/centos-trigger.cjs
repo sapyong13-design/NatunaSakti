@@ -3,7 +3,7 @@ const fsp = require('node:fs/promises');
 const http = require('node:http');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
-const { scanSjaPackagesReadOnly, pingSyncTargetsReadOnly } = require('./preflight.cjs');
+const { scanSjaPackagesReadOnly, pingSyncTargetsReadOnly, readResetResume, healOrphanReports } = require('./preflight.cjs');
 
 const reportId = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z$/;
 
@@ -108,6 +108,7 @@ function createTriggerServer({
             const runningId = await findUnfinishedId();
             return { enabled: true, activeId: runningId, blocked: !runningId };
         }
+        healOrphanReports(reportsDir);
         return { enabled: true, activeId: null, blocked: false };
     }
 
@@ -134,12 +135,14 @@ function createTriggerServer({
             }
             if (req.method === 'GET' && reqUrl.pathname === '/reset-info') {
                 const credsFile = path.join(configDir, 'mis-admin.json');
+                const baseDir = path.dirname(reportsDir);
                 return send(200, {
                     enabled: true,
                     resetCapable: fs.existsSync(credsFile),
                     needsMisCreds: false,
                     runnerKind: 'centos',
-                    canCancel: true
+                    canCancel: true,
+                    pendingResetResume: readResetResume(path.join(baseDir, 'mis'))
                 });
             }
             if (req.method === 'POST' && reqUrl.pathname === '/cancel') {

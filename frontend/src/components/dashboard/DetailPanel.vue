@@ -728,20 +728,20 @@ watch(() => props.open, async (open) => {
 
 <style scoped>
 .ns-backdrop-enter-active {
-    transition: opacity 220ms cubic-bezier(0.16, 1, 0.3, 1);
+    transition: opacity var(--motion-modal-in, 220ms cubic-bezier(0.16, 1, 0.3, 1));
 }
 .ns-backdrop-leave-active {
-    transition: opacity 160ms ease-in;
+    transition: opacity var(--motion-modal-out, 140ms ease-in);
 }
 .ns-backdrop-enter-from,
 .ns-backdrop-leave-to {
     opacity: 0;
 }
 .ns-panel-enter-active {
-    transition: transform 220ms cubic-bezier(0.16, 1, 0.3, 1);
+    transition: transform var(--motion-modal-in, 220ms cubic-bezier(0.16, 1, 0.3, 1));
 }
 .ns-panel-leave-active {
-    transition: transform 165ms ease-in;
+    transition: transform var(--motion-modal-out, 140ms ease-in);
 }
 .ns-panel-enter-from,
 .ns-panel-leave-to {

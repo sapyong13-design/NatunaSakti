@@ -22,5 +22,23 @@ test('GET judge leaderboard responds with local cache and rejects malformed peri
     assert.deepEqual(ppData.data, []);
     assert.equal(ppData.coverage.synced_at, null);
     assert.equal((await fetch(ppBase + '?month=13')).status, 400);
+
+    // Drill-down routes validate required IDs & periods and return clean payloads
+    const judgeCasesBase = `http://127.0.0.1:${server.address().port}/api/dashboard/judges/cases`;
+    assert.equal((await fetch(judgeCasesBase + '?period=yearly&year=2026')).status, 400);
+    assert.equal((await fetch(judgeCasesBase + '?period=yearly&year=2026&hakim_id=abc')).status, 400);
+    const jcRes = await fetch(judgeCasesBase + '?period=yearly&year=2026&hakim_id=8');
+    assert.equal(jcRes.status, 200);
+    const jcData = await jcRes.json();
+    assert.deepEqual(jcData.cases, []);
+    assert.equal(jcData.counts.all, 0);
+
+    const ppCasesBase = `http://127.0.0.1:${server.address().port}/api/dashboard/panitera/cases`;
+    assert.equal((await fetch(ppCasesBase + '?period=yearly&year=2026')).status, 400);
+    const pcRes = await fetch(ppCasesBase + '?period=yearly&year=2026&panitera_id=41');
+    assert.equal(pcRes.status, 200);
+    const pcData = await pcRes.json();
+    assert.deepEqual(pcData.cases, []);
+    assert.equal(pcData.counts.all, 0);
   } finally {await new Promise(resolve=>server.close(resolve)); db.close();}
 });

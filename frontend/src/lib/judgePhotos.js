@@ -1,5 +1,5 @@
 export const JUDGE_PHOTO_ENTRIES = [
-    { name: 'joko ciptanto', fullName: 'Joko Ciptanto, S.H., M.H.', tokens: ['joko', 'ciptanto'], file: 'joko-ciptanto.jpg' },
+    { name: 'joko ciptanto', fullName: 'Joko Ciptanto, S.H., M.H.', tokens: ['joko', 'ciptanto'], file: 'joko-ciptanto.jpg', leadership: true },
     { name: 'salihin ardiansyah', fullName: 'Salihin Ardiansyah, S.H., M.H.', tokens: ['salihin', 'ardiansyah'], file: 'salihin.jpg' },
     { name: 'alfariz maulana reza', fullName: 'Alfariz Maulana Reza, S.H., M.H.', tokens: ['alfariz', 'maulana', 'reza'], file: 'alfariz.jpg' },
     { name: 'geraldo gracelo mario situmeang', fullName: 'Geraldo Gracelo Mario Situmeang, S.H., M.H.', tokens: ['geraldo', 'gracelo', 'mario', 'situmeang'], file: 'geraldo.jpeg' },
@@ -10,7 +10,7 @@ export const JUDGE_PHOTO_ENTRIES = [
     { name: 'suriadi', fullName: 'Suriadi, S.H.', tokens: ['suriadi'], file: 'suriadi.png' },
     { name: 'sirodjuddin', fullName: 'Sirodjuddin, S.H., M.H.', tokens: ['sirodjuddin'], file: 'sirodjuddin.png' },
     { name: 'halomoan freddy sitinjak alexandra', fullName: 'Dr. Halomoan Freddy Sitinjak Alexandra, S.H., M.H.', tokens: ['halomoan', 'freddy', 'sitinjak', 'alexandra'], file: 'halomoan-freddy-sitinjak.png' },
-    { name: 'lodewyk ivandrie simanjuntak', fullName: 'Lodewyk Ivandrie Simanjuntak, S.H., M.H.', tokens: ['lodewyk', 'ivandrie', 'simanjuntak', 'simanjutak'], file: 'lodewyk-ivandrie-simanjuntak.jpg' }
+    { name: 'lodewyk ivandrie simanjuntak', fullName: 'Lodewyk Ivandrie Simanjuntak, S.H., M.H.', tokens: ['lodewyk', 'ivandrie', 'simanjuntak', 'simanjutak'], file: 'lodewyk-ivandrie-simanjuntak.jpg', leadership: true }
 ]
 
 export const PANITERA_PHOTO_ENTRIES = [
@@ -113,6 +113,10 @@ export function resolveOfficialFullName(rawName, role = 'any') {
         findPortraitEntry(fallback, JUDGE_PHOTO_ENTRIES)?.fullName ||
         fallback
     )
+}
+
+export function isLeadershipJudge(rawName) {
+    return Boolean(findPortraitEntry(rawName, JUDGE_PHOTO_ENTRIES)?.leadership)
 }
 
 export function getPersonInitials(rawName) {

@@ -47,7 +47,7 @@
     left: 0;
     top: 8px;
     bottom: 14px;
-    width: 4px;
+    width: 3px;
     border-radius: 2px;
     background: var(--p3-cyan);
     transform-origin: top center;
@@ -1630,8 +1630,8 @@ tr:hover .sc-copy-btn,
 .sc-mr-tag { margin-right: 6px; }
 
 .sc-alert {
-    padding: 10px 14px;
-    border-radius: 10px;
+    padding: 7px 12px;
+    border-radius: var(--radius-subcard, 10px);
     font-size: 0.8125rem;
     border: 1px solid var(--border);
 }
@@ -3047,10 +3047,10 @@ tr:hover .sc-copy-btn,
     .sc-hero-actions .sc-btn {
         flex: 1.35 1 0;
         justify-content: center;
-        min-height: 40px;
-        height: 40px;
-        font-size: 0.84rem;
-        padding: 0 12px;
+        min-height: 38px;
+        height: 38px;
+        font-size: 0.82rem;
+        padding: 0 11px;
     }
 
     .sc-hero-actions .sc-btn-wa-preview {
@@ -3064,6 +3064,7 @@ tr:hover .sc-copy-btn,
         scroll-snap-type: x proximity;
         -webkit-overflow-scrolling: touch;
         gap: 4px;
+        padding-right: 12px;
         -webkit-mask-image: linear-gradient(to right, #000 92%, transparent 100%);
         mask-image: linear-gradient(to right, #000 92%, transparent 100%);
     }
@@ -3079,26 +3080,31 @@ tr:hover .sc-copy-btn,
     .sc-tab {
         flex: 0 0 auto;
         white-space: nowrap;
-        min-height: 40px;
-        padding: 8px 12px;
-        font-size: 0.84rem;
+        min-height: 38px;
+        padding: 7px 11px;
+        font-size: 0.82rem;
         scroll-snap-align: start;
         clip-path: none;
         border-radius: 8px 8px 0 0;
     }
 
     .sc-toolbar {
-        padding: 10px;
+        padding: 8px;
+        gap: 6px;
     }
 
     .sc-date-pills {
         width: 100%;
         flex-wrap: wrap;
-        gap: 6px;
+        gap: 5px;
     }
 
     .sc-date-pills .sc-pill {
         flex: 1 1 0;
+        min-height: 36px;
+        height: 36px;
+        padding: 0 10px;
+        font-size: 0.78rem;
         justify-content: center;
     }
 
@@ -5994,6 +6000,24 @@ html.ns-reduced-motion .sc-wa-handshake-pill {
     }
 }
 
+.sc-telemetry-zero-note {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 12px;
+    border-radius: 9px;
+    border: 1px solid var(--border-soft, var(--border));
+    background: color-mix(in srgb, var(--surface-2) 60%, transparent);
+    font-size: 0.8rem;
+    color: var(--text-2);
+}
+
+.sc-telemetry-zero-note strong {
+    color: var(--text);
+    font-weight: 700;
+}
+
 @media (max-width: 640px) {
     .sc-telemetry-strip {
         flex-wrap: nowrap;
@@ -6010,7 +6034,7 @@ html.ns-reduced-motion .sc-wa-handshake-pill {
 
     .sc-telemetry-item {
         flex: 0 0 auto;
-        height: 28px;
+        height: 30px;
         padding: 0 9px;
         gap: 5px;
         font-size: 0.76rem;
@@ -6018,9 +6042,7 @@ html.ns-reduced-motion .sc-wa-handshake-pill {
     }
 
     .sc-telemetry-meta {
-        flex: 0 0 auto;
-        font-size: 0.72rem;
-        padding-inline-start: 4px;
+        display: none;
     }
 
     .sc-wa-hint-bar {
@@ -6357,20 +6379,28 @@ html.ns-reduced-motion .sc-wa-handshake-pill {
 
 @media (max-width: 640px) {
     .sc-yesterday-bar {
-        padding: 7px 10px;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px 10px;
+        padding: 8px 10px;
         font-size: 0.77rem;
     }
 
     .sc-yesterday-bar .sc-btn {
-        height: 28px;
-        padding: 0 9px;
-        font-size: 0.74rem;
+        min-height: 32px;
+        height: 32px;
+        padding: 0 11px;
+        font-size: 0.75rem;
+        white-space: nowrap;
     }
 }
 
 /* ============ Staff Portrait Avatars (Si Cepu) ============ */
 .sc-staff-avatar {
     position: relative;
+    overflow: hidden;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -6404,11 +6434,19 @@ html.ns-reduced-motion .sc-wa-handshake-pill {
 }
 
 .sc-staff-avatar img {
+    position: absolute;
+    inset: 0;
     width: 100%;
     height: 100%;
     object-fit: cover;
     object-position: center 18%;
     display: block;
+    opacity: 0;
+    transition: opacity 180ms ease;
+}
+
+.sc-staff-avatar img.is-loaded {
+    opacity: 1;
 }
 
 .sc-staff-avatar-initials {
@@ -6438,9 +6476,15 @@ html.ns-reduced-motion .sc-wa-handshake-pill {
 
 .sc-bht-avatar-stack .sc-staff-avatar + .sc-staff-avatar {
     margin-left: -6px;
+    transition: margin-left 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.sc-bht-avatar-stack:hover .sc-staff-avatar + .sc-staff-avatar {
+    margin-left: -1px;
 }
 
 .sc-bht-avatar-stack .sc-staff-avatar {
+    border-width: 2px;
     border-color: var(--bg-2, #fff);
 }
 

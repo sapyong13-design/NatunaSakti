@@ -129,41 +129,109 @@ test('an unfinished run does not erase earlier per-target success', async t => {
     assert.deepEqual(result.lastSuccess, { ma: finishedAt, web: '2026-12-03T12:03:00.000Z' });
 });
 
-test('MIS HTTPS adapter gates dry-run writes and forwards a live reset only to loopback', async t => {
+test('MIS HTTPS adapter gates dry-run writes, forwards session handshake headers, and forwards a live reset only to loopback', async t => {
     const dir = await temp(t);
     const key = path.join(dir, 'key.pem');
     const cert = path.join(dir, 'cert.pem');
     execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', cert, '-days', '1', '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1'], { stdio: 'ignore' });
     const received = [];
     const upstreamPort = await listen(t, http.createServer(async (req, res) => {
+        if (req.method === 'GET' && req.url === '/mis/sinkronisasi') {
+            received.push([req.method, req.url, '']);
+            res.writeHead(200, {
+                'Content-Type': 'text/html',
+                'Set-Cookie': 'monitoring-badil=test-sid-123; path=/; HttpOnly'
+            }).end('<script>$.ajaxSetup({ headers: { "X-Sink-Token": "abc123def456" } });</script>');
+            return;
+        }
+        if (req.method === 'GET' && req.url === '/mis/index.php/sinkronisasi/get_sinkronisasi_json') {
+            received.push([req.method, req.url, req.headers.cookie || '']);
+            res.writeHead(200, { 'Content-Type': 'application/json' }).end('{"status":0}');
+            return;
+        }
         const chunks = [];
         for await (const chunk of req) chunks.push(chunk);
-        received.push([req.url, Buffer.concat(chunks).toString()]);
+        received.push([req.url, Buffer.concat(chunks).toString(), req.headers.cookie || '', req.headers['x-sink-token'] || '']);
         res.writeHead(200, { 'Content-Type': 'application/json' }).end('{"st":1}');
     }));
     const ca = await fs.readFile(cert);
-    function post(url, endpoint, body = 'draw=1') {
+    function reqHttps(url, method, suffix, body = '', headers = {}) {
         return new Promise((resolve, reject) => {
-            const request = https.request(`${url}/Sinkronisasi/${endpoint}`, { ca, method: 'POST' }, response => {
+            const request = https.request(`${url}${suffix}`, { ca, method, headers }, response => {
                 response.resume();
-                resolve(response.statusCode);
+                resolve({ statusCode: response.statusCode, setCookie: response.headers['set-cookie'] || [] });
             });
             request.once('error', reject);
-            request.end(body);
+            if (body) request.write(body);
+            request.end();
         });
     }
     for (const readOnly of [true, false]) {
         const { server, url } = await startMisLoopback({ key, cert, readOnly, upstreamPort });
         t.after(() => server.close());
-        assert.equal(await post(new URL(url).origin + '/mis', 'resetparsial'), 404);
-        assert.equal(await post(url, 'data'), 200);
-        assert.equal(await post(url, 'resetparsial', 'username=sample&password=sample'), readOnly ? 404 : 200);
-        if (readOnly) assert.equal(await post(url, 'kirimparsial'), 404);
+        const hs = await reqHttps(url, 'GET', '/sinkronisasi');
+        assert.equal(hs.statusCode, 200);
+        assert.match(hs.setCookie.join(';'), /monitoring-badil=test-sid-123/);
+        assert.equal((await reqHttps(url, 'GET', '/index.php/sinkronisasi/get_sinkronisasi_json', '', {
+            Cookie: 'monitoring-badil=test-sid-123'
+        })).statusCode, 200);
+        assert.equal((await reqHttps(new URL(url).origin + '/mis', 'POST', '/Sinkronisasi/resetparsial')).statusCode, 404);
+        assert.equal((await reqHttps(url, 'POST', '/Sinkronisasi/data', 'draw=1', {
+            Cookie: 'monitoring-badil=test-sid-123',
+            'X-Sink-Token': 'abc123def456'
+        })).statusCode, 200);
+        assert.equal((await reqHttps(url, 'POST', '/Sinkronisasi/resetparsial', 'username=sample&password=sample')).statusCode, readOnly ? 404 : 200);
+        if (readOnly) assert.equal((await reqHttps(url, 'POST', '/Sinkronisasi/kirimparsial')).statusCode, 404);
     }
     assert.deepEqual(received, [
-        ['/mis/Sinkronisasi/data', 'draw=1'], ['/mis/Sinkronisasi/data', 'draw=1'],
-        ['/mis/Sinkronisasi/resetparsial', 'username=sample&password=sample']
+        ['GET', '/mis/sinkronisasi', ''],
+        ['GET', '/mis/index.php/sinkronisasi/get_sinkronisasi_json', 'monitoring-badil=test-sid-123'],
+        ['/mis/Sinkronisasi/data', 'draw=1', 'monitoring-badil=test-sid-123', 'abc123def456'],
+        ['GET', '/mis/sinkronisasi', ''],
+        ['GET', '/mis/index.php/sinkronisasi/get_sinkronisasi_json', 'monitoring-badil=test-sid-123'],
+        ['/mis/Sinkronisasi/data', 'draw=1', 'monitoring-badil=test-sid-123', 'abc123def456'],
+        ['/mis/Sinkronisasi/resetparsial', 'username=sample&password=sample', '', '']
     ]);
+});
+
+test('readResetResume, healOrphanReports, and pruneStaleSubsetXml handle recovery cleanly', async t => {
+    const { readResetResume, healOrphanReports, pruneStaleSubsetXml } = require('./preflight.cjs');
+    const dir = await temp(t);
+    const misDir = path.join(dir, 'mis');
+    const reportDir = path.join(dir, 'reports');
+    const privDir = path.join(dir, 'private');
+    await fs.mkdir(misDir, { recursive: true });
+    await fs.mkdir(reportDir, { recursive: true });
+    await fs.mkdir(path.join(privDir, 'run-1'), { recursive: true });
+
+    await fs.writeFile(path.join(misDir, 'reset-resume.json'), JSON.stringify({
+        perkara_proses: { resetAt: new Date().toISOString(), minYear: 2015, lastCompletedYear: 2021 },
+        old_table: { resetAt: new Date(Date.now() - 48 * 3600000).toISOString(), minYear: 2015, lastCompletedYear: 2018 }
+    }));
+    const resumes = readResetResume(misDir);
+    assert.equal(resumes.length, 1);
+    assert.equal(resumes[0].tabel, 'perkara_proses');
+    assert.equal(resumes[0].lastCompletedYear, 2021);
+
+    const orphanId = '2026-12-29T01-00-00-000Z';
+    const orphanPath = path.join(reportDir, `${orphanId}.json`);
+    await fs.writeFile(orphanPath, JSON.stringify({
+        id: orphanId,
+        startedAt: new Date(Date.now() - 20 * 60 * 1000).toISOString(),
+        finishedAt: null,
+        stages: [{ key: 'ma', status: 'running', errors: [], tables: [] }]
+    }));
+    assert.equal(healOrphanReports(reportDir), 1);
+    const healed = JSON.parse(await fs.readFile(orphanPath, 'utf8'));
+    assert.ok(healed.finishedAt);
+    assert.equal(healed.stages[0].status, 'failed');
+
+    const staleXml = path.join(privDir, 'run-1', 'ma-job-subset1.xml');
+    await fs.writeFile(staleXml, '<job/>');
+    const oldDate = new Date(Date.now() - 4 * 3600000);
+    await fs.utimes(staleXml, oldDate, oldDate);
+    assert.equal(pruneStaleSubsetXml(privDir), 1);
+    await assert.rejects(() => fs.access(staleXml));
 });
 
 test('MIS starts only after the three main jobs finish, even on a reported failure', async () => {

@@ -1,5 +1,5 @@
 const { watch } = require('node:fs');
-const { readdir, readFile } = require('node:fs/promises');
+const { readdir, readFile, stat } = require('node:fs/promises');
 const path = require('node:path');
 const express = require('express');
 const { scanSjaPackagesReadOnly, pingSyncTargetsReadOnly } = require('../../deploy/sync-nightly/preflight.cjs');
@@ -34,7 +34,7 @@ function safeReport(report) {
     const stages = stageKeys.map(key => {
         const stage = report.stages?.find(stage => stage.key === key);
         const summary = { key, status: status(stage?.status), startedAt: timestamp(stage?.startedAt), finishedAt: timestamp(stage?.finishedAt) };
-        return {
+        const normalizedStage = {
             ...summary,
             expectedTables: number(stage?.expectedTables),
             lastOutputAt: timestamp(stage?.lastOutputAt),
@@ -58,6 +58,8 @@ function safeReport(report) {
                 ...(row.error ? { error: cleanMsg(row.error) } : {})
             })
         };
+        const vendorWarningOnly = normalizedStage.status === 'partial' && isStageDataSynced(normalizedStage);
+        return vendorWarningOnly ? { ...normalizedStage, vendorWarningOnly: true } : normalizedStage;
     });
     const trigger = report.trigger === 'manual' || report.trigger === 'cron' ? report.trigger : null;
     const mode = report.mode === 'eis_core' ? 'eis_core' : 'full';
@@ -166,6 +168,7 @@ module.exports = function createSyncMonitorRouter(directory, manual, {
     getAdminPinStatus = null,
     onMisResetComplete = null,
     onRunComplete = null,
+    fetchMisStatus = null,
     jobsDir = process.env.SIPP_SYNC_WINDOWS_JOBS || null,
     misDir = process.env.SIPP_SYNC_WINDOWS_MIS || null
 } = {}) {
@@ -276,6 +279,7 @@ module.exports = function createSyncMonitorRouter(directory, manual, {
             throw error;
         }
     }
+    const statsCache = new Map();
     async function buildStats(days = 14) {
         const empty = () => Object.fromEntries(stageKeys.map(k => [k, { total: 0, ok: 0, partial: 0, failed: 0, cancelled: 0, dataOk: 0, successRate: null, dataSuccessRate: null, avgDurationSec: null }]));
         if (!directory) return { days, totalRuns: 0, lastDataSuccess: {}, lastDataPartial: {}, stages: empty() };
@@ -293,6 +297,20 @@ module.exports = function createSyncMonitorRouter(directory, manual, {
             .sort()
             .reverse()
             .slice(0, 120);
+        let newestSig = 'empty';
+        if (ids.length > 0) {
+            try {
+                const st = await stat(filename(ids[0]));
+                newestSig = `${ids.length}:${ids[0]}:${Math.round(st.mtimeMs)}:${st.size}`;
+            } catch {
+                newestSig = `${ids.length}:${ids[0]}`;
+            }
+        }
+        const cacheKey = `${days}:${newestSig}`;
+        const cached = statsCache.get(days);
+        if (cached && cached.key === cacheKey && (Date.now() - cached.computedAt) < 5 * 60 * 1000) {
+            return cached.value;
+        }
         const acc = Object.fromEntries(stageKeys.map(k => [k, { total: 0, ok: 0, partial: 0, failed: 0, cancelled: 0, dataOk: 0, durSumMs: 0, durCount: 0 }]));
         const lastDataSuccess = {};
         const lastDataPartial = {};
@@ -350,13 +368,25 @@ module.exports = function createSyncMonitorRouter(directory, manual, {
                 avgDurationSec: r.durCount > 0 ? Math.round(r.durSumMs / r.durCount / 1000) : null
             }];
         }));
-        return { days, totalRuns, lastDataSuccess, lastDataPartial, stages };
+        const value = { days, totalRuns, lastDataSuccess, lastDataPartial, stages };
+        statsCache.set(days, { key: cacheKey, computedAt: Date.now(), value });
+        return value;
     }
     const notifiedCompletions = new Set();
+    const MAX_NOTIFIED_COMPLETIONS = 200;
     let completionWatchInitialized = false;
+    function rememberNotified(id) {
+        if (!id) return;
+        notifiedCompletions.add(id);
+        while (notifiedCompletions.size > MAX_NOTIFIED_COMPLETIONS) {
+            const oldest = notifiedCompletions.values().next().value;
+            if (!oldest) break;
+            notifiedCompletions.delete(oldest);
+        }
+    }
     async function notifyRunCompletion(id, safe, { isReset = false } = {}) {
         if (!id || notifiedCompletions.has(id)) return;
-        notifiedCompletions.add(id);
+        rememberNotified(id);
         if (isReset && typeof onMisResetComplete === 'function') {
             try { await onMisResetComplete(id, safe); } catch {}
         }
@@ -369,10 +399,10 @@ module.exports = function createSyncMonitorRouter(directory, manual, {
             const existingIds = entries
                 .filter(e => e.isFile() && e.name.endsWith('.json') && reportId.test(e.name.slice(0, -5)))
                 .map(e => e.name.slice(0, -5));
-            for (const eid of existingIds) {
+            for (const eid of existingIds.sort().slice(-MAX_NOTIFIED_COMPLETIONS)) {
                 try {
                     const raw = await readReport(eid);
-                    if (raw?.finishedAt) notifiedCompletions.add(eid);
+                    if (raw?.finishedAt) rememberNotified(eid);
                 } catch {}
             }
             completionWatchInitialized = true;
@@ -473,6 +503,31 @@ module.exports = function createSyncMonitorRouter(directory, manual, {
             const result = manual && typeof manual.pingTargets === 'function'
                 ? await manual.pingTargets()
                 : await pingSyncTargetsReadOnly({ jobsDir, misDir });
+            if (typeof fetchMisStatus === 'function' && Array.isArray(result?.targets)) {
+                const misTarget = result.targets.find(t => t.key === 'mis');
+                if (misTarget) {
+                    try {
+                        const misLive = await fetchMisStatus({ force: true, timeoutMs: 6000 });
+                        if (misLive?.status === 'ready' && misLive.summary) {
+                            misTarget.reachable = true;
+                            misTarget.handshakeOk = true;
+                            const sameTxt = `${misLive.summary.ok}/${misLive.summary.total} tabel sama`;
+                            const diffParts = [];
+                            if (misLive.summary.behind > 0) diffParts.push(`${misLive.summary.behind} tertinggal`);
+                            if (misLive.summary.excess > 0) diffParts.push(`${misLive.summary.excess} butuh reset`);
+                            misTarget.detail = diffParts.length > 0
+                                ? `Sesi OK · ${sameTxt} · ${diffParts.join(', ')}`
+                                : `Sesi OK · ${sameTxt}`;
+                        } else if (misLive?.status === 'unavailable') {
+                            misTarget.reachable = false;
+                            misTarget.handshakeOk = false;
+                            misTarget.detail = `Gagal sesi MIS: ${misLive.error || 'tidak terjangkau'}`;
+                        }
+                    } catch {
+                        // Keep base HTTP handshake probe result if full status check fails.
+                    }
+                }
+            }
             return res.json(result);
         } catch (error) {
             return next(error);

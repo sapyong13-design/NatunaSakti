@@ -507,7 +507,17 @@ const tableAnimKey = computed(() => `${props.selectedDate}-${statusFilter.value}
             </div>
         </div>
 
-        <div class="sc-telemetry-strip" role="group" aria-label="Ringkasan pemeriksaan sidang">
+        <div
+            v-if="summary.hearingCount === 0 && statusFilter === 'all'"
+            class="sc-telemetry-zero-note"
+            role="status"
+        >
+            <span>Tidak ada jadwal sidang terjadwal</span>
+            <span aria-hidden="true">·</span>
+            <strong>0 temuan</strong>
+        </div>
+
+        <div v-else class="sc-telemetry-strip" role="group" aria-label="Ringkasan pemeriksaan sidang">
             <button
                 type="button"
                 class="sc-telemetry-item"

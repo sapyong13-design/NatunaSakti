@@ -198,9 +198,21 @@ export const getJudgeLeaderboard = async (filters = {}) => {
     return response.json();
 };
 
+export const getJudgeLeaderboardCases = async (filters = {}) => {
+    const params = new URLSearchParams(filters);
+    const response = await fetchWithRetry(`${API_BASE}/dashboard/judges/cases?${params}`);
+    return response.json();
+};
+
 export const getPaniteraLeaderboard = async (filters = {}) => {
     const params = new URLSearchParams(filters);
     const response = await fetchWithRetry(`${API_BASE}/dashboard/panitera?${params}`);
+    return response.json();
+};
+
+export const getPaniteraLeaderboardCases = async (filters = {}) => {
+    const params = new URLSearchParams(filters);
+    const response = await fetchWithRetry(`${API_BASE}/dashboard/panitera/cases?${params}`);
     return response.json();
 };
 

@@ -120,42 +120,217 @@ function parseMisTableRows(payload) {
     };
 }
 
-async function fetchMisSyncStatus({ baseUrl = DEFAULT_MIS_URL, timeoutMs = 8000 } = {}) {
-    const url = `${baseUrl}/Sinkronisasi/data`;
+const SESSION_TTL_MS = 15 * 60 * 1000;
+const STATUS_TTL_MS = 20 * 1000;
+const misSessionCache = new Map();
+const misSessionInFlight = new Map();
+const misStatusCache = new Map();
+const misStatusInFlight = new Map();
+
+function extractSetCookies(headers, targetMap = new Map()) {
+    const list = typeof headers?.getSetCookie === 'function'
+        ? headers.getSetCookie()
+        : (headers?.get?.('set-cookie') ? [headers.get('set-cookie')] : []);
+    for (const raw of list) {
+        const pair = String(raw || '').split(';', 1)[0].trim();
+        const eq = pair.indexOf('=');
+        if (eq <= 0) continue;
+        const name = pair.slice(0, eq).trim();
+        const value = pair.slice(eq + 1).trim();
+        if (!name) continue;
+        if (value) targetMap.set(name, value);
+        else targetMap.delete(name);
+    }
+    return targetMap;
+}
+
+function serializeCookies(cookieMap) {
+    if (!cookieMap || cookieMap.size === 0) return '';
+    return Array.from(cookieMap.entries()).map(([k, v]) => `${k}=${v}`).join('; ');
+}
+
+function extractSinkToken(html) {
+    const match = String(html || '').match(/['"]X-Sink-Token['"]\s*:\s*['"]([A-Za-z0-9_-]{8,128})['"]/i);
+    return match ? match[1] : null;
+}
+
+function extractActiveMisYear(html) {
+    const text = String(html || '');
+    const activeOpt = text.match(/class=["'][^"']*year-option[^"']*active[^"']*["'][^>]*data-year=["'](\d{4})["']/i)
+        || text.match(/data-year=["'](\d{4})["'][^>]*class=["'][^"']*year-option[^"']*active[^"']*["']/i)
+        || text.match(/id=["']yearDisplay["'][^>]*>\s*(\d{4})\s*</i);
+    return activeOpt ? Number(activeOpt[1]) : null;
+}
+
+function isSessionExpiredPayload(rawText, parsed = null) {
+    const trimmed = String(rawText || '').trim();
+    if (/^(?:<!doctype|<html\b)/i.test(trimmed)) return true;
+    if (parsed && typeof parsed === 'object' && (parsed.st === 0 || parsed.st === '0')) {
+        if (/sesi halaman berakhir|muat ulang halaman sinkronisasi|silakan login|belum login/i.test(String(parsed.msg || ''))) {
+            return true;
+        }
+    }
+    if (/sesi halaman berakhir|muat ulang halaman sinkronisasi/i.test(trimmed)) return true;
+    return false;
+}
+
+function clearMisSessionCache(baseUrl = null) {
+    if (baseUrl) {
+        const key = String(baseUrl).replace(/\/+$/, '');
+        misSessionCache.delete(key);
+        misSessionInFlight.delete(key);
+        misStatusCache.delete(key);
+        misStatusInFlight.delete(key);
+    } else {
+        misSessionCache.clear();
+        misSessionInFlight.clear();
+        misStatusCache.clear();
+        misStatusInFlight.clear();
+    }
+}
+
+async function ensureMisSession(baseUrl, timeoutMs, { forceRefresh = false } = {}) {
+    const key = String(baseUrl).replace(/\/+$/, '');
+    const cached = misSessionCache.get(key);
+    if (!forceRefresh && cached && (Date.now() - cached.fetchedAt) < SESSION_TTL_MS) {
+        return cached;
+    }
+    const existingGen = cached?.generation || 0;
+    const inflight = misSessionInFlight.get(key);
+    if (inflight) {
+        const result = await inflight;
+        if (!forceRefresh || result.generation > existingGen) return result;
+    }
+    const run = async () => {
+        const cookieMap = new Map(cached?.cookies || []);
+        const headers = { Accept: 'text/html' };
+        const existingCookie = serializeCookies(cookieMap);
+        if (existingCookie) headers.Cookie = existingCookie;
+        const res = await fetch(`${key}/sinkronisasi`, {
+            method: 'GET',
+            redirect: 'follow',
+            headers,
+            signal: AbortSignal.timeout(timeoutMs)
+        });
+        extractSetCookies(res.headers, cookieMap);
+        if (!res.ok) {
+            throw new Error(`HTTP ${res.status} saat membuka halaman sinkronisasi MIS`);
+        }
+        const html = await res.text();
+        const sinkToken = extractSinkToken(html);
+        const activeYear = extractActiveMisYear(html);
+        const session = {
+            cookies: cookieMap,
+            sinkToken,
+            activeYear,
+            fetchedAt: Date.now(),
+            generation: existingGen + 1
+        };
+        misSessionCache.set(key, session);
+        return session;
+    };
+    const promise = run();
+    misSessionInFlight.set(key, promise);
     try {
+        return await promise;
+    } finally {
+        if (misSessionInFlight.get(key) === promise) {
+            misSessionInFlight.delete(key);
+        }
+    }
+}
+
+async function fetchMisSyncStatus({ baseUrl = DEFAULT_MIS_URL, timeoutMs = 8000, force = false } = {}) {
+    const normalizedBase = String(baseUrl).replace(/\/+$/, '');
+    if (!force) {
+        const cached = misStatusCache.get(normalizedBase);
+        if (cached && (Date.now() - cached.fetchedAt) < STATUS_TTL_MS) {
+            return cached.value;
+        }
+        const inflight = misStatusInFlight.get(normalizedBase);
+        if (inflight) return inflight;
+    }
+
+    const url = `${normalizedBase}/Sinkronisasi/data`;
+    const postOnce = async (session) => {
+        const headers = {
+            'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+            'X-Requested-With': 'XMLHttpRequest',
+            'Referer': `${normalizedBase}/sinkronisasi`
+        };
+        const cookieStr = serializeCookies(session?.cookies);
+        if (cookieStr) headers.Cookie = cookieStr;
+        if (session?.sinkToken) headers['X-Sink-Token'] = session.sinkToken;
         const response = await fetch(url, {
             method: 'POST',
-            headers: {
-                'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-                'X-Requested-With': 'XMLHttpRequest',
-                'Referer': `${baseUrl}/sinkronisasi`
-            },
+            headers,
             body: 'draw=1',
             signal: AbortSignal.timeout(timeoutMs)
         });
-        if (!response.ok) {
-            throw new Error(`HTTP ${response.status} dari server MIS`);
+        if (session?.cookies) {
+            extractSetCookies(response.headers, session.cookies);
         }
-        const payload = await response.json();
-        return parseMisTableRows(payload);
-    } catch (error) {
-        return {
-            status: 'unavailable',
-            checkedAt: new Date().toISOString(),
-            remoteStatus: 'unreachable',
-            error: error?.name === 'TimeoutError'
-                ? 'Permintaan ke MIS lokal melebihi batas waktu.'
-                : (error?.message || 'Gagal membaca status MIS lokal.'),
-            summary: null,
-            tables: [],
-            indicatorMap: Object.fromEntries(Array.from(INDICATOR_MIS_TABLES.entries()))
-        };
+        const rawText = await response.text();
+        let parsed = null;
+        try { parsed = JSON.parse(rawText); } catch {}
+        return { response, rawText, parsed };
+    };
+
+    const run = async () => {
+        try {
+            let session = await ensureMisSession(normalizedBase, timeoutMs);
+            let result = await postOnce(session);
+            if (result.response.status === 403 || isSessionExpiredPayload(result.rawText, result.parsed)) {
+                session = await ensureMisSession(normalizedBase, timeoutMs, { forceRefresh: true });
+                result = await postOnce(session);
+            }
+            if (!result.response.ok) {
+                throw new Error(`HTTP ${result.response.status} dari server MIS`);
+            }
+            if (result.parsed === null) {
+                throw new Error('Respons MIS bukan JSON yang valid.');
+            }
+            const parsedStatus = parseMisTableRows(result.parsed);
+            const enriched = {
+                ...parsedStatus,
+                ...(session?.activeYear ? { activeYear: session.activeYear } : {})
+            };
+            misStatusCache.set(normalizedBase, { value: enriched, fetchedAt: Date.now() });
+            return enriched;
+        } catch (error) {
+            return {
+                status: 'unavailable',
+                checkedAt: new Date().toISOString(),
+                remoteStatus: 'unreachable',
+                error: error?.name === 'TimeoutError'
+                    ? 'Permintaan ke MIS lokal melebihi batas waktu.'
+                    : (error?.message || 'Gagal membaca status MIS lokal.'),
+                summary: null,
+                tables: [],
+                indicatorMap: Object.fromEntries(Array.from(INDICATOR_MIS_TABLES.entries()))
+            };
+        }
+    };
+
+    const promise = run();
+    if (!force) {
+        misStatusInFlight.set(normalizedBase, promise);
+    }
+    try {
+        return await promise;
+    } finally {
+        if (misStatusInFlight.get(normalizedBase) === promise) {
+            misStatusInFlight.delete(normalizedBase);
+        }
     }
 }
 
 module.exports = {
     fetchMisSyncStatus,
     parseMisTableRows,
+    extractSinkToken,
+    extractActiveMisYear,
+    clearMisSessionCache,
     INDICATOR_MIS_TABLES,
     KNOWN_BUG_TABLES,
     normalize

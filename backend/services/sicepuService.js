@@ -3129,7 +3129,9 @@ class SiCepuService {
         const today = todayJakarta(now);
         const hhmm = currentTimeJakarta(now);
         const config = this.getConfig();
-        if (!forceCheck && (!this.isEffectiveWorkday(today, config) || hhmm < '07:30' || hhmm > '08:30')) {
+        const isMorningWindow = hhmm >= '07:30' && hhmm <= '08:30';
+        const isMiddayMisWindow = hhmm >= '13:00' && hhmm <= '13:30';
+        if (!forceCheck && (!this.isEffectiveWorkday(today, config) || (!isMorningWindow && !isMiddayMisWindow))) {
             return { skipped: true, reason: 'outside_window' };
         }
         if (!normalizePhone(config.admin_it_phone)) {
@@ -3137,7 +3139,7 @@ class SiCepuService {
         }
 
         const issues = [];
-        if (syncReportsDir && require('node:fs').existsSync(syncReportsDir)) {
+        if ((forceCheck || isMorningWindow) && syncReportsDir && require('node:fs').existsSync(syncReportsDir)) {
             try {
                 const fsNode = require('node:fs');
                 const files = fsNode.readdirSync(syncReportsDir)
@@ -3173,12 +3175,19 @@ class SiCepuService {
             try {
                 const mis = await fetchMisStatus();
                 if (mis?.status === 'unavailable') {
-                    issues.push(`MIS lokal tidak terjangkau (${mis.error || 'timeout'}).`);
-                } else if (mis?.summary && (mis.summary.behind > 0 || mis.summary.excess > 0)) {
+                    const errText = String(mis.error || 'timeout');
+                    const hint = /403|sesi|token/i.test(errText) ? ' — cek handshake sesi / X-Sink-Token MIS' : '';
+                    issues.push(`MIS lokal tidak terjangkau (${errText})${hint}.`);
+                } else if (mis?.summary) {
+                    const behindThreshold = (forceCheck || isMorningWindow) ? 1 : 5;
                     const behindNames = (mis.tables || []).filter(t => t.state === 'behind').slice(0, 5).map(t => `${t.tabel}(+${t.diff})`);
                     const excessNames = (mis.tables || []).filter(t => t.state === 'excess').slice(0, 5).map(t => `${t.tabel}(${t.diff})`);
-                    if (behindNames.length > 0) issues.push(`MIS tertinggal (${mis.summary.behind}): ${behindNames.join(', ')}.`);
-                    if (excessNames.length > 0) issues.push(`MIS Badilum > Lokal (${mis.summary.excess}, butuh Reset PIN): ${excessNames.join(', ')}.`);
+                    if (mis.summary.behind >= behindThreshold && behindNames.length > 0) {
+                        issues.push(`MIS tertinggal (${mis.summary.behind}): ${behindNames.join(', ')}.`);
+                    }
+                    if ((forceCheck || isMorningWindow) && excessNames.length > 0) {
+                        issues.push(`MIS Badilum > Lokal (${mis.summary.excess}, butuh Reset PIN): ${excessNames.join(', ')}.`);
+                    }
                 }
             } catch (err) {
                 this.logger.warn('[SiCepu-SyncHealth] Gagal cek status MIS:', err.message);
@@ -3186,12 +3195,17 @@ class SiCepuService {
         }
 
         if (issues.length === 0) return { ok: true, issues: [] };
+        const heading = isMiddayMisWindow && !isMorningWindow && !forceCheck
+            ? `⚠️ *[Si Cepu · Cek Siang MIS]*`
+            : `⚠️ *[Si Cepu · Status Sinkron Pagi]*`;
         const msg = [
-            `⚠️ *[Si Cepu · Status Sinkron Pagi]*`,
+            heading,
             ...issues.map(line => `• ${line}`),
             `Silakan cek menu Monitoring Sinkron di NatunaSakti.`
         ].join('\n');
-        const notified = await this.notifyAdminHealth('sync_nightly_health', msg, { now, minIntervalMs: 12 * 3600000 });
+        const minIntervalMs = (isMiddayMisWindow && !isMorningWindow && !forceCheck) ? 6 * 3600000 : 12 * 3600000;
+        const alertKey = (isMiddayMisWindow && !isMorningWindow && !forceCheck) ? 'sync_mis_midday_health' : 'sync_nightly_health';
+        const notified = await this.notifyAdminHealth(alertKey, msg, { now, minIntervalMs });
         return { ok: false, issues, notified };
     }
 

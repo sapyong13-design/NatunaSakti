@@ -303,10 +303,10 @@ onBeforeUnmount(() => {
 .cp-backdrop { position: fixed; inset: 0; z-index: var(--z-modal, 1600); display: flex; justify-content: center; align-items: flex-start; padding: 12vh 1rem 1rem; background: rgb(6 12 24 / .62); backdrop-filter: blur(6px); }
 .cp { position: relative; width: min(42rem, 100%); border: 1px solid color-mix(in srgb, var(--p3-cyan, var(--accent)) 38%, var(--border)); border-radius: 12px; background: var(--bg2); box-shadow: 0 24px 70px rgb(0 0 0 / .45); overflow: hidden; }
 .cp::before { content: ''; position: absolute; top: 0; left: 0; right: 0; height: 2px; z-index: 3; background: linear-gradient(90deg, var(--p3-cyan, #38bdf8), var(--accent), transparent); transform-origin: left center; animation: ns-hud-laser-x 230ms cubic-bezier(0.16, 1, 0.3, 1) both; pointer-events: none; }
-.ns-cp-fade-enter-active { transition: opacity 180ms cubic-bezier(0.16, 1, 0.3, 1); }
-.ns-cp-fade-leave-active { transition: opacity 120ms ease-in; }
-.ns-cp-fade-enter-active .cp { transform-origin: center top; transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1), opacity 170ms ease; }
-.ns-cp-fade-leave-active .cp { transform-origin: center top; transition: transform 120ms ease-in, opacity 120ms ease-in; }
+.ns-cp-fade-enter-active { transition: opacity var(--motion-modal-in, 220ms cubic-bezier(0.16, 1, 0.3, 1)); }
+.ns-cp-fade-leave-active { transition: opacity var(--motion-modal-out, 140ms ease-in); }
+.ns-cp-fade-enter-active .cp { transform-origin: center top; transition: transform var(--motion-modal-in, 220ms cubic-bezier(0.16, 1, 0.3, 1)), opacity var(--motion-modal-in, 220ms cubic-bezier(0.16, 1, 0.3, 1)); }
+.ns-cp-fade-leave-active .cp { transform-origin: center top; transition: transform var(--motion-modal-out, 140ms ease-in), opacity var(--motion-modal-out, 140ms ease-in); }
 .ns-cp-fade-enter-from, .ns-cp-fade-leave-to { opacity: 0; }
 .ns-cp-fade-enter-from .cp { opacity: 0; transform: scaleY(0.08) translateY(-8px); }
 .ns-cp-fade-leave-to .cp { opacity: 0; transform: scaleY(0.92) translateY(-4px); }
@@ -335,7 +335,7 @@ html.ns-reduced-motion .cp-glider.is-gliding::after { animation: none !important
 .cp-hint--footer { border-top: 1px solid var(--border); padding: .6rem 1.2rem; font-size: .78rem; background: var(--surface-2, var(--bg2)); }
 .cp-hint kbd { margin-inline-end: .2rem; padding: .1rem .38rem; border: 1px solid var(--border); border-radius: 4px; background: var(--bg3); font-family: var(--font-mono, monospace); font-size: .76rem; }
 @media (max-width: 640px) {
-    .cp-backdrop { padding: 8px 8px calc(8px + env(safe-area-inset-bottom, 0px)); }
+    .cp-backdrop { padding: 8px 8px calc(8px + env(safe-area-inset-bottom, 0px)); backdrop-filter: none; background: rgb(6 12 24 / .68); }
     .cp { max-height: calc(100dvh - 16px); display: flex; flex-direction: column; }
     .cp-input { padding: 0.85rem 0.95rem; font-size: 16px; }
     .cp-close-btn { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; margin-right: 10px; min-height: 36px; padding: 0 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2, var(--bg3)); color: var(--text); font: inherit; font-size: 0.82rem; font-weight: 600; cursor: pointer; }

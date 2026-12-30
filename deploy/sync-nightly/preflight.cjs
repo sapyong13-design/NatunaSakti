@@ -382,8 +382,36 @@ function defaultProbeTarget(spec, timeoutMs = 3500) {
             ...(parsed.protocol === 'https:' ? { rejectUnauthorized: false } : {})
         };
         const req = transport.request(parsed, reqOpts, res => {
-            res.resume();
             const code = res.statusCode || 0;
+            if (spec.expectMisHandshake && code === 200) {
+                const chunks = [];
+                let total = 0;
+                const setCookie = res.headers['set-cookie'];
+                res.on('data', chunk => {
+                    if (total < 131072) {
+                        chunks.push(chunk);
+                        total += chunk.length;
+                    }
+                });
+                res.on('end', () => {
+                    const body = Buffer.concat(chunks).toString('utf8');
+                    const hasToken = /['"]X-Sink-Token['"]\s*:\s*['"][A-Za-z0-9_-]{8,128}['"]/i.test(body);
+                    const hasCookie = Array.isArray(setCookie) ? setCookie.length > 0 : Boolean(setCookie);
+                    resolve({
+                        reachable: hasToken,
+                        handshakeOk: hasToken,
+                        latencyMs: Date.now() - started,
+                        detail: hasToken
+                            ? `HTTP 200 · Sesi${hasCookie ? ' & cookie' : ''} + token MIS siap`
+                            : 'HTTP 200 · Halaman MIS tanpa X-Sink-Token'
+                    });
+                });
+                res.on('error', () => {
+                    resolve({ reachable: false, handshakeOk: false, latencyMs: Date.now() - started, detail: 'Gagal membaca halaman MIS' });
+                });
+                return;
+            }
+            res.resume();
             const ok = code > 0 && code < 500;
             resolve({
                 reachable: ok,
@@ -456,10 +484,13 @@ async function pingSyncTargetsReadOnly({ jobsDir, misDir, misUrl = null, timeout
             }
         }
         if (!resolvedMisUrl && misDir) resolvedMisUrl = 'http://192.168.1.2/mis';
+        const probeMisUrl = resolvedMisUrl
+            ? `${resolvedMisUrl.replace(/\/+$/, '')}/sinkronisasi`
+            : '';
         specs.push({
             key: 'mis',
-            spec: resolvedMisUrl
-                ? { mode: 'http', url: resolvedMisUrl }
+            spec: probeMisUrl
+                ? { mode: 'http', url: probeMisUrl, expectMisHandshake: typeof probeFn !== 'function' }
                 : { mode: 'unconfigured', detail: 'Endpoint MIS belum dikonfigurasi.' }
         });
     }
@@ -491,6 +522,105 @@ async function pingSyncTargetsReadOnly({ jobsDir, misDir, misUrl = null, timeout
     return { checkedAt: new Date().toISOString(), targets };
 }
 
+function readResetResume(misDir, { maxAgeMs = 24 * 3600000 } = {}) {
+    if (!misDir) return [];
+    const resumeFile = path.join(misDir, 'reset-resume.json');
+    try {
+        if (!fs.existsSync(resumeFile)) return [];
+        const raw = JSON.parse(fs.readFileSync(resumeFile, 'utf8'));
+        if (!raw || typeof raw !== 'object') return [];
+        const now = Date.now();
+        const items = [];
+        for (const [tabel, entry] of Object.entries(raw)) {
+            if (!/^[\w]{1,128}$/.test(tabel) || !entry || typeof entry !== 'object') continue;
+            const resetTs = Date.parse(entry.resetAt || '');
+            if (!Number.isFinite(resetTs) || (now - resetTs) > maxAgeMs) continue;
+            items.push({
+                tabel,
+                resetAt: entry.resetAt,
+                minYear: Number.isInteger(Number(entry.minYear)) ? Number(entry.minYear) : null,
+                lastCompletedYear: Number.isInteger(Number(entry.lastCompletedYear)) ? Number(entry.lastCompletedYear) : null
+            });
+        }
+        return items;
+    } catch {
+        return [];
+    }
+}
+
+function healOrphanReports(reportDir, { maxAgeMs = 10 * 60 * 1000, limit = 3 } = {}) {
+    if (!reportDir) return 0;
+    let healed = 0;
+    try {
+        if (!fs.existsSync(reportDir)) return 0;
+        const ids = fs.readdirSync(reportDir, { withFileTypes: true })
+            .filter(e => e.isFile() && e.name.endsWith('.json') && /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z$/.test(e.name.slice(0, -5)))
+            .map(e => e.name.slice(0, -5))
+            .sort()
+            .reverse()
+            .slice(0, limit);
+        const now = Date.now();
+        for (const id of ids) {
+            const full = path.join(reportDir, `${id}.json`);
+            try {
+                const stat = fs.statSync(full);
+                const data = JSON.parse(fs.readFileSync(full, 'utf8'));
+                if (!data || data.finishedAt) continue;
+                const refTs = Date.parse(data.startedAt || '') || stat.mtimeMs;
+                if (!Number.isFinite(refTs) || (now - refTs) < maxAgeMs) continue;
+                const finishedAt = new Date().toISOString();
+                for (const stage of data.stages || []) {
+                    if (stage && (stage.status === 'running' || stage.status === 'pending')) {
+                        stage.status = 'failed';
+                        stage.finishedAt = stage.finishedAt || finishedAt;
+                        stage.errors = Array.isArray(stage.errors) ? stage.errors : [];
+                        stage.errors.push({
+                            table: null,
+                            part: null,
+                            message: 'Proses sinkron terhenti tak terduga (runner restart/crash).'
+                        });
+                    }
+                }
+                data.finishedAt = finishedAt;
+                const tmp = `${full}.heal.tmp`;
+                fs.writeFileSync(tmp, JSON.stringify(data), { mode: 0o640 });
+                fs.renameSync(tmp, full);
+                healed += 1;
+            } catch {
+                // Skip unreadable/concurrently written report.
+            }
+        }
+    } catch {
+        // Ignore heal errors.
+    }
+    return healed;
+}
+
+function pruneStaleSubsetXml(privateRoot, { maxAgeMs = 2 * 3600000 } = {}) {
+    if (!privateRoot) return 0;
+    let removed = 0;
+    const cutoff = Date.now() - maxAgeMs;
+    const walk = dir => {
+        let entries = [];
+        try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+        for (const entry of entries) {
+            const full = path.join(dir, entry.name);
+            if (entry.isDirectory()) {
+                walk(full);
+            } else if (entry.isFile() && /-subset\d*\.xml$/i.test(entry.name)) {
+                try {
+                    if (fs.statSync(full).mtimeMs < cutoff) {
+                        fs.unlinkSync(full);
+                        removed += 1;
+                    }
+                } catch {}
+            }
+        }
+    };
+    walk(privateRoot);
+    return removed;
+}
+
 module.exports = {
     DEFAULT_MIN_FREE_BYTES,
     EIS_CORE_SYNC_TABLES,
@@ -503,5 +633,8 @@ module.exports = {
     buildTempSubsetXml,
     countXmlTablesReadOnly,
     scanSjaPackagesReadOnly,
-    pingSyncTargetsReadOnly
+    pingSyncTargetsReadOnly,
+    readResetResume,
+    healOrphanReports,
+    pruneStaleSubsetXml
 };

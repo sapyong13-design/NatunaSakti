@@ -249,7 +249,7 @@
     position: relative;
     background: var(--surface);
     border: 1px solid color-mix(in srgb, var(--border) 82%, transparent);
-    border-radius: 16px;
+    border-radius: var(--radius-card, 14px);
     min-width: 0;
     overflow: hidden;
 }

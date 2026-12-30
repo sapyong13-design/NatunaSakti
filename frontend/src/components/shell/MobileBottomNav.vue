@@ -1,9 +1,11 @@
 <script setup>
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
+import { SIDEBAR_ITEMS, getMobileNavItems } from '../../data/sidebarItems.js'
 import Icon from '../Icon.vue'
 
-defineProps({
+const props = defineProps({
+    items: { type: Array, default: () => SIDEBAR_ITEMS },
     badges: { type: Object, default: () => ({}) }
 })
 
@@ -11,12 +13,10 @@ const emit = defineEmits(['open-menu'])
 
 const route = useRoute()
 
-const NAV_ITEMS = [
-    { id: 'data', label: 'Data', icon: 'chartBar', to: '/data' },
-    { id: 'eis', label: 'EIS', icon: 'fileCheck', to: '/monitoring-eis' },
-    { id: 'si-cepu', label: 'Si Cepu', icon: 'bell', to: '/si-cepu' },
-    { id: 'sinkron', label: 'Sinkron', icon: 'clock', to: '/monitor-sinkron' }
-]
+const navConfig = computed(() => getMobileNavItems(props.items, 5))
+const navItems = computed(() => navConfig.value.items)
+const showMenuButton = computed(() => navConfig.value.showMenuButton)
+const slotCount = computed(() => navConfig.value.slotCount)
 
 const currentPath = computed(() => route.path || '/data')
 
@@ -25,14 +25,21 @@ function isActive(to) {
 }
 
 const activeIndex = computed(() => {
-    const idx = NAV_ITEMS.findIndex(item => isActive(item.to))
-    return idx >= 0 ? idx : 4 // highlight Menu tab when on secondary routes (e.g. /realisasi-anggaran)
+    const idx = navItems.value.findIndex(item => isActive(item.to))
+    if (idx >= 0) return idx
+    return showMenuButton.value ? navItems.value.length : -1
 })
-const isMenuRouteActive = computed(() => NAV_ITEMS.findIndex(item => isActive(item.to)) === -1)
+const isMenuRouteActive = computed(() =>
+    showMenuButton.value && navItems.value.findIndex(item => isActive(item.to)) === -1
+)
 </script>
 
 <template>
-    <nav class="ns-mobile-bnav" aria-label="Navigasi cepat seluler">
+    <nav
+        class="ns-mobile-bnav"
+        :style="{ '--nav-cols': slotCount }"
+        aria-label="Navigasi cepat seluler"
+    >
         <div
             v-if="activeIndex >= 0"
             class="ns-bnav-indicator"
@@ -42,9 +49,10 @@ const isMenuRouteActive = computed(() => NAV_ITEMS.findIndex(item => isActive(it
             <span />
         </div>
         <router-link
-            v-for="item in NAV_ITEMS"
+            v-for="item in navItems"
             :key="item.id"
             :to="item.to"
+            :title="item.fullLabel"
             class="ns-mobile-bnav-item"
             :class="{ 'is-active': isActive(item.to) }"
         >
@@ -57,11 +65,18 @@ const isMenuRouteActive = computed(() => NAV_ITEMS.findIndex(item => isActive(it
                 >
                     {{ badges[item.id].text }}
                 </span>
+                <span
+                    v-else-if="badges?.[item.id]?.dot"
+                    class="ns-bnav-dot"
+                    :class="`is-${badges[item.id].dot}`"
+                    aria-hidden="true"
+                />
             </span>
             <span class="ns-mobile-bnav-label">{{ item.label }}</span>
         </router-link>
 
         <button
+            v-if="showMenuButton"
             type="button"
             class="ns-mobile-bnav-item ns-mobile-bnav-btn"
             :class="{ 'is-active': isMenuRouteActive }"
@@ -85,15 +100,13 @@ const isMenuRouteActive = computed(() => NAV_ITEMS.findIndex(item => isActive(it
         inset: auto 0 0 0;
         z-index: 95;
         display: grid;
-        grid-template-columns: repeat(5, minmax(0, 1fr));
+        grid-template-columns: repeat(var(--nav-cols, 5), minmax(0, 1fr));
         align-items: center;
         gap: 2px;
         padding: 6px calc(8px + env(safe-area-inset-right, 0px)) calc(6px + env(safe-area-inset-bottom, 0px)) calc(8px + env(safe-area-inset-left, 0px));
-        background: rgba(12, 27, 51, 0.96);
+        background: rgba(12, 27, 51, 0.98);
         border-top: 1px solid rgba(148, 197, 255, 0.22);
         box-shadow: 0 -8px 24px rgba(5, 11, 24, 0.34);
-        backdrop-filter: blur(14px);
-        -webkit-backdrop-filter: blur(14px);
     }
 
     .ns-mobile-bnav-item {
@@ -131,7 +144,7 @@ const isMenuRouteActive = computed(() => NAV_ITEMS.findIndex(item => isActive(it
         position: absolute;
         top: 2px;
         left: calc(8px + env(safe-area-inset-left, 0px));
-        width: calc((100% - 16px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)) / 5);
+        width: calc((100% - 16px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)) / var(--nav-cols, 5));
         display: flex;
         justify-content: center;
         pointer-events: none;
@@ -196,6 +209,28 @@ const isMenuRouteActive = computed(() => NAV_ITEMS.findIndex(item => isActive(it
     .ns-bnav-badge.is-warn {
         background: #F59E0B;
         color: #0F172A;
+    }
+
+    .ns-bnav-dot {
+        position: absolute;
+        top: -2px;
+        right: -5px;
+        width: 7px;
+        height: 7px;
+        border-radius: 999px;
+        border: 1.5px solid rgba(12, 27, 51, 0.9);
+    }
+
+    .ns-bnav-dot.is-success {
+        background: #22C55E;
+    }
+
+    .ns-bnav-dot.is-warn {
+        background: #F59E0B;
+    }
+
+    .ns-bnav-dot.is-danger {
+        background: #EF4444;
     }
 }
 

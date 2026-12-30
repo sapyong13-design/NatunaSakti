@@ -1,4 +1,4 @@
-export const CURRENT_VERSION = 'v0.3.1'
+export const CURRENT_VERSION = 'v0.3.2'
 
 export const APP_CREDITS = {
     author: 'Faris',
@@ -45,10 +45,24 @@ export const APP_QUICK_NOTES = {
 
 export const RELEASE_HISTORY = [
     {
-        version: 'v0.3.1',
-        date: '29 Desember 2026',
+        version: 'v0.3.2',
+        date: '30 Desember 2026',
         badge: 'Terbaru',
         badgeTone: 'accent',
+        summary: 'Leaderboard Hakim & Panitera Pengganti interaktif dengan laci rincian perkara & redesign podium 3 besar yang adil, perbaikan sinkronisasi MIS Badilum (102/102 tabel), optimasi aset visual (-74,7%), serta overhaul navigasi & pengalaman mobile.',
+        changes: [
+            { tag: 'BARU', tone: 'cobalt', text: 'Leaderboard Hakim & Panitera Pengganti Interaktif: klik angka/nama untuk membuka laci rincian perkara & susunan majelis (bisa klik kolega untuk loncat antar-personel), default Penugasan Utama (aktif = Y) yang tepat cocok dengan total perkara tahunan + opsi Sertakan pengganti & rincian +X pengganti beserta atribusi Digantikan oleh, tahap Upaya Hukum (Banding/Kasasi/PK) bertanda ungu terpisah dari perkara berjalan, sparkline 6 bulan, perbandingan periode, dan deep-link URL.' },
+            { tag: 'UI', tone: 'cyan', text: 'Redesign Podium 3 Besar & Tie-Breaker Adil: pemecah seri berbasis peran dominan (Ketua → Tunggal → Anggota 1 → berjalan) dengan badge Seri, podium rata alas tanpa melayang, warna medali murni (Emas/Perak/Perunggu), bar peran tersegmentasi + tooltip mikro instan, highlight silang podium ↔ tabel, serta modal pratinjau potret.' },
+            { tag: 'SYNC', tone: 'success', text: 'Perbaikan MIS Badilum & 20 Peningkatan Sinkronisasi: perbaikan handshake sesi GET /mis/sinkronisasi (atasi HTTP 403), verifikasi sinkronisasi 102/102 tabel, serta peningkatan stabilitas & diagnostik Monitoring Sinkron dan skrip deploy/sync-nightly.' },
+            { tag: 'MOBILE', tone: 'cobalt', text: 'Overhaul Navigasi & UX Mobile: bottom bar dinamis mengikuti sidebarItems.js (5 menu aktif: Data, Anggaran, EIS, Si Cepu berikon perisai, Sinkron + tombol drawer ☰ di TopBar), perbaikan bottom sheet Notifikasi via Teleport ke body lengkap dengan swipe-to-dismiss & format nama pihak rapi, declutter Si Cepu mobile (Pantau, tanpa duplikasi tab & potongan tanggal), kontrol periode 2-baris di Leaderboard mobile, dan fade mask triage Dashboard.' },
+            { tag: 'PERF', tone: 'success', text: 'Optimasi Aset Visual & Performa Mobile: kompresi aset gambar dari 4,46 MB menjadi 1,13 MB (-74,7%), penghapusan backdrop-filter berat di TopBar/bottom bar/backdrop mobile, dan peningkatan ruang aman bawah layar (safe-area-inset + dvh).' }
+        ]
+    },
+    {
+        version: 'v0.3.1',
+        date: '29 Desember 2026',
+        badge: 'Rilis',
+        badgeTone: 'muted',
         summary: 'Tab Kemarin (H-1) Si Cepu lengkap dengan status BHT & Inzage, sinkronisasi & optimasi menyeluruh Bot WhatsApp beserta logo Natuna Sakti pada kartu PNG, foto resmi & gelar akademik lengkap Hakim dan Panitera Pengganti, peningkatan animasi SVG background, serta polish UI/UX Desktop & Mobile.',
         changes: [
             { tag: 'BARU', tone: 'cobalt', text: 'Si Cepu · Tab Kemarin (H-1) & Status BHT/Inzage Terpadu: status BHT dan Inzage kini tampil jelas pada tab Kemarin, Hari Ini, dan tanggal pilihan (BHT Lengkap, BHT Diinput · Batas Arsip, Arsip Lewat, dan Belum Diinput), tersinkron penuh dengan perintah !cepu kemarin, kartu bukti PNG hijau, serta pratinjau WA otomatis.' },

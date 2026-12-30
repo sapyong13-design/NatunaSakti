@@ -133,7 +133,7 @@ html.ns-reduced-motion *::after {
     }
 
     .ns-page {
-        padding: 12px calc(12px + env(safe-area-inset-right, 0px)) calc(84px + env(safe-area-inset-bottom, 0px)) calc(12px + env(safe-area-inset-left, 0px));
+        padding: 12px calc(12px + env(safe-area-inset-right, 0px)) calc(104px + env(safe-area-inset-bottom, 0px)) calc(12px + env(safe-area-inset-left, 0px));
         overflow: visible;
     }
 

@@ -213,6 +213,10 @@ async function onTabKeydown(event, index) {
     background: var(--p3-cobalt-soft, var(--accent-soft));
     color: var(--text);
 }
+.dashboard-tab-list button:focus-visible {
+    outline: none;
+    box-shadow: inset 0 0 0 2px var(--p3-cyan, var(--accent));
+}
 .dashboard-tab-list button[aria-selected="true"] {
     background: var(--p3-slash-grad, var(--accent));
     color: #fff;

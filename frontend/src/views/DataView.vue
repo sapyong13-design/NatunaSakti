@@ -459,6 +459,30 @@ function handleRowClick(row) {
     selectedRow.value = row
 }
 
+async function openLeaderboardCase(payload) {
+    const nomor = payload?.nomor_perkara
+    if (!nomor) return
+    const existing = rows.value.find(r => r.nomor_perkara === nomor)
+    if (existing) {
+        handleRowClick(existing)
+        return
+    }
+    if (payload?.local_id) {
+        try {
+            const byId = await getPerkaraById(payload.local_id)
+            const row = byId?.data || byId
+            if (row?.id || row?.nomor_perkara) {
+                handleRowClick(row)
+                return
+            }
+        } catch {
+            showToast('error', `Gagal membuka detail perkara ${nomor}`)
+            return
+        }
+    }
+    showToast('warning', `Detail perkara ${nomor} belum tersedia di tabel lokal`)
+}
+
 function closeCaseDetail() {
     selectedRow.value = null
     if ('perkara' in route.query) {
@@ -893,7 +917,7 @@ onUnmounted(() => {
 
         </template>
         <template #leaderboard>
-            <JudgeLeaderboard :refresh-key="syncStatus.last_sync" />
+            <JudgeLeaderboard :refresh-key="syncStatus.last_sync" @open-case="openLeaderboardCase" />
         </template>
         </DashboardTabs>
 
@@ -2153,9 +2177,11 @@ html.ns-reduced-motion .ns-c-avg-fill {
         overflow-x: auto;
         scroll-snap-type: x proximity;
         gap: 0;
-        padding: 0;
+        padding: 0 22px 0 0;
         scrollbar-width: none;
         -webkit-overflow-scrolling: touch;
+        -webkit-mask-image: linear-gradient(to right, #000 90%, transparent 100%);
+        mask-image: linear-gradient(to right, #000 90%, transparent 100%);
     }
 
     .ns-attention-strip::-webkit-scrollbar {

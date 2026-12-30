@@ -940,18 +940,18 @@ onBeforeUnmount(() => {
 }
 
 .ns-rn-fade-enter-active {
-    transition: opacity 190ms cubic-bezier(0.16, 1, 0.3, 1);
+    transition: opacity var(--motion-modal-in, 220ms cubic-bezier(0.16, 1, 0.3, 1));
 }
 .ns-rn-fade-leave-active {
-    transition: opacity 130ms ease-in;
+    transition: opacity var(--motion-modal-out, 140ms ease-in);
 }
 .ns-rn-fade-enter-active .ns-rn-modal {
     transform-origin: center top;
-    transition: transform 195ms cubic-bezier(0.16, 1, 0.3, 1), opacity 180ms cubic-bezier(0.16, 1, 0.3, 1);
+    transition: transform var(--motion-modal-in, 220ms cubic-bezier(0.16, 1, 0.3, 1)), opacity var(--motion-modal-in, 220ms cubic-bezier(0.16, 1, 0.3, 1));
 }
 .ns-rn-fade-leave-active .ns-rn-modal {
     transform-origin: center top;
-    transition: transform 130ms ease-in, opacity 130ms ease-in;
+    transition: transform var(--motion-modal-out, 140ms ease-in), opacity var(--motion-modal-out, 140ms ease-in);
 }
 .ns-rn-fade-enter-from,
 .ns-rn-fade-leave-to {

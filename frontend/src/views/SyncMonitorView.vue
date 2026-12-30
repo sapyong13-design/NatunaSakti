@@ -29,6 +29,8 @@ const starting = ref(false)
 const manualError = ref('')
 const misStatus = shallowRef(null)
 const misBusy = ref(false)
+const misJustRefreshed = ref(false)
+let misRefreshedTimer = null
 const misResetInfo = shallowRef(null)
 const syncStats = shallowRef(null)
 const pingResult = shallowRef(null)
@@ -37,6 +39,7 @@ const selectedExcessTables = ref([])
 const selectedSubParts = ref([])
 const retryFailedStagesList = ref([])
 const retryTablesList = ref([])
+const resumeTablesList = ref([])
 const diagnosticFilterKey = ref('')
 const resetForm = ref({ pin: getStoredAdminPin() || '', username: '', password: '', force: false })
 const misResetFormError = ref('')
@@ -632,6 +635,7 @@ async function copySanitizedErrorReport() {
         await navigator.clipboard.writeText(lines.join('\n'))
         copiedErrorReport.value = true
         clearTimeout(copyTimer)
+    clearTimeout(misRefreshedTimer)
         copyTimer = setTimeout(() => { copiedErrorReport.value = false }, 2500)
     } catch {
         manualError.value = 'Tidak dapat mengakses clipboard browser untuk menyalin laporan.'
@@ -655,22 +659,41 @@ watch(
     }
 )
 
-async function loadMisLiveStatus() {
+async function loadMisLiveStatus(force = false) {
     misBusy.value = true
     try {
+        const misUrl = `${import.meta.env.BASE_URL}api/eis/mis-status${force ? '?force=1' : ''}`
         const [misRes, infoRes] = await Promise.all([
-            fetch(`${import.meta.env.BASE_URL}api/eis/mis-status`, { signal: AbortSignal.timeout(10000) }).then(r => r.json()),
+            fetch(misUrl, { signal: AbortSignal.timeout(10000) }).then(r => r.json()),
             fetch(`${import.meta.env.BASE_URL}api/sync-monitor/mis-reset-info`, { signal: AbortSignal.timeout(6000) }).then(r => r.json()).catch(() => null)
         ])
         misStatus.value = misRes
         if (infoRes) misResetInfo.value = infoRes
         const nextExcess = (misRes?.tables || []).filter(t => t.state === 'excess').map(t => t.tabel)
         selectedExcessTables.value = nextExcess
+        if (force && misRes?.status === 'ready') {
+            misJustRefreshed.value = true
+            clearTimeout(misRefreshedTimer)
+            misRefreshedTimer = setTimeout(() => { misJustRefreshed.value = false }, 1200)
+        }
     } catch {
         // Keep last loaded MIS status if transient timeout occurs.
     } finally {
         misBusy.value = false
     }
+}
+
+async function confirmMisResume(event) {
+    const items = misResetInfo.value?.pendingResetResume || []
+    if (!items.length) return
+    resumeTablesList.value = items.map(item => item.tabel).filter(Boolean)
+    if (!resumeTablesList.value.length) return
+    confirmOpener = event.currentTarget
+    confirmMode.value = 'mis_resume'
+    confirmTarget.value = 'mis'
+    misResetFormError.value = ''
+    await nextTick()
+    cancelButton.value?.focus()
 }
 
 async function confirmStart(target, event) {
@@ -819,6 +842,15 @@ async function start() {
             })
             data = await response.json().catch(() => null)
             if (!response.ok) throw new Error(data?.error || `HTTP ${response.status}`)
+        } else if (confirmMode.value === 'mis_resume') {
+            const response = await fetch(`${import.meta.env.BASE_URL}api/sync-monitor/manual?stage=mis`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ stage: 'mis', tables: resumeTablesList.value }),
+                signal: AbortSignal.timeout(10000)
+            })
+            data = await response.json().catch(() => null)
+            if (!response.ok) throw new Error(data?.error || `HTTP ${response.status}`)
         } else if (confirmMode.value === 'retry_failed') {
             const response = await fetch(`${import.meta.env.BASE_URL}api/sync-monitor/manual?stage=all`, {
                 method: 'POST',
@@ -960,6 +992,7 @@ onBeforeUnmount(() => {
     clearTimeout(refreshTimer)
     clearInterval(clockTimer)
     clearTimeout(copyTimer)
+    clearTimeout(misRefreshedTimer)
     window.removeEventListener('ns-cmd-action', onCmdAction)
     filterResizeObserver?.disconnect()
     loadVersion++
@@ -1059,6 +1092,7 @@ onBeforeUnmount(() => {
                 <template v-if="confirmMode === 'mis_reset'">Reset &amp; Sinkron Ulang Tabel MIS Badilum (Dengan PIN)</template>
                 <template v-else-if="confirmMode === 'eis_fast'">Jalankan Sinkron Kilat (Inti EIS) sekarang?</template>
                 <template v-else-if="confirmMode === 'mis_behind'">Kirim Tabel MIS Tertinggal ({{ misBehindTables.length }} Tabel)</template>
+                <template v-else-if="confirmMode === 'mis_resume'">Lanjutkan Reset MIS Tertunda ({{ resumeTablesList.length }} Tabel)</template>
                 <template v-else-if="confirmMode === 'retry_failed'">Ulangi Tahap Bermasalah ({{ retryFailedStagesList.map(k => jobs[k]).join(' → ') }})?</template>
                 <template v-else-if="confirmMode === 'retry_tables'">Ulangi {{ retryTablesList.length }} Tabel Gagal ({{ jobs[confirmTarget] }})?</template>
                 <template v-else>{{ confirmTarget === 'all' ? 'Kirim semua data sinkron sekarang?' : `Jalankan sinkron tahap ${jobs[confirmTarget]} sekarang?` }}</template>
@@ -1084,6 +1118,10 @@ onBeforeUnmount(() => {
             <p v-else-if="confirmMode === 'mis_behind'">
                 Mengirim <strong>{{ misBehindTables.length }} tabel</strong> berstatus tertinggal (Lokal &gt; Badilum) tanpa reset:
                 <strong>{{ misBehindTables.join(', ') }}</strong>.
+            </p>
+            <p v-else-if="confirmMode === 'mis_resume'">
+                Melanjutkan pengiriman pasca-reset dari checkpoint <code>reset-resume.json</code> untuk:
+                <strong>{{ resumeTablesList.join(', ') }}</strong> (tanpa reset ulang).
             </p>
             <p v-else-if="confirmMode === 'retry_failed'">
                 Hanya mengulang tahap yang gagal/bermasalah: <strong>{{ retryFailedStagesList.map(k => jobs[k]).join(', ') }}</strong>.
@@ -1226,6 +1264,75 @@ onBeforeUnmount(() => {
 
             <template v-if="run">
 
+            <section
+                v-if="misStatus?.status === 'ready' || misStatus?.status === 'unavailable' || misResetInfo?.pendingResetResume?.length"
+                class="sync-mis-strip"
+                :class="{
+                    'is-error': misStatus?.status === 'unavailable',
+                    'is-warn': misStatus?.status === 'ready' && ((misStatus.summary?.behind || 0) > 0 || (misStatus.summary?.excess || 0) > 0 || (misResetInfo?.pendingResetResume?.length || 0) > 0)
+                }"
+                aria-label="Ringkasan langsung MIS Badilum"
+            >
+                <div class="sync-mis-strip-info">
+                    <span
+                        class="sync-mis-strip-dot"
+                        :data-state="misStatus?.status === 'unavailable' ? 'danger' : (((misStatus?.summary?.behind || 0) > 0 || (misStatus?.summary?.excess || 0) > 0 || (misResetInfo?.pendingResetResume?.length || 0) > 0) ? 'warn' : 'ok')"
+                        aria-hidden="true"
+                    />
+                    <template v-if="misStatus?.status === 'ready'">
+                        <strong>MIS Live: {{ misStatus.summary?.ok || 0 }}/{{ misStatus.summary?.total || 0 }} sama</strong>
+                        <span v-if="misStatus.summary?.behind > 0" class="sync-mis-strip-meta">· {{ misStatus.summary.behind }} tertinggal</span>
+                        <span v-if="misStatus.summary?.excess > 0" class="sync-mis-strip-meta">· {{ misStatus.summary.excess }} butuh reset</span>
+                        <span v-if="!misStatus.summary?.behind && !misStatus.summary?.excess" class="sync-mis-strip-meta">· Sinkron penuh</span>
+                        <span v-if="misStatus.activeYear" class="sync-mis-strip-meta">· Thn {{ misStatus.activeYear }}</span>
+                    </template>
+                    <template v-else-if="misStatus?.status === 'unavailable'">
+                        <strong>MIS Live gagal dihubungi:</strong>
+                        <span class="sync-mis-strip-meta">{{ misStatus.error || 'Tidak merespons' }}</span>
+                    </template>
+                    <template v-if="misResetInfo?.pendingResetResume?.length">
+                        <span class="sync-mis-strip-resume">
+                            · Lanjutan reset tertunda: {{ misResetInfo.pendingResetResume.map(i => `${i.tabel}${i.lastCompletedYear ? ` (s.d. ${i.lastCompletedYear})` : ''}`).join(', ') }}
+                        </span>
+                    </template>
+                </div>
+                <div class="sync-actions">
+                    <button
+                        v-if="manual?.enabled && misResetInfo?.pendingResetResume?.length"
+                        type="button"
+                        class="ns-btn ns-btn-sm ns-btn-primary"
+                        :disabled="!canStart || !!confirmTarget"
+                        @click="confirmMisResume($event)"
+                    >
+                        Lanjutkan Reset ({{ misResetInfo.pendingResetResume.length }})
+                    </button>
+                    <button
+                        v-if="manual?.enabled && misBehindTables.length > 0"
+                        type="button"
+                        class="ns-btn ns-btn-sm ns-btn-primary"
+                        :disabled="!canStart || !!confirmTarget"
+                        @click="confirmMisBehind($event)"
+                    >
+                        Kirim MIS ({{ misBehindTables.length }})
+                    </button>
+                    <button
+                        type="button"
+                        class="ns-btn ns-btn-sm ns-btn-ghost"
+                        :disabled="misBusy"
+                        @click="loadMisLiveStatus(true)"
+                    >
+                        {{ misBusy ? 'Mengecek…' : misJustRefreshed ? '✓ Diperbarui' : misStatus?.status === 'unavailable' ? 'Cek Ulang' : 'Segarkan' }}
+                    </button>
+                    <button
+                        type="button"
+                        class="ns-btn ns-btn-sm ns-btn-ghost"
+                        @click="syncViewTab = 'tools'"
+                    >
+                        Detail MIS
+                    </button>
+                </div>
+            </section>
+
             <section v-if="failures.length" class="sync-failures" aria-labelledby="sync-failures-heading">
                 <span id="sync-failures-heading" class="sync-failures-label">Perlu diperiksa:</span>
                 <div class="sync-actions">
@@ -1295,7 +1402,8 @@ onBeforeUnmount(() => {
                                 <template v-if="stageMutations[item.key].updated"> ~{{ fmt(stageMutations[item.key].updated) }}</template>
                                 <template v-if="stageMutations[item.key].deleted"> −{{ fmt(stageMutations[item.key].deleted) }}</template>
                             </span>
-                            <span v-if="stageViews[item.key].filters.failed" class="sync-stage-issue">{{ stageViews[item.key].filters.failed }} error</span>
+                            <span v-if="item.vendorWarningOnly" class="sync-vendor-ok">Data 100% · Catatan vendor</span>
+                            <span v-else-if="stageViews[item.key].filters.failed" class="sync-stage-issue">{{ stageViews[item.key].filters.failed }} error</span>
                             <span v-if="stageViews[item.key].filters.mismatch" class="sync-stage-change">{{ stageViews[item.key].filters.mismatch }} selisih</span>
                         </span>
                         <span class="sync-stage-health">
@@ -1414,7 +1522,7 @@ onBeforeUnmount(() => {
                         <div v-for="(entry, rowIdx) in visibleConsoleRows" :key="entry.id" class="sync-row" :data-tone="entry.tone" :style="{ '--row-idx': Math.min(rowIdx, 7) }">
                             <span class="sync-row-badge" :data-tone="entry.tone">{{ entry.badge }}</span>
                             <div class="sync-row-name">
-                                <strong>{{ entry.table }}</strong>
+                                <strong :title="entry.table">{{ entry.table }}</strong>
                                 <span v-if="entry.failed && entry.eisCore" class="sync-badge sync-badge-mini" data-tone="warn">PRIORITAS EIS</span>
                                 <span v-if="entry.failed && selectedNewFailureSet.has(entry.table)" class="sync-badge sync-badge-mini" data-tone="danger">BARU</span>
                                 <span v-if="entry.part && entry.part !== 'job' && String(entry.table || '').trim().toLowerCase() !== String(parts[entry.part] || '').trim().toLowerCase()" class="sync-chip">{{ parts[entry.part] }}</span>
@@ -1542,7 +1650,7 @@ onBeforeUnmount(() => {
                         <p class="sync-stage-times" v-else>Memeriksa jumlah tabel MIS lokal vs Badilum…</p>
                     </div>
                     <div class="sync-actions">
-                        <button type="button" class="ns-btn ns-btn-sm ns-btn-ghost" :disabled="misBusy" @click="loadMisLiveStatus()">
+                        <button type="button" class="ns-btn ns-btn-sm ns-btn-ghost" :disabled="misBusy" @click="loadMisLiveStatus(true)">
                             <span v-if="misBusy" class="sync-micro-spinner" aria-hidden="true" />
                             <span>{{ misBusy ? 'Mengecek…' : 'Cek MIS Live' }}</span>
                         </button>
@@ -1646,7 +1754,7 @@ onBeforeUnmount(() => {
 
 .sync-heading, .sync-detail > header { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
 .sync-heading { position: relative; overflow: hidden; padding: 6px 0 14px 14px; border-bottom: 1px solid var(--border); }
-.sync-heading::before { content: ''; position: absolute; left: 0; top: 8px; bottom: 16px; width: 4px; border-radius: 2px; background: var(--p3-cyan, var(--accent)); transform-origin: top center; animation: ns-p3-card-in 260ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both; }
+.sync-heading::before { content: ''; position: absolute; left: 0; top: 8px; bottom: 16px; width: 3px; border-radius: 2px; background: var(--p3-cyan, var(--accent)); transform-origin: top center; animation: ns-p3-card-in 260ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)) both; }
 .sync-heading::after { content: ''; position: absolute; top: -14px; right: 200px; width: 120px; height: 150%; background: linear-gradient(160deg, color-mix(in srgb, var(--p3-cyan, var(--accent)) 8%, transparent), transparent 72%); clip-path: polygon(36% 0, 100% 0, 64% 100%, 0% 100%); pointer-events: none; animation: sync-caustic-drift 12s ease-in-out infinite alternate; }
 @keyframes sync-caustic-drift {
     from { transform: translate3d(-6px, 0, 0); }
@@ -1691,8 +1799,8 @@ onBeforeUnmount(() => {
 .sync-actions .ns-btn-primary { color: #fff; }
 .sync-eis-fast-btn {
     white-space: nowrap;
-    background: rgba(15, 29, 53, 0.96);
-    border-color: rgba(148, 197, 255, 0.28);
+    background: var(--control-bg, var(--surface));
+    border-color: var(--control-border, var(--border));
 }
 .sync-confirm h2 { margin: 0; font-size: 1.125rem; }
 .sync-confirm p { margin: 4px 0 12px; max-width: 62ch; }
@@ -2045,7 +2153,10 @@ onBeforeUnmount(() => {
     font-family: var(--font-mono); font-size: .78rem; font-weight: 700; letter-spacing: .03em;
 }
 .sync-row-name { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
-.sync-row-name strong { font-family: var(--font-sans); font-size: 0.9rem; font-weight: 600; word-break: break-word; }
+.sync-row-name strong { font-family: var(--font-sans); font-size: 0.9rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+@media (max-width: 820px) {
+    .sync-row-name strong { white-space: normal; overflow-wrap: anywhere; }
+}
 .sync-row-msg { color: var(--sync-err-fg); font-weight: 500; }
 .sync-row-metrics { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px 16px; }
 .sync-metric { color: var(--text-2); white-space: nowrap; }
@@ -2104,6 +2215,20 @@ onBeforeUnmount(() => {
 .sync-ping-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: 8px; }
 .sync-ping-item { display: grid; gap: 3px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-2); }
 .sync-ping-item small { color: var(--text-2); font-size: .78rem; }
+.sync-mis-strip { display: flex; justify-content: space-between; align-items: center; gap: 10px 14px; flex-wrap: wrap; margin: 12px 0; padding: 9px 14px; border-radius: var(--radius-subcard, 10px); border: 1px solid var(--border); background: var(--surface); font-size: .84rem; }
+@media (max-width: 560px) {
+    .sync-mis-strip .sync-actions { width: 100%; display: grid; grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); gap: 8px; }
+}
+.sync-mis-strip.is-warn { border-color: color-mix(in srgb, var(--warn) 42%, var(--border)); background: color-mix(in srgb, var(--warn-soft) 55%, var(--surface)); }
+.sync-mis-strip.is-error { border-color: color-mix(in srgb, var(--danger) 42%, var(--border)); background: var(--sync-err-bg); color: var(--sync-err-fg); }
+.sync-mis-strip-info { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 7px; min-width: 0; }
+.sync-mis-strip-dot { width: 8px; height: 8px; border-radius: 999px; flex: none; background: var(--success); }
+.sync-mis-strip-dot[data-state='warn'] { background: var(--warn); }
+.sync-mis-strip-dot[data-state='danger'] { background: var(--danger); }
+.sync-mis-strip-meta { color: var(--text-2); }
+.sync-mis-strip.is-error .sync-mis-strip-meta { color: inherit; opacity: .9; }
+.sync-mis-strip-resume { color: var(--sync-warn-fg); font-weight: 600; }
+.sync-vendor-ok { color: var(--sync-ok-fg); font-size: .76rem; font-weight: 600; }
 .sync-confirm-body { display: grid; gap: 10px; margin-bottom: 10px; }
 .sync-substep-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
 .sync-live-progress { width: 100%; height: 6px; margin-top: 8px; border-radius: 999px; background: color-mix(in srgb, var(--accent) 18%, var(--surface)); overflow: hidden; }

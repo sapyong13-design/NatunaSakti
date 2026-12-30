@@ -13,6 +13,7 @@ const ICONS = {
     chevronRight: { vb: '0 0 24 24', sw: 1.8, body: '<path d="m9 6 6 6-6 6"/>' },
     close:        { vb: '0 0 24 24', sw: 1.8, body: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>' },
     bell:         { vb: '0 0 24 24', sw: 1.8, body: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>' },
+    shieldCheck:  { vb: '0 0 24 24', sw: 1.8, body: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/>' },
     folder:       { vb: '0 0 24 24', sw: 1.8, body: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/>' },
     filePlus:     { vb: '0 0 24 24', sw: 1.8, body: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M12 12v6"/><path d="M9 15h6"/>' },
     fileCheck:    { vb: '0 0 24 24', sw: 1.8, body: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="m9 15 2 2 4-4"/>' },

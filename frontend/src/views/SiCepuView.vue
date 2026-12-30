@@ -1063,7 +1063,7 @@ onBeforeUnmount(() => {
                 @click="setActiveTab('pantauan')"
             >
                 <span class="sc-tab-label-full">Sidang &amp; BHT Hari Ini</span>
-                <span class="sc-tab-label-short">Hari Ini</span>
+                <span class="sc-tab-label-short">Pantau</span>
                 <span v-if="dailyTotalFindings > 0" class="sc-tab-badge is-danger">{{ dailyTotalFindings }}</span>
             </button>
             <button

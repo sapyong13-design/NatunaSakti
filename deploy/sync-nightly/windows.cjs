@@ -2,7 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { sjaReport, misReport, misEvents, extractMisErrors, isTransientSjaMessage, isTransientSjaNetworkError } = require('./report.cjs');
-const { EIS_CORE_SYNC_TABLES, checkFreeDisk, validateSjaPackage, determineSjaStageStatus, countXmlTablesReadOnly, extractXmlTableNamesReadOnly, buildTempSubsetXml, prioritizeRetryTables, scanSjaPackagesReadOnly, pingSyncTargetsReadOnly } = require('./preflight.cjs');
+const { EIS_CORE_SYNC_TABLES, checkFreeDisk, validateSjaPackage, determineSjaStageStatus, countXmlTablesReadOnly, extractXmlTableNamesReadOnly, buildTempSubsetXml, prioritizeRetryTables, scanSjaPackagesReadOnly, pingSyncTargetsReadOnly, readResetResume, healOrphanReports, pruneStaleSubsetXml } = require('./preflight.cjs');
 const logTail = require('./logTail.cjs');
 const sequence = require('./sequence.cjs');
 const observeStep = require('./step.cjs');
@@ -96,6 +96,7 @@ function pruneOldWindowsRuns(reportDir, privateRoot, { maxAgeDays = 30, keepMin 
             }
         }
         if (fs.existsSync(privateRoot)) {
+            pruneStaleSubsetXml(privateRoot);
             const dirs = fs.readdirSync(privateRoot, { withFileTypes: true })
                 .filter(e => e.isDirectory())
                 .map(e => ({ full: path.join(privateRoot, e.name), mtimeMs: fs.statSync(path.join(privateRoot, e.name)).mtimeMs }))
@@ -177,6 +178,39 @@ function createWindowsSync({ directory, jobsDir, misDir, runStep = execute, onCo
         }
     }
 
+    let lastHealCheckAt = 0;
+    function maybeHealOrphans(force = false) {
+        if (activeId !== null || fs.existsSync(lock)) return;
+        const now = Date.now();
+        if (!force && (now - lastHealCheckAt) < 60000) return;
+        lastHealCheckAt = now;
+        healOrphanReports(directory);
+    }
+
+    function syncMisScriptIfReal() {
+        if (!misDir) return;
+        const src = path.join(__dirname, 'auto-sinkron.mjs');
+        const dst = path.join(misDir, 'auto-sinkron.mjs');
+        try {
+            if (!fs.existsSync(src) || !fs.existsSync(dst)) return;
+            const dstStat = fs.statSync(dst);
+            if (dstStat.size < 1000) return;
+            const dstText = fs.readFileSync(dst, 'utf8');
+            if (!dstText.includes('MIS AUTO SINKRON')) return;
+            const srcBuf = fs.readFileSync(src);
+            if (!srcBuf.equals(fs.readFileSync(dst))) {
+                const tmp = `${dst}.sync.tmp`;
+                fs.writeFileSync(tmp, srcBuf);
+                fs.renameSync(tmp, dst);
+            }
+        } catch {
+            // Keep existing copy if read-only or locked.
+        }
+    }
+
+    clearStaleLock();
+    maybeHealOrphans(true);
+
     function start(stage = 'all', options = {}) {
         const targetStage = ['all', 'ma', 'pt', 'web', 'mis'].includes(stage) ? stage : null;
         if (!targetStage) throw new Error('Tahap sinkron tidak dikenal.');
@@ -207,6 +241,7 @@ function createWindowsSync({ directory, jobsDir, misDir, runStep = execute, onCo
         }
         if (shouldRunStage('mis')) {
             for (const file of ['auto-sinkron.mjs', 'config.json']) fs.accessSync(path.join(misDir, file), fs.constants.R_OK);
+            syncMisScriptIfReal();
         }
         fs.mkdirSync(directory, { recursive: true });
         fs.mkdirSync(privateDir, { recursive: true });
@@ -725,10 +760,12 @@ function createWindowsSync({ directory, jobsDir, misDir, runStep = execute, onCo
             resetCapable: Boolean(misDir),
             needsMisCreds: true,
             runnerKind: 'windows',
-            canCancel: true
+            canCancel: true,
+            pendingResetResume: readResetResume(misDir)
         }),
         status: () => {
             clearStaleLock();
+            maybeHealOrphans(false);
             return { enabled: true, activeId, blocked: activeId === null && fs.existsSync(lock) };
         }
     };

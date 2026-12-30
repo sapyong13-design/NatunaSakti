@@ -267,12 +267,21 @@ class SIPPSyncService {
 
     let changedCount = 0;
     this.db.transaction(() => {
-      replaceAssignments(this.db, snapshot.hakim);
+      const caseMetaByPerkaraId = new Map(
+        snapshot.sourcePerkara.map((orig, i) => [
+          String(orig.perkara_id),
+          {
+            nomor_perkara: snapshot.perkara[i]?.nomor_perkara || orig.nomor_perkara || null,
+            jenis_perkara: snapshot.perkara[i]?.jenis_perkara || null
+          }
+        ])
+      );
+      replaceAssignments(this.db, snapshot.hakim, caseMetaByPerkaraId);
       if (Array.isArray(snapshot.panitera)) {
         const jenisByPerkaraId = new Map(
           snapshot.sourcePerkara.map((orig, i) => [String(orig.perkara_id), snapshot.perkara[i]?.jenis_perkara || null])
         );
-        replacePaniteraAssignments(this.db, snapshot.panitera, jenisByPerkaraId);
+        replacePaniteraAssignments(this.db, snapshot.panitera, jenisByPerkaraId, caseMetaByPerkaraId);
       }
 
       const existingHashes = new Map(

@@ -286,7 +286,7 @@ function removeToast(id) {
             </div>
         </main>
 
-        <MobileBottomNav :badges="navBadges" @open-menu="toggleMobileMenu" />
+        <MobileBottomNav :items="SIDEBAR_ITEMS" :badges="navBadges" @open-menu="toggleMobileMenu" />
 
         <Transition name="ns-pop">
             <button
@@ -350,7 +350,7 @@ function removeToast(id) {
     top: 0;
     left: 0;
     right: 0;
-    height: 44px;
+    height: 6px;
     overflow: hidden;
     pointer-events: none;
 }
@@ -366,8 +366,8 @@ function removeToast(id) {
 }
 
 .ns-route-guillotine::before {
-    width: 180px;
-    background: linear-gradient(125deg, transparent 10%, rgba(29, 78, 216, 0.24) 45%, rgba(56, 189, 248, 0.36) 75%, transparent 92%);
+    width: 140px;
+    background: linear-gradient(125deg, transparent 10%, rgba(29, 78, 216, 0.10) 45%, rgba(56, 189, 248, 0.16) 75%, transparent 92%);
     clip-path: polygon(22% 0, 100% 0, 78% 100%, 0 100%);
     animation: ns-guillotine-fwd 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
@@ -435,11 +435,18 @@ html.ns-reduced-motion .ns-route-guillotine {
     transition: transform 180ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1)), background-color 160ms ease, border-color 160ms ease, box-shadow 180ms ease;
 }
 
+.ns-back-to-top :deep(svg) {
+    transition: transform 180ms var(--p3-ease, cubic-bezier(0.16, 1, 0.3, 1));
+}
+
 .ns-back-to-top:hover {
-    transform: translateY(-3px);
     background: var(--p3-cobalt, #1d4ed8);
     border-color: var(--p3-cyan, #38bdf8);
     box-shadow: 0 12px 24px -6px rgba(2, 132, 199, 0.45);
+}
+
+.ns-back-to-top:hover :deep(svg) {
+    transform: translateY(-2px);
 }
 
 .ns-back-to-top:active {
@@ -448,6 +455,9 @@ html.ns-reduced-motion .ns-route-guillotine {
 
 @media (max-width: 768px) {
     .ns-back-to-top {
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
+        background: rgba(12, 27, 51, 0.96);
         right: calc(14px + env(safe-area-inset-right, 0px));
         bottom: calc(80px + env(safe-area-inset-bottom, 0px));
     }

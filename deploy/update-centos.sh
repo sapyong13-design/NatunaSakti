@@ -52,3 +52,21 @@ systemctl restart natunasakti.service
 if systemctl is-active --quiet natunasakti-sync-runner.service 2>/dev/null || systemctl is-enabled --quiet natunasakti-sync-runner.service 2>/dev/null; then
     systemctl restart natunasakti-sync-runner.service || true
 fi
+
+# Cek masa berlaku sertifikat TLS loopback MIS (non-destruktif)
+if [ -f /opt/sipp-auto-sinkron/config/settings.json ]; then
+    node -e '
+      const fs = require("fs");
+      const { X509Certificate } = require("crypto");
+      try {
+        const s = JSON.parse(fs.readFileSync("/opt/sipp-auto-sinkron/config/settings.json", "utf8"));
+        if (s.misCert && fs.existsSync(s.misCert)) {
+          const cert = new X509Certificate(fs.readFileSync(s.misCert));
+          const daysLeft = Math.ceil((Date.parse(cert.validTo) - Date.now()) / 86400000);
+          if (daysLeft <= 0) console.error("PERINGATAN: Sertifikat TLS loopback MIS sudah kedaluwarsa:", cert.validTo);
+          else if (daysLeft < 30) console.warn("PERINGATAN: Sertifikat TLS loopback MIS tersisa", daysLeft, "hari:", cert.validTo);
+          else console.log("Sertifikat TLS loopback MIS valid (" + daysLeft + " hari tersisa).");
+        }
+      } catch (e) {}
+    ' || true
+fi
