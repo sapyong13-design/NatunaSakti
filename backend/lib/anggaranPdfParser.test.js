@@ -149,3 +149,75 @@ test('parseLraPdf parses OMSPAN annual summary PDF (comma thousands & shifted GR
     assert.equal(parsed.dipa01.summary.sisa, 300000);
     assert.equal(parsed.dipa01.summary.persen, 96.25);
 });
+
+test('parseLraPdf parses SAKTI Ketersediaan Dana Detail TA 2026 PDF for both DIPA 01 and DIPA 03', () => {
+    const p1 = [
+        pdfTextLine(287, 563, 'LAPORAN KETERSEDIAAN DANA DETAIL TA 2026'),
+        pdfTextLine(376, 536, 'Periode Desember 2026'),
+        pdfTextLine(21, 499, 'Unit Organisasi'),
+        pdfTextLine(107, 499, '01'),
+        pdfTextLine(107, 484, '672948'),
+        pdfTextLine(352, 453, 'Pagu Revisi'),
+        pdfTextLine(429, 453, 'Lock Pagu'),
+        pdfTextLine(759, 448, 'ANGGARAN'),
+        pdfTextLine(499, 443, 'Periode Lalu'),
+        pdfTextLine(578, 443, 'Periode Ini'),
+        pdfTextLine(651, 443, 's.d. Periode'),
+        pdfTextLine(727, 443, '%'),
+        pdfTextLine(118, 423, 'JUMLAH SELURUHNYA'),
+        pdfTextLine(357, 423, '13,882,467,000'),
+        pdfTextLine(484, 423, '0'),
+        pdfTextLine(506, 423, '13,618,743,785'),
+        pdfTextLine(597, 423, '83,468,787'),
+        pdfTextLine(656, 423, '13,702,212,572'),
+        pdfTextLine(779, 423, '180,254,428'),
+        pdfTextLine(20, 406, 'WA Program Dukungan Manajemen'),
+        pdfTextLine(357, 406, '13,882,467,000'),
+        pdfTextLine(484, 406, '0'),
+        pdfTextLine(506, 406, '13,618,743,785'),
+        pdfTextLine(598, 406, '83,468,787'),
+        pdfTextLine(657, 406, '13,702,212,572'),
+        pdfTextLine(779, 406, '180,254,428')
+    ].join('');
+    const p2 = [
+        pdfTextLine(287, 563, 'LAPORAN KETERSEDIAAN DANA DETAIL TA 2026'),
+        pdfTextLine(376, 536, 'Periode Desember 2026'),
+        pdfTextLine(21, 499, 'Unit Organisasi'),
+        pdfTextLine(107, 499, '03'),
+        pdfTextLine(107, 484, '672949'),
+        pdfTextLine(352, 453, 'Pagu Revisi'),
+        pdfTextLine(429, 453, 'Lock Pagu'),
+        pdfTextLine(759, 448, 'ANGGARAN'),
+        pdfTextLine(499, 443, 'Periode Lalu'),
+        pdfTextLine(578, 443, 'Periode Ini'),
+        pdfTextLine(651, 443, 's.d. Periode'),
+        pdfTextLine(727, 443, '%'),
+        pdfTextLine(118, 423, 'JUMLAH SELURUHNYA'),
+        pdfTextLine(369, 423, '173,398,000'),
+        pdfTextLine(484, 423, '0'),
+        pdfTextLine(518, 423, '158,542,672'),
+        pdfTextLine(601, 423, '6,788,400'),
+        pdfTextLine(668, 423, '165,331,072'),
+        pdfTextLine(787, 423, '8,066,928'),
+        pdfTextLine(20, 406, 'BF Program Penegakan dan Pelayanan Hukum'),
+        pdfTextLine(369, 406, '173,398,000'),
+        pdfTextLine(484, 406, '0'),
+        pdfTextLine(518, 406, '158,542,672'),
+        pdfTextLine(602, 406, '6,788,400'),
+        pdfTextLine(669, 406, '165,331,072'),
+        pdfTextLine(787, 406, '8,066,928')
+    ].join('');
+
+    const parsed = parseLraPdf(buildPdfFromLines([p1, p2]), { filename: 'Laporan Realisasi DIPA 01 dan 03 Desember 2026.pdf', folderYear: 2026 });
+    assert.equal(parsed.format, 'sakti_detail');
+    assert.equal(parsed.tahun, 2026);
+    assert.equal(parsed.bulan, 12);
+    assert.equal(parsed.periodeLabel, 'Desember 2026');
+    assert.equal(parsed.dipa01.summary.pagu, 13882467000);
+    assert.equal(parsed.dipa01.summary.realisasiSd, 13702212572);
+    assert.equal(parsed.dipa01.summary.persen, 98.7);
+    assert.equal(parsed.dipa03.summary.pagu, 173398000);
+    assert.equal(parsed.dipa03.summary.realisasiSd, 165331072);
+    assert.equal(parsed.dipa03.summary.persen, 95.35);
+    assert.equal(parsed.dipa01.rows.some(r => /KETERSEDIAAN DANA/i.test(r.uraian)), false);
+});

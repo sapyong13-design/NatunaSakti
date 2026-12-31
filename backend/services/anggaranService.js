@@ -213,21 +213,30 @@ class AnggaranService {
                 const latestYear = yearFolders[0]?.year || null;
 
                 const pdfTargets = [];
+                const scannedFolderIds = new Map();
                 // Also support PDFs placed directly inside root folder
+                const rootLiveIds = new Set();
                 for (const entry of rootEntries) {
                     if (!entry.isFolder && /\.pdf$/i.test(entry.title)) {
                         pdfTargets.push({ entry, folderId: this.folderId, folderYear: null });
+                        rootLiveIds.add(entry.id);
                     }
+                }
+                if (rootLiveIds.size > 0) {
+                    scannedFolderIds.set(this.folderId, rootLiveIds);
                 }
                 for (const folder of foldersToScan) {
                     yearsScanned.push(folder.year);
                     try {
                         const children = await this.listDriveFolder(folder.id);
+                        const liveIds = new Set();
                         for (const ch of children) {
                             if (!ch.isFolder && /\.pdf$/i.test(ch.title)) {
                                 pdfTargets.push({ entry: ch, folderId: folder.id, folderYear: folder.year });
+                                liveIds.add(ch.id);
                             }
                         }
+                        scannedFolderIds.set(folder.id, liveIds);
                     } catch (err) {
                         errors.push({ scope: `folder:${folder.year}`, message: err.message });
                     }
@@ -298,6 +307,20 @@ class AnggaranService {
                     }
                 }
 
+                let filesRemoved = 0;
+                const listFolderRowsStmt = this.db.prepare('SELECT file_id FROM anggaran_files WHERE folder_id = ?');
+                const deleteRowStmt = this.db.prepare('DELETE FROM anggaran_files WHERE file_id = ?');
+                for (const [folderId, liveIds] of scannedFolderIds.entries()) {
+                    if (liveIds.size === 0) continue;
+                    const cachedRows = listFolderRowsStmt.all(folderId);
+                    for (const row of cachedRows) {
+                        if (!liveIds.has(row.file_id)) {
+                            deleteRowStmt.run(row.file_id);
+                            filesRemoved += 1;
+                        }
+                    }
+                }
+
                 const syncedAt = new Date().toISOString();
                 this._setMeta('last_sync_at', syncedAt);
                 this._setMeta('last_sync_status', errors.length === 0 ? 'ok' : (filesDownloaded > 0 ? 'partial' : 'error'));
@@ -313,6 +336,7 @@ class AnggaranService {
                     filesFound,
                     filesDownloaded,
                     filesSkipped,
+                    filesRemoved,
                     errors
                 };
             } catch (err) {

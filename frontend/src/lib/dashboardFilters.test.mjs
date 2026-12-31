@@ -53,3 +53,18 @@ test('bulan and triage filters narrow rows and build active filter chips', () =>
         { key: 'triage', label: 'Aktif > 150 hari' }
     ])
 })
+
+test('triwulan filter selects cases in matching quarter months and emits readable chip', () => {
+    const sample = [
+        { nomor_perkara: '1/Pid/2026', para_pihak: 'A', jenis_perkara: 'Pidana', tahun_masuk: 2026, sipp_tanggal_register: '2026-01-15', sipp_status: 'Persidangan' },
+        { nomor_perkara: '2/Pdt/2026', para_pihak: 'B', jenis_perkara: 'Perdata', tahun_masuk: 2026, sipp_tanggal_register: '2026-04-02', sipp_status: 'Persidangan' },
+        { nomor_perkara: '3/Pid/2026', para_pihak: 'C', jenis_perkara: 'Pidana', tahun_masuk: 2026, sipp_tanggal_register: '2026-06-30', sipp_status: 'Minutasi' },
+        { nomor_perkara: '4/Pid/2026', para_pihak: 'D', jenis_perkara: 'Pidana', tahun_masuk: 2026, sipp_tanggal_register: '2026-07-01', sipp_status: 'Persidangan' }
+    ]
+    const filters = { ...createDefaultFilters(), triwulan: '2' }
+    const result = applyPerkaraFilters(sample, filters)
+
+    assert.deepEqual(result.map(row => row.nomor_perkara), ['2/Pdt/2026', '3/Pid/2026'])
+    assert.equal(getActiveFilterSummary(filters), 'Triwulan II (Apr–Jun)')
+    assert.deepEqual(getActiveFilterChips(filters), [{ key: 'triwulan', label: 'Triwulan II (Apr–Jun)' }])
+})

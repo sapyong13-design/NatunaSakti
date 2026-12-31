@@ -550,8 +550,10 @@ async function handleSync(allYears = false) {
         }
         const info = res.sync
         if (info?.errors?.length) {
-            toast.warn(`Sinkron parsial: ${info.filesDownloaded} file diproses, ${info.errors.length} kendala`)
-            announce(`Sinkron parsial selesai dengan ${info.errors.length} kendala.`)
+            const firstErr = info.errors[0]
+            const detail = firstErr ? ` (${firstErr.filename || firstErr.scope}: ${firstErr.message})` : ''
+            toast.warning(`Sinkron parsial: ${info.filesDownloaded} diproses, ${info.errors.length} kendala${detail}`, 7000)
+            announce(`Sinkron parsial selesai dengan ${info.errors.length} kendala${detail}.`)
         } else {
             toast.success(`Data anggaran diperbarui (${info.filesDownloaded} baru, ${info.filesSkipped} tetap)`)
             announce(`Data anggaran berhasil disinkronkan. Realisasi ${formatPersen(res.overview?.combined?.summary?.persen || 0)}.`)

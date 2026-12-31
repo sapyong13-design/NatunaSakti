@@ -44,6 +44,7 @@ export function useToast() {
         info,
         success,
         warning,
+        warn: warning,
         error
     }
 }

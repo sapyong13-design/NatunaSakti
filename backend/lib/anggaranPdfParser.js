@@ -366,6 +366,7 @@ function classifySaktiRowText(rawText) {
 function isSaktiBoilerplateRow(text) {
     return (
         /^LAPORAN\s+REALISASI/i.test(text) ||
+        /^LAPORAN\s+KETERSEDIAAN\s+DANA/i.test(text) ||
         /^Per\s+Program;/i.test(text) ||
         /^Periode\s+[A-Za-z]+\s+\d{4}/i.test(text) ||
         /^Kementerian\s*:/i.test(text) ||
@@ -481,7 +482,7 @@ function parseSaktiDocument(pages, fileMeta) {
 
     for (const pageRows of pages) {
         const headerText = pageRows.slice(0, 12).map(r => r.cells.map(c => c.text).join(' ')).join('\n');
-        const taMatch = /LAPORAN\s+REALISASI\s+SP2D\s+TA\s+(20\d{2})/i.exec(headerText);
+        const taMatch = /LAPORAN\s+(?:REALISASI\s+SP2D|KETERSEDIAAN\s+DANA\s+DETAIL)\s+TA\s+(20\d{2})/i.exec(headerText);
         if (taMatch) detectedTahun = Number(taMatch[1]);
         const perMatch = /Periode\s+([A-Za-z]+)\s+(20\d{2})/i.exec(headerText);
         if (perMatch) {
@@ -928,7 +929,7 @@ function parseLraPdf(pdfBuffer, { filename = '', folderYear = null } = {}) {
         .join('\n');
 
     let parsed;
-    if (/LAPORAN\s+REALISASI\s+SP2D/i.test(allHeaderText)) {
+    if (/LAPORAN\s+(?:REALISASI\s+SP2D|KETERSEDIAAN\s+DANA\s+DETAIL)/i.test(allHeaderText)) {
         parsed = parseSaktiDocument(pages, fileMeta);
     } else if (/REALISASI\s+BELANJA\s+SATKER/i.test(allHeaderText)) {
         parsed = parseOmspanDocument(pages, fileMeta);

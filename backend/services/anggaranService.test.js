@@ -118,6 +118,45 @@ test('AnggaranService syncs Google Drive folders, builds overview + monthly tren
     const sync2 = await svc.syncFromDrive({ force: false });
     assert.equal(sync2.filesDownloaded, 0);
     assert.equal(sync2.filesSkipped, 3);
+    assert.equal(sync2.filesRemoved, 0);
+
+    db.close();
+});
+
+test('AnggaranService prunes deleted/replaced Drive file_id when a file is replaced in the same folder', async () => {
+    const db = new Database(':memory:');
+    const rootHtml = `
+      <div id="entry-f2026"><a href="https://drive.google.com/drive/folders/f2026"><span class="flip-entry-title">2026</span><span class="flip-entry-last-modified"></span></a></div>
+    `;
+    let current2026Html = `
+      <div id="entry-pdf-old"><a href="https://drive.google.com/file/d/pdf-old/view"><span class="flip-entry-title">LRA DIPA 01 dan 03 Desember 2026.pdf</span><span class="flip-entry-last-modified"></span></a></div>
+    `;
+    const pdfOld = buildSimpleSaktiPdf({ bulanNama: 'Desember', pagu01: 1000000, realSd01: 800000, ini01: 100000 });
+    const pdfNew = buildSimpleSaktiPdf({ bulanNama: 'Desember', pagu01: 1000000, realSd01: 980000, ini01: 180000 });
+
+    const mockFetch = async url => {
+        if (url.includes('id=ROOT_FOLDER')) return new Response(rootHtml, { status: 200 });
+        if (url.includes('id=f2026')) return new Response(current2026Html, { status: 200 });
+        if (url.includes('id=pdf-old')) return new Response(pdfOld, { status: 200 });
+        if (url.includes('id=pdf-new')) return new Response(pdfNew, { status: 200 });
+        return new Response('not found', { status: 404 });
+    };
+
+    const svc = new AnggaranService({ db, folderId: 'ROOT_FOLDER', fetchFn: mockFetch });
+    const s1 = await svc.syncFromDrive({ allYears: true });
+    assert.equal(s1.filesDownloaded, 1);
+    assert.equal(svc.getOverview({ tahun: 2026, bulan: 12 }).dipa01.summary.realisasiSd, 800000);
+
+    // Replace Drive file with a brand new file_id having the same filename
+    current2026Html = `
+      <div id="entry-pdf-new"><a href="https://drive.google.com/file/d/pdf-new/view"><span class="flip-entry-title">LRA DIPA 01 dan 03 Desember 2026.pdf</span><span class="flip-entry-last-modified"></span></a></div>
+    `;
+    const s2 = await svc.syncFromDrive({ force: true });
+    assert.equal(s2.ok, true);
+    assert.equal(s2.filesDownloaded, 1);
+    assert.equal(s2.filesRemoved, 1);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM anggaran_files WHERE file_id = ?').get('pdf-old').n, 0);
+    assert.equal(svc.getOverview({ tahun: 2026, bulan: 12 }).dipa01.summary.realisasiSd, 980000);
 
     db.close();
 });

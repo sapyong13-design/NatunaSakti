@@ -1,4 +1,4 @@
-export const CURRENT_VERSION = 'v0.3.2'
+export const CURRENT_VERSION = 'v0.3.3'
 
 export const APP_CREDITS = {
     author: 'Faris',
@@ -45,10 +45,23 @@ export const APP_QUICK_NOTES = {
 
 export const RELEASE_HISTORY = [
     {
-        version: 'v0.3.2',
-        date: '30 Desember 2026',
+        version: 'v0.3.3',
+        date: '31 Desember 2026',
         badge: 'Terbaru',
         badgeTone: 'accent',
+        summary: 'Penambahan grafik & rincian angka interaktif Dashboard Data Perkara Bulanan & Triwulan (TW I–IV), perbaikan parser tanggal ISO tren perkara, dukungan PDF "Laporan Ketersediaan Dana Detail", pembersihan file Drive terganti, serta perbaikan error toast.warn.',
+        changes: [
+            { tag: 'BARU', tone: 'cobalt', text: 'Dashboard Perkara Bulanan & Triwulan Interaktif: switcher Bulanan | Triwulan | Tahunan + pemilih tahun di TrendCard, angka total langsung di atas setiap batang grafik (TrendChart), grid rincian 12 bulan (6×2 desktop / 3×4 mobile) & 4 kartu eksekutif Triwulan (TW I–IV) lengkap dengan % porsi, delta antar-triwulan, rata-rata, puncak, serta filter tabel 1-klik (Triwulan I–IV / bulan).' },
+            { tag: 'FIX', tone: 'success', text: 'Perbaikan Parser Tanggal ISO Tren Perkara: menambahkan parseSippRegisterDate di backend (/api/perkara/trend & /api/perkara/trend/monthly) dan parsing tanggal kalender lokal di parseDateIndo agar data bulanan/triwulan terbaca akurat tanpa nol atau pergeseran zona waktu.' },
+            { tag: 'BARU', tone: 'cobalt', text: 'Dukungan PDF "Laporan Ketersediaan Dana Detail" & Pembersihan File Drive: anggaranPdfParser kini mengenali laporan SAKTI berjudul LAPORAN KETERSEDIAAN DANA DETAIL TA YYYY, dan anggaranService otomatis menghapus cache file_id lama saat file di folder Google Drive dihapus/diganti.' },
+            { tag: 'FIX', tone: 'success', text: 'Perbaikan Crash toast.warn & Pesan Sinkron Parsial: menambahkan alias warn: warning di useToast.js (memperbaiki error r.warn is not a function) serta menampilkan nama file & alasan kendala asli saat sinkron Realisasi Anggaran parsial.' }
+        ]
+    },
+    {
+        version: 'v0.3.2',
+        date: '30 Desember 2026',
+        badge: 'Rilis',
+        badgeTone: 'muted',
         summary: 'Leaderboard Hakim & Panitera Pengganti interaktif dengan laci rincian perkara & redesign podium 3 besar yang adil, perbaikan sinkronisasi MIS Badilum (102/102 tabel), optimasi aset visual (-74,7%), serta overhaul navigasi & pengalaman mobile.',
         changes: [
             { tag: 'BARU', tone: 'cobalt', text: 'Leaderboard Hakim & Panitera Pengganti Interaktif: klik angka/nama untuk membuka laci rincian perkara & susunan majelis (bisa klik kolega untuk loncat antar-personel), default Penugasan Utama (aktif = Y) yang tepat cocok dengan total perkara tahunan + opsi Sertakan pengganti & rincian +X pengganti beserta atribusi Digantikan oleh, tahap Upaya Hukum (Banding/Kasasi/PK) bertanda ungu terpisah dari perkara berjalan, sparkline 6 bulan, perbandingan periode, dan deep-link URL.' },

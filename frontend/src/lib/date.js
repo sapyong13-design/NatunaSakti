@@ -74,6 +74,17 @@ export function formatDateIndoShort(date) {
 export function parseDateIndo(dateStr) {
     if (!dateStr) return null
 
+    const raw = String(dateStr).trim()
+    // Parse ISO YYYY-MM-DD as local calendar date so timezone offsets never shift Jan 1 to Dec 31
+    const isoMatch = raw.match(/^(\d{4})-(\d{2})-(\d{2})(?:$|[T\s])/)
+    if (isoMatch) {
+        const year = Number(isoMatch[1])
+        const month = Number(isoMatch[2]) - 1
+        const day = Number(isoMatch[3])
+        const d = new Date(year, month, day)
+        return (d.getFullYear() === year && d.getMonth() === month && d.getDate() === day) ? d : null
+    }
+
     const months = {}
     INDONESIAN_MONTHS.forEach((name, index) => {
         months[name.toLowerCase()] = index

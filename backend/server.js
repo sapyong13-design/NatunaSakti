@@ -1036,6 +1036,42 @@ app.post('/api/perkara/sipp/putusan/:nomor/refresh', async (req, res) => {
     }
 });
 
+function parseSippRegisterDate(raw) {
+    const s = String(raw || '').trim();
+    if (!s) return null;
+    // ISO YYYY-MM-DD (optionally followed by time) — parse as local calendar date to avoid UTC offset shift
+    const iso = /^(\d{4})-(\d{2})-(\d{2})(?:$|[T\s])/.exec(s);
+    if (iso) {
+        const yr = Number(iso[1]);
+        const mo = Number(iso[2]) - 1;
+        const dy = Number(iso[3]);
+        const d = new Date(yr, mo, dy);
+        return (d.getFullYear() === yr && d.getMonth() === mo && d.getDate() === dy) ? d : null;
+    }
+    // DD-MM-YYYY or DD/MM/YYYY
+    const dmy = /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/.exec(s);
+    if (dmy) {
+        const dy = Number(dmy[1]);
+        const mo = Number(dmy[2]) - 1;
+        const yr = Number(dmy[3]);
+        const d = new Date(yr, mo, dy);
+        return (d.getFullYear() === yr && d.getMonth() === mo && d.getDate() === dy) ? d : null;
+    }
+    const monthMap = {
+        jan: 0, feb: 1, peb: 1, mar: 2, apr: 3, mei: 4, may: 4, jun: 5,
+        jul: 6, agu: 7, ags: 7, aug: 7, sep: 8, okt: 9, oct: 9, nov: 10, nop: 10, des: 11, dec: 11
+    };
+    const normalized = s.replace(/\./g, '').replace(/,/g, ' ').replace(/\s+/g, ' ').trim();
+    const textMatch = /(\d{1,2})\s+([A-Za-z]+)\s+(\d{4})/.exec(normalized);
+    if (!textMatch) return null;
+    const dy = parseInt(textMatch[1], 10);
+    const mon = monthMap[textMatch[2].toLowerCase().slice(0, 3)];
+    const yr = parseInt(textMatch[3], 10);
+    if (mon === undefined || Number.isNaN(dy) || Number.isNaN(yr)) return null;
+    const d = new Date(yr, mon, dy);
+    return (d.getFullYear() === yr && d.getMonth() === mon && d.getDate() === dy) ? d : null;
+}
+
 // Trend pendaftaran per minggu (last N weeks, max 52)
 app.get('/api/perkara/trend', (req, res) => {
     try {
@@ -1046,29 +1082,12 @@ app.get('/api/perkara/trend', (req, res) => {
             WHERE sipp_tanggal_register IS NOT NULL AND sipp_tanggal_register != ''
         `).all();
 
-        const monthMap = {
-            jan: 0, feb: 1, mar: 2, apr: 3, mei: 4, jun: 5,
-            jul: 6, agu: 7, sep: 8, okt: 9, nov: 10, des: 11
-        };
-
-        function parseTanggal(s) {
-            const parts = s.trim().split(/\s+/);
-            if (parts.length < 3) return null;
-            const day = parseInt(parts[0]);
-            const monKey = parts[1].toLowerCase().slice(0, 3);
-            const enMap = { jan:0, feb:1, mar:2, apr:3, may:4, jun:5, jul:6, aug:7, sep:8, oct:9, nov:10, dec:11 };
-            const mon = monthMap[monKey] ?? enMap[monKey];
-            const year = parseInt(parts[2]);
-            if (mon === undefined || isNaN(day) || isNaN(year)) return null;
-            return new Date(year, mon, day);
-        }
-
         const now = new Date();
         const weekMs = 7 * 24 * 60 * 60 * 1000;
         const buckets = Array.from({ length: weeks }, () => ({ pidana: 0, perdata: 0 }));
 
         for (const r of rows) {
-            const d = parseTanggal(r.sipp_tanggal_register);
+            const d = parseSippRegisterDate(r.sipp_tanggal_register);
             if (!d) continue;
             const diff = now - d;
             if (diff < 0) continue;
@@ -1101,28 +1120,11 @@ app.get('/api/perkara/trend/monthly', (req, res) => {
             WHERE sipp_tanggal_register IS NOT NULL AND sipp_tanggal_register != ''
         `).all();
 
-        const monthMap = {
-            jan: 0, feb: 1, mar: 2, apr: 3, mei: 4, jun: 5,
-            jul: 6, agu: 7, sep: 8, okt: 9, nov: 10, des: 11
-        };
-
-        function parseTanggal(s) {
-            const parts = s.trim().split(/\s+/);
-            if (parts.length < 3) return null;
-            const day = parseInt(parts[0]);
-            const monKey = parts[1].toLowerCase().slice(0, 3);
-            const enMap = { jan:0, feb:1, mar:2, apr:3, may:4, jun:5, jul:6, aug:7, sep:8, oct:9, nov:10, dec:11 };
-            const mon = monthMap[monKey] ?? enMap[monKey];
-            const yr = parseInt(parts[2]);
-            if (mon === undefined || isNaN(day) || isNaN(yr)) return null;
-            return new Date(yr, mon, day);
-        }
-
         const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
         const buckets = Array.from({ length: 12 }, () => ({ pidana: 0, perdata: 0, perikanan: 0 }));
 
         for (const r of rows) {
-            const d = parseTanggal(r.sipp_tanggal_register);
+            const d = parseSippRegisterDate(r.sipp_tanggal_register);
             if (!d) continue;
             if (d.getFullYear() !== year) continue;
             const monthIdx = d.getMonth();
@@ -1134,9 +1136,11 @@ app.get('/api/perkara/trend/monthly', (req, res) => {
 
         const result = buckets.map((b, i) => ({
             month: monthNames[i],
+            monthIndex: i + 1,
             pidana: b.pidana,
             perdata: b.perdata,
-            perikanan: b.perikanan
+            perikanan: b.perikanan,
+            total: b.pidana + b.perdata + b.perikanan
         }));
         res.json(result);
     } catch (error) {

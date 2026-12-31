@@ -6,6 +6,13 @@ const MONTH_LABELS = [
     'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
 ]
 
+const QUARTER_LABELS = {
+    1: 'Triwulan I (Jan–Mar)',
+    2: 'Triwulan II (Apr–Jun)',
+    3: 'Triwulan III (Jul–Sep)',
+    4: 'Triwulan IV (Okt–Des)'
+}
+
 const TRIAGE_LABELS = {
     upcoming_sidang: 'Sidang 7 hari ke depan',
     overdue_150: 'Aktif > 150 hari',
@@ -18,6 +25,7 @@ export function createDefaultFilters() {
         jenis: 'Semua',
         tahun: '',
         bulan: '',
+        triwulan: '',
         status: 'Semua',
         triage: ''
     }
@@ -26,6 +34,7 @@ export function createDefaultFilters() {
 export function applyPerkaraFilters(rows, filters, todayIso = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())) {
     const search = (filters.search || '').trim().toLowerCase()
     const bulanNum = Number(filters.bulan)
+    const triwulanNum = Number(filters.triwulan)
 
     return rows.filter(row => {
         if (filters.jenis !== 'Semua' && row.jenis_perkara !== filters.jenis) return false
@@ -33,6 +42,12 @@ export function applyPerkaraFilters(rows, filters, todayIso = new Intl.DateTimeF
         if (bulanNum >= 1 && bulanNum <= 12) {
             const regDate = parseDateIndo(row.sipp_tanggal_register)
             if (!regDate || regDate.getMonth() + 1 !== bulanNum) return false
+        } else if (triwulanNum >= 1 && triwulanNum <= 4) {
+            const regDate = parseDateIndo(row.sipp_tanggal_register)
+            const startMonth = (triwulanNum - 1) * 3 + 1
+            const endMonth = startMonth + 2
+            const m = regDate ? regDate.getMonth() + 1 : 0
+            if (m < startMonth || m > endMonth) return false
         }
         if (filters.status === 'Bersidang' && row.sipp_status === 'Minutasi') return false
         if (filters.status === 'Minutasi' && row.sipp_status !== 'Minutasi') return false
@@ -55,7 +70,9 @@ export function getActiveFilterSummary(filters) {
     if (filters.jenis !== 'Semua') parts.push(filters.jenis)
     if (filters.tahun) parts.push(`Tahun ${filters.tahun}`)
     const bulanNum = Number(filters.bulan)
+    const triwulanNum = Number(filters.triwulan)
     if (bulanNum >= 1 && bulanNum <= 12) parts.push(MONTH_LABELS[bulanNum - 1])
+    else if (triwulanNum >= 1 && triwulanNum <= 4) parts.push(QUARTER_LABELS[triwulanNum])
     if (filters.status !== 'Semua') {
         parts.push(filters.status === 'Bersidang' ? 'Sedang Bersidang' : filters.status)
     }
@@ -70,7 +87,9 @@ export function getActiveFilterChips(filters) {
     if (filters.jenis !== 'Semua') chips.push({ key: 'jenis', label: filters.jenis })
     if (filters.tahun) chips.push({ key: 'tahun', label: `Tahun ${filters.tahun}` })
     const bulanNum = Number(filters.bulan)
+    const triwulanNum = Number(filters.triwulan)
     if (bulanNum >= 1 && bulanNum <= 12) chips.push({ key: 'bulan', label: MONTH_LABELS[bulanNum - 1] })
+    else if (triwulanNum >= 1 && triwulanNum <= 4) chips.push({ key: 'triwulan', label: QUARTER_LABELS[triwulanNum] })
     if (filters.status !== 'Semua') {
         chips.push({
             key: 'status',

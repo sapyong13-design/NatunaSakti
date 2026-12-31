@@ -50,6 +50,7 @@ const search = ref(defaultFilters.search)
 const filterJenis = ref(defaultFilters.jenis)
 const filterTahun = ref(defaultFilters.tahun)
 const filterBulan = ref(defaultFilters.bulan)
+const filterTriwulan = ref(defaultFilters.triwulan)
 const filterStatus = ref(defaultFilters.status)
 const filterTriage = ref(defaultFilters.triage)
 const sortBy = ref('register')
@@ -65,7 +66,7 @@ const itemsPerPage = 50
 let syncingRouteState = false
 
 const savedAnalytics = typeof localStorage !== 'undefined' ? localStorage.getItem('ns-dashboard-analytics') : null
-const showAnalytics = ref(savedAnalytics === '1')
+const showAnalytics = ref(savedAnalytics !== null ? savedAnalytics === '1' : (typeof window !== 'undefined' ? window.innerWidth > 768 : true))
 const mobileFiltersOpen = ref(false)
 const secondaryFilterCount = computed(() => {
     let count = 0
@@ -150,6 +151,7 @@ const filtered = computed(() => {
         jenis: filterJenis.value,
         tahun: filterTahun.value,
         bulan: filterBulan.value,
+        triwulan: filterTriwulan.value,
         status: filterStatus.value,
         triage: filterTriage.value
     }, todayWibIso)
@@ -192,6 +194,7 @@ const activeFilterSummary = computed(() => getActiveFilterSummary({
     jenis: filterJenis.value,
     tahun: filterTahun.value,
     bulan: filterBulan.value,
+    triwulan: filterTriwulan.value,
     status: filterStatus.value,
     triage: filterTriage.value
 }))
@@ -201,6 +204,7 @@ const activeFilterChips = computed(() => getActiveFilterChips({
     jenis: filterJenis.value,
     tahun: filterTahun.value,
     bulan: filterBulan.value,
+    triwulan: filterTriwulan.value,
     status: filterStatus.value,
     triage: filterTriage.value
 }))
@@ -210,6 +214,7 @@ const hasActiveFilters = computed(() => hasFilters({
     jenis: filterJenis.value,
     tahun: filterTahun.value,
     bulan: filterBulan.value,
+    triwulan: filterTriwulan.value,
     status: filterStatus.value,
     triage: filterTriage.value
 }))
@@ -221,6 +226,7 @@ function resetFilters() {
     filterStatus.value = filters.status
     filterTahun.value = filters.tahun
     filterBulan.value = filters.bulan
+    filterTriwulan.value = filters.triwulan
     filterTriage.value = filters.triage
     currentPage.value = 1
 }
@@ -229,6 +235,7 @@ function removeFilterChip(key) {
     if (key === 'jenis') filterJenis.value = 'Semua'
     if (key === 'tahun') filterTahun.value = ''
     if (key === 'bulan') filterBulan.value = ''
+    if (key === 'triwulan') filterTriwulan.value = ''
     if (key === 'status') filterStatus.value = 'Semua'
     if (key === 'triage') filterTriage.value = ''
     if (key === 'search') search.value = ''
@@ -359,7 +366,7 @@ async function loadTrendData() {
 }
 
 // Reset page when filters change
-watch([search, filterJenis, filterTahun, filterBulan, filterStatus, filterTriage], () => {
+watch([search, filterJenis, filterTahun, filterBulan, filterTriwulan, filterStatus, filterTriage], () => {
     currentPage.value = 1
 })
 watch([search, filterJenis, filterTahun, filterStatus, viewMode, density, currentPage], syncRouteState)
@@ -379,8 +386,14 @@ watch(() => route.name === 'Data' ? route.query.perkara : null, async (id, previ
     }
 }, { immediate: true })
 
+let skipPeriodReset = false
 watch(filterTahun, () => {
-    filterBulan.value = ''
+    if (skipPeriodReset) {
+        skipPeriodReset = false
+    } else {
+        filterBulan.value = ''
+        filterTriwulan.value = ''
+    }
     loadTrendData()
 })
 
@@ -415,15 +428,54 @@ function onRowDeleted(nomor) {
     selectedRow.value = null
 }
 
-function onMonthClick(bar) {
-    if (!filterTahun.value && bar?.year) {
-        filterTahun.value = String(bar.year)
+function onMonthClick(payload) {
+    if (!payload) return
+    if (payload.mode === 'yearly' && payload.year) {
+        filterBulan.value = ''
+        filterTriwulan.value = ''
+        filterTahun.value = filterTahun.value === String(payload.year) ? '' : String(payload.year)
         return
     }
-    const monthNum = monthNames.indexOf(String(bar?.month || bar?.label || '').slice(0, 3).toLowerCase()) + 1
+    if (payload.mode === 'quarterly' && payload.quarter) {
+        const nextTw = String(payload.quarter)
+        const nextYr = payload.year ? String(payload.year) : filterTahun.value
+        const isSame = filterTriwulan.value === nextTw && (!nextYr || filterTahun.value === nextYr)
+        if (nextYr && filterTahun.value !== nextYr) {
+            skipPeriodReset = true
+            filterTahun.value = nextYr
+        }
+        filterBulan.value = ''
+        filterTriwulan.value = isSame ? '' : nextTw
+        return
+    }
+    if (payload.mode === 'monthly' && payload.monthIndex) {
+        const nextBln = String(payload.monthIndex)
+        const nextYr = payload.year ? String(payload.year) : filterTahun.value
+        const isSame = filterBulan.value === nextBln && (!nextYr || filterTahun.value === nextYr)
+        if (nextYr && filterTahun.value !== nextYr) {
+            skipPeriodReset = true
+            filterTahun.value = nextYr
+        }
+        filterTriwulan.value = ''
+        filterBulan.value = isSame ? '' : nextBln
+        return
+    }
+    // Legacy fallback
+    if (!filterTahun.value && payload?.year) {
+        filterTahun.value = String(payload.year)
+        return
+    }
+    const monthNum = monthNames.indexOf(String(payload?.month || payload?.label || '').slice(0, 3).toLowerCase()) + 1
     if (monthNum > 0) {
+        filterTriwulan.value = ''
         filterBulan.value = filterBulan.value === String(monthNum) ? '' : String(monthNum)
     }
+}
+
+function onTrendYearChange(yr) {
+    const nextYr = String(yr || '')
+    if (!nextYr || nextYr === filterTahun.value) return
+    filterTahun.value = nextYr
 }
 
 function showToast(type, message) {
@@ -586,10 +638,14 @@ onUnmounted(() => {
                 <div class="ns-c-cards-row">
                     <div class="ns-c-trend-wrapper">
                         <TrendCard
-                            :data="trendData"
-                            :mode="filterTahun ? 'monthly' : 'yearly'"
-                            :year="Number(filterTahun) || new Date().getFullYear()"
+                            :rows="rows"
+                            :yearly-data="trendData"
+                            :selected-year="filterTahun"
+                            :available-years="tahunOptions"
+                            :active-bulan="filterBulan"
+                            :active-triwulan="filterTriwulan"
                             @period-click="onMonthClick"
+                            @year-change="onTrendYearChange"
                         />
                     </div>
                     <div class="ns-c-side-cards">
